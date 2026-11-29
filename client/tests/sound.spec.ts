@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { createServer, type ViteDevServer } from 'vite';
-import { Heard, maxCuesPerSnapshot, myHitReach, place, snapshotCues, type Cue, type CueKind } from '../src/cues';
+import { Heard, maxCuesPerSnapshot, place, snapshotCues, type Cue, type CueKind } from '../src/cues';
 import type { Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
@@ -24,54 +24,42 @@ const telegraph = (id: number, action: number, kind: string, x: number, tier = 1
   ({ id, x, y: 500, action: { id: action, kind, tier, phase: 'telegraph' } });
 const kinds = (cues: Cue[]) => cues.map(cue => cue.kind).sort();
 
-// 내 체력을 hp로 바꾼 스냅샷이다.
-const myHp = (hp: number, extra: Partial2 = {}, mana = 0) => state({ players: [{ id: 'p', x: 500, y: 500, state: 'alive', hp, maxHp: 6, mana }, { id: 'q', x: 900, y: 500, state: 'alive', hp: 6, maxHp: 6, mana: 0 }], ...extra });
+// 내가 맞은 횟수(hurtCount)와 지금 보이는 내 피격 효과(hurtEffects)를 담은 스냅샷이다. 둘 다 서버가 수신자별로 보내는 값이다.
+const hurt = (count: number, mine: number[] = [], extra: Partial2 = {}) => state({ hurtCount: count, hurtEffects: mine, ...extra });
 
-test('a new effect sounds once, and my own hurt is told by my health, not by where the hit landed', () => {
-  const before = state({ effects: [effect(10, 'hit', 520)] });
+test('a new effect sounds once, and my own hurt is what the server says happened to me', () => {
+  const before = state({ hurtCount: 0, effects: [effect(10, 'hit', 520)] });
   const effects = [effect(10, 'hit', 520), effect(11, 'break', 520), effect(12, 'hurt', 503), effect(13, 'hurt', 900), effect(14, 'unknown', 500)];
-  const after = myHp(5, { effects });
+  const after = hurt(1, [12], { effects });
   // 접속 직후(이전 스냅샷 없음)와 방이 바뀐 때는 지난 일을 울리지 않는다.
   expect(snapshotCues(undefined, after)).toEqual([]);
   expect(snapshotCues(state({ room: 'OTHER1' }), after)).toEqual([]);
-  // 이미 들은 효과(10)와 모르는 종류(14)는 울리지 않는다. 내 체력이 줄었으면 myHurt를 한 번 내고, 내 자리에서 200(myHitReach) 안의
-  // 피격(12)은 그 소리에 묻고, 그 밖의 피격(13, 400 떨어짐)은 hurt다.
+  // 이미 들은 효과(10)와 모르는 종류(14)는 울리지 않는다. 내가 맞은 횟수가 늘었으면 myHurt를 한 번 낸다. 내 피격 효과(12)는 동료가 맞은
+  // 소리로 한 번 더 내지 않고, 동료의 피격(13)은 hurt다.
   const cues = snapshotCues(before, after);
   expect(kinds(cues)).toEqual(['break', 'hurt', 'myHurt']);
   expect(cues.find(cue => cue.kind === 'myHurt')).toMatchObject({ pan: 0, gain: 1 });
-  // 같은 효과는 다음 스냅샷에서 다시 울리지 않는다.
+  // 같은 효과는 다음 스냅샷에서 다시 울리지 않고, 횟수가 그대로면 내가 맞은 소리도 다시 나지 않는다.
   expect(snapshotCues(after, after)).toEqual([]);
-  // 겹쳐 선 동료가 맞았다. 피격이 내 자리에 났지만 내 체력은 그대로라 동료가 맞은 소리다(PR #42 리뷰 1).
-  expect(kinds(snapshotCues(state(), state({ effects: [effect(20, 'hurt', 503)] })))).toEqual(['hurt']);
-  // 맞은 뒤 대시로 빠졌다. 피격은 내 자리에서 멀지만 내 체력이 줄었으므로 내가 맞은 소리다.
-  expect(kinds(snapshotCues(state(), myHp(5, { effects: [effect(21, 'hurt', 650)] })))).toEqual(['myHurt']);
-  // 피격 효과를 못 봤어도(한 장 놓침) 체력이 줄었으면 내가 맞은 소리를 낸다.
-  expect(kinds(snapshotCues(state(), myHp(5)))).toEqual(['myHurt']);
-  // 내 피격은 시야 밖이고(혼자 떨어져 맞음) 같은 0.1초에 멀리서 동료가 맞았다. 동료의 피격까지 내 것으로 지우지 않는다(PR #42 리뷰, ee96b62).
-  expect(kinds(snapshotCues(state(), myHp(5, { effects: [effect(22, 'hurt', 500 + myHitReach + 10)] })))).toEqual(['hurt', 'myHurt']);
-  // 같은 0.1초에 두 적에게 맞았다. 내 자리의 피격 둘은 모두 내가 맞은 소리 하나다.
-  expect(kinds(snapshotCues(state(), myHp(4, { effects: [effect(23, 'hurt', 500), effect(24, 'hurt', 505)] })))).toEqual(['myHurt']);
-  // 체력 2로 보급 상자에 들어서는 0.1초에 맞았다. 서버는 보급(가득 채움)을 판정보다 먼저 하므로 체력이 2 → 6 → 5로 지난 스냅샷보다 높다.
-  // 그래도 내가 맞은 소리다(PR #42 리뷰, c1d5077). 보급을 받은 것은 그 상자의 내 대기(cooldown)가 는 것으로 안다(PR #42 리뷰, 572ee03).
-  const box = (cooldown: number) => ({ supplies: [{ id: 9, x: 520, y: 500, kind: 'camp', objective: false, collected: false, uses: 3, cooldown }] });
-  expect(kinds(snapshotCues(myHp(2, box(0), 24), myHp(5, { ...box(18), effects: [effect(25, 'heal', 500), effect(26, 'hurt', 500)] }, 24)))).toEqual(['heal', 'myHurt']);
-  // 보급 효과도 상자도 못 봤어도 마나가 늘었으면 보급을 받은 것이다(마나는 보급으로만 는다).
-  expect(kinds(snapshotCues(myHp(2, {}, 0), myHp(5, {}, 23)))).toEqual(['myHurt']);
-  // 맞은 뒤 같은 0.1초에 보급을 받아 체력이 도로 가득하다(3 → 2 → 6). 내 자리 둘레의 새 피격에 가장 가까운 대원이 나이므로 내가 맞은 소리다.
-  expect(kinds(snapshotCues(myHp(3, box(0), 24), myHp(6, { ...box(18), effects: [effect(27, 'heal', 500), effect(28, 'hurt', 500)] }, 24)))).toEqual(['heal', 'myHurt']);
-  // 곁의 동료가 보급을 받고 한 걸음 벗어났다. 효과 자리에는 내가 더 가깝지만 내 대기는 늘지 않았고 체력도 그대로라 내가 맞은 소리가 아니다.
-  // 효과에 가장 가까운 대원으로 짐작했을 때는 이 장면에서 내가 맞은 소리가 났다(PR #42 리뷰, 572ee03).
-  const pair = (myX: number, mateHp: number, mateMana: number, extra: Partial2 = {}) => state({ players: [
-    { id: 'p', x: myX, y: 500, state: 'alive', hp: 5, maxHp: 6, mana: 20 }, { id: 'q', x: 612, y: 500, state: 'alive', hp: mateHp, maxHp: 6, mana: mateMana },
-  ], ...box(0), ...extra });
-  expect(kinds(snapshotCues(pair(607, 3, 2), pair(607, 6, 24, { effects: [effect(29, 'heal', 600)] })))).toEqual(['heal']);
-  // 착지한 0.1초 안에 맞았다. 지난 스냅샷의 나는 투입 중이었으므로 가득 찬 체력과 견준다. 맞지 않았으면 소리가 없다.
-  const landing = state({ players: [{ id: 'p', x: 500, y: 500, state: 'deploying', hp: 6, maxHp: 6, mana: 0 }] });
-  expect(kinds(snapshotCues(landing, myHp(5)))).toEqual(['myHurt']);
-  expect(kinds(snapshotCues(landing, myHp(6)))).toEqual([]);
-  // 쓰러져 기다리는 동안에는 체력이 가득이 아니어도 내가 맞은 소리를 내지 않는다.
-  const waiting = state({ players: [{ id: 'p', x: 500, y: 500, state: 'waiting', hp: 0, maxHp: 6, mana: 0 }] });
-  expect(kinds(snapshotCues(waiting, waiting))).toEqual([]);
+  // 화면이 짐작하던 때 틀렸던 장면들이다(PR #42 리뷰 1·ee96b62·c1d5077·572ee03·be47593). 이제는 서버가 알린 값만 본다.
+  // 겹쳐 선 동료가 맞았다. 피격이 내 자리(3 떨어짐)에 났지만 내가 맞은 것이 아니다.
+  expect(kinds(snapshotCues(hurt(0), hurt(0, [], { effects: [effect(20, 'hurt', 503)] })))).toEqual(['hurt']);
+  // 맞은 뒤 대시로 빠졌다. 내 피격 효과가 내 자리에서 150 멀어도 내가 맞은 소리 하나다.
+  expect(kinds(snapshotCues(hurt(0), hurt(1, [21], { effects: [effect(21, 'hurt', 650)] })))).toEqual(['myHurt']);
+  // 혼자 떨어져 맞아 내 피격 효과가 시야 밖이다(효과가 없다). 같은 0.1초에 멀리서 동료가 맞은 것은 그대로 동료의 소리다.
+  expect(kinds(snapshotCues(hurt(0), hurt(1, [], { effects: [effect(22, 'hurt', 710)] })))).toEqual(['hurt', 'myHurt']);
+  // 같은 0.1초에 두 적에게 맞았다. 내가 맞은 소리 하나다.
+  expect(kinds(snapshotCues(hurt(0), hurt(2, [23, 24], { effects: [effect(23, 'hurt', 500), effect(24, 'hurt', 505)] })))).toEqual(['myHurt']);
+  // 같은 0.1초에 보급을 받고 맞았다(2 → 6 → 5). 거꾸로 맞고 보급을 받아 체력이 도로 가득해도(3 → 2 → 6) 내가 맞은 소리다.
+  const healed = (hp: number, count: number, mine: number[], extra: Partial2 = {}) => hurt(count, mine, { players: [{ id: 'p', x: 500, y: 500, state: 'alive', hp, maxHp: 6, mana: 24 }], ...extra });
+  expect(kinds(snapshotCues(healed(2, 0, []), healed(5, 1, [26], { effects: [effect(25, 'heal', 500), effect(26, 'hurt', 500)] })))).toEqual(['heal', 'myHurt']);
+  expect(kinds(snapshotCues(healed(3, 0, []), healed(6, 1, [28], { effects: [effect(27, 'heal', 500), effect(28, 'hurt', 500)] })))).toEqual(['heal', 'myHurt']);
+  // 곁의 동료가 보급을 받고 한 걸음 벗어났고, 다른 동료는 곁(5)에서 맞고 쓰러졌다. 나는 맞지 않았다.
+  expect(kinds(snapshotCues(hurt(0), hurt(0, [], { effects: [effect(29, 'heal', 600), effect(30, 'hurt', 505)] })))).toEqual(['heal', 'hurt']);
+  // 착지한 0.1초 안에 맞았다(지난 스냅샷의 나는 투입 중). 맞지 않았으면 소리가 없다.
+  const landing = hurt(0, [], { players: [{ id: 'p', x: 500, y: 500, state: 'deploying', hp: 6, maxHp: 6, mana: 0 }] });
+  expect(kinds(snapshotCues(landing, hurt(1)))).toEqual(['myHurt']);
+  expect(kinds(snapshotCues(landing, hurt(0)))).toEqual([]);
 });
 
 test('the same kind of effect in one snapshot sounds once from the nearest, so a crowd does not add up', () => {
@@ -154,9 +142,9 @@ test('a destroyed facility, a picked objective, each second of extraction, my fa
 
 // 섞인 무리와 싸우는 한 스냅샷이다. 종류가 다른 효과 아홉과 예고 넷, 내가 맞음, 작전 종료로 상한(8)을 넘긴다.
 const crowdKinds = ['break', 'partial', 'draw', 'guard', 'hit', 'heal', 'deploy', 'evade', 'hurt'];
-const crowd = () => myHp(5, {
+const crowd = () => hurt(1, [300], {
   phase: 'ended', result: 'success',
-  effects: [...crowdKinds.map((kind, i) => effect(100 + i, kind, 500 + (i % 2 === 0 ? 1 : -1) * (i * 40 + (kind === 'hurt' ? myHitReach : 0)))), effect(300, 'hurt', 500)],
+  effects: [...crowdKinds.map((kind, i) => effect(100 + i, kind, 500 + (i % 2 === 0 ? 1 : -1) * i * 40)), effect(300, 'hurt', 500)],
   enemies: ['strike', 'block', 'channel'].map((kind, i) => telegraph(10 + i, 200 + i, kind, 520 + i * 30)).concat([telegraph(13, 203, 'strike', 540, 2)]),
 });
 
@@ -251,41 +239,8 @@ test('sound starts with the first press, plays the landing and a press, and keep
   await page.keyboard.press('Digit2');
   await expect.poll(async () => (await audioLog(page)).sounds.slice(pair).map(sound => sound.frequency)).toEqual([900, 150, 150]);
   wire.release();
-  // 앞 기술을 쓰는 동안의 누름은 서버가 기다렸다가 앞 기술이 끝나면 시작한다. 버튼을 뗀 누름은 다음 틱에 앞 기술이 끝날 때만 시작하고 아니면
-  // 버려진다(마나를 쓰지 않는다). 확인음은 예측 상태를 서버처럼 진행해 고른다(PR #42 리뷰 c1d5077·572ee03). 쓰는 중인 기술(endsIn초 뒤에
-  // 끝남)과 기다리는 누름을 스냅샷에 넣고 마나 1에서 누른다. 쥐는 키(hold)는 먼저 눌러 쥔다.
-  await page.waitForTimeout(500);
-  const waitingScene = async (waiting: number[], released: number[], endsIn: number, keys: string[], hold?: string) => {
-    wire.change = data => {
-      const me = data.players.find(player => player.id === data.you)!;
-      me.mana = 1;
-      me.actions = [{ id: 777001, skill: me.slots[0], kind: 'strike', slot: 1, tier: 1, phase: 'aura', aim: 0, startedAt: data.now, contactAt: data.now + endsIn, activeUntil: data.now + endsIn, endsAt: data.now + endsIn, held: false, holdUntil: data.now + endsIn }];
-      return { ...data, waiting, waitingReleased: released };
-    };
-    await page.waitForTimeout(400);
-    if (hold) { await page.keyboard.down(hold); await page.waitForTimeout(300); }
-    const start = (await audioLog(page)).sounds.length;
-    for (const key of keys) await page.keyboard.press(key);
-    await expect.poll(async () => (await audioLog(page)).sounds.length).toBeGreaterThan(start);
-    await page.waitForTimeout(100);
-    const blocked = (await audioLog(page)).sounds.slice(start).some(sound => sound.frequency === 150);
-    if (hold) await page.keyboard.up(hold);
-    wire.change = data => data;
-    await page.waitForTimeout(500);
-    return blocked;
-  };
-  // 스냅샷에 뗀 2번이 있다. 앞 기술이 1.5초 남았으면 2번은 버려지고 3번이 마나 1로 시작하므로 확인음이다.
-  expect(await waitingScene([2], [2], 1.5, ['Digit3'])).toBe(false);
-  // 앞 기술이 이번 틱에 끝나면 뗀 2번이 다음 틱에 마지막 마나를 쓰므로 3번은 막힌 소리다.
-  expect(await waitingScene([2], [2], 0, ['Digit3'])).toBe(true);
-  // 2번을 쥐고 기다린다. 앞 기술이 끝나면 2번이 마나를 쓰므로 3번은 막힌 소리다.
-  expect(await waitingScene([2], [], 1.5, ['Digit3'], 'Digit2')).toBe(true);
-  // 기다리는 2번을 (스냅샷이 알기 전에) 뗐다 다시 눌렀다. 2번 누름은 하나라 확인음이다.
-  expect(await waitingScene([2], [], 1.5, ['Digit2'])).toBe(false);
-  // 앞 기술을 쓰는 중에 2번을 톡 눌렀다 떼고 곧바로 3번을 눌렀다. 서버는 2번을 버리고 앞 기술이 끝나면 3번을 시작하므로 3번도 확인음이다.
-  // 스냅샷의 마나에서 앞 누름의 마나를 어림해 뺐을 때는 막힌 소리가 났다(PR #42 리뷰, 572ee03).
-  expect(await waitingScene([], [], 1.5, ['Digit2', 'Digit3'])).toBe(false);
-  wire.change = data => data;
+  // 잡아 둔 동안 확인받지 못한 입력이 쌓여 예측이 잠깐 꺼질 수 있다. 서버의 확인이 따라잡을 때까지 기다린다.
+  await expect.poll(() => wire.snapshot!.players.find(player => player.id === wire.snapshot!.you)!.ack).toBeGreaterThanOrEqual((wire.inputs.at(-1) as unknown as { seq: number }).seq - 3);
 
   // 끄면 소리를 내지 않는다. 다시 열어도 꺼져 있다.
   await page.locator('#sound-toggle').click();
@@ -356,9 +311,77 @@ test('sound starts with the first press, plays the landing and a press, and keep
   await expect(page.locator('#sound-volume-top')).toHaveValue('30');
 });
 
-test('the volume slider takes the arrow keys only when reached by keyboard, and the game keys keep working', async ({ page }) => {
-  // 크기 막대의 키다(PR #42 리뷰 6, 재리뷰 가, ee96b62·c1d5077의 리뷰). 흐름 검사에서 떼어 냈다. 한 검사에 모으면 느린 기계에서 제한 시간
-  // 90초를 넘겼다(2026-11-28).
+test('a skill pressed behind another one sounds when it starts, or the blocked sound if it is let go first', async ({ page }) => {
+  // 흐름 검사에서 떼어 냈다. 느린 기계에서는 페이지가 키를 뗀 것을 1초 가까이 늦게 받아, 앞 기술(가짜, 1.5초)이 끝나기 전에 뗀 톡 누름도
+  // 쥔 채 시작한 것으로 보였다. 앞 기술을 2.5초로 늘려 그 지연을 견디게 했다(2026-11-29).
+  await recordAudio(page);
+  const wire = await relay(page);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#mission-state')).toHaveText('투입 대기');
+  await page.locator('#camp').click();
+  await page.locator('#deploy').click();
+  await expect.poll(() => wire.player?.state, { timeout: 15000 }).toBe('alive');
+  await expect.poll(async () => (await audioLog(page)).sounds.length).toBeGreaterThan(0);
+  // 앞 기술을 쓰는 동안의 누름은 서버가 기다렸다가 앞 기술이 끝나면 시작하고, 그 전에 뗀 누름은 버린다(마나를 쓰지 않는다). 확인음은 예측
+  // 상태를 서버처럼 진행해 고르고(PR #42 리뷰 c1d5077·572ee03), 앞 기술 뒤에서 기다리는 누름은 시작할 때까지 쥐고 있으면 확인음, 그 전에 떼면
+  // 막힌 소리다(PR #42 리뷰, be47593). 쓰는 중인 기술(endsIn초 뒤에 끝남)과 기다리는 누름을 스냅샷에 넣고 마나 1에서 누른다. presses는
+  // [키, 쥐는 ms]다(0이면 톡 누름). hold는 먼저 눌러 쥐어 두는 키다. 막힌 소리가 났는지와 확인음의 높이들을 돌려준다.
+  const waitingScene = async (waiting: number[], released: number[], endsIn: number, presses: [string, number][], hold?: string) => {
+    wire.change = data => {
+      const me = data.players.find(player => player.id === data.you)!;
+      me.mana = 1;
+      me.actions = [{ id: 777001, skill: me.slots[0], kind: 'strike', slot: 1, tier: 1, phase: 'aura', aim: 0, startedAt: data.now, contactAt: data.now + endsIn, activeUntil: data.now + endsIn, endsAt: data.now + endsIn, held: false, holdUntil: data.now + endsIn }];
+      return { ...data, waiting, waitingReleased: released };
+    };
+    await page.waitForTimeout(400);
+    if (hold) { await page.keyboard.down(hold); await page.waitForTimeout(300); }
+    const start = (await audioLog(page)).sounds.length;
+    for (const [key, ms] of presses) {
+      await page.keyboard.down(key);
+      if (ms > 0) await page.waitForTimeout(ms);
+      await page.keyboard.up(key);
+    }
+    await expect.poll(async () => (await audioLog(page)).sounds.length).toBeGreaterThan(start);
+    await page.waitForTimeout(200);
+    const heard = (await audioLog(page)).sounds.slice(start);
+    if (hold) await page.keyboard.up(hold);
+    wire.change = data => data;
+    await page.waitForTimeout(500);
+    // 확인음은 상성마다 높이가 달라(2번 방어 520Hz, 3번 잡기 700Hz) 어느 누름의 소리인지 가른다.
+    return { blocked: heard.some(sound => sound.frequency === 150), confirmed: [...new Set(heard.filter(sound => sound.frequency !== 150).map(sound => sound.frequency))] };
+  };
+  // 앞 기술 중에 2번을 톡 눌렀다 뗐다. 서버는 앞 기술이 끝나기 전에 뗀 누름을 버리므로 막힌 소리다(PR #42 리뷰, be47593).
+  expect(await waitingScene([], [], 2.5, [['Digit2', 0]])).toEqual({ blocked: true, confirmed: [] });
+  // 스냅샷에 뗀 2번이 있다. 앞 기술이 2.5초 남았으면 2번은 버려지고, 3번을 앞 기술이 끝날 때까지 쥐고 있으면 마나 1로 시작하므로 확인음이다.
+  expect(await waitingScene([2], [2], 2.5, [['Digit3', 2800]])).toEqual({ blocked: false, confirmed: [700] });
+  // 앞 기술이 이번 틱에 끝나면 뗀 2번이 다음 틱에 마지막 마나를 쓰므로 3번은 막힌 소리다.
+  expect(await waitingScene([2], [2], 0, [['Digit3', 0]])).toEqual({ blocked: true, confirmed: [] });
+  // 2번을 쥐고 기다린다. 앞 기술이 끝나면 2번이 마나를 쓰므로 3번은 곧바로 막힌 소리다(3번의 확인음 700Hz는 없다. 쥔 2번의 확인음은 날 수 있다).
+  const held = await waitingScene([2], [], 2.5, [['Digit3', 0]], 'Digit2');
+  expect(held.blocked).toBe(true);
+  expect(held.confirmed).not.toContain(700);
+  // 기다리는 2번을 (스냅샷이 알기 전에) 뗐다 다시 눌러 쥐었다. 2번 누름은 하나라 앞 기술이 끝날 때 확인음이다.
+  expect(await waitingScene([2], [], 2.5, [['Digit2', 2800]])).toEqual({ blocked: false, confirmed: [520] });
+  // 앞 기술을 쓰는 중에 2번을 톡 눌렀다 떼고 곧바로 3번을 눌러 쥐었다. 서버는 2번을 버리고(막힌 소리) 앞 기술이 끝나면 3번을 시작한다(확인음).
+  // 스냅샷의 마나에서 앞 누름의 마나를 어림해 뺐을 때는 3번이 막힌 소리였다(PR #42 리뷰, 572ee03).
+  expect(await waitingScene([], [], 2.5, [['Digit2', 0], ['Digit3', 2800]])).toEqual({ blocked: true, confirmed: [700] });
+  wire.change = data => data;
+  // 스냅샷을 2.5초 잡아 두어 확인받지 못한 입력이 60개를 넘으면 예측이 꺼진다. 서버와 같은 계산으로 정할 수 없으므로 누름의 소리를 내지
+  // 않는다. 그때 어림으로 골랐던 소리는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 572ee03·be47593, 총괄 지시 2026-11-29).
+  wire.holding = true;
+  await page.waitForTimeout(2500);
+  const stalled = (await audioLog(page)).sounds.length;
+  await page.keyboard.press('Digit1');
+  await page.waitForTimeout(400);
+  expect((await audioLog(page)).sounds.length).toBe(stalled);
+  wire.release();
+});
+
+test('the volume slider takes the arrow keys only while it has the focus, and letting go of it with a pointer drops the focus', async ({ page }) => {
+  // 크기 막대의 키다. 규칙은 "막대에 포커스가 있으면 방향키는 막대, 아니면 대원" 하나이고, 포인터로 만진 막대는 놓을 때 포커스를 뺀다
+  // (총괄 지시 2026-11-29). 아래 장면은 막대에 어떻게 왔는지를 짐작하던 때 리뷰가 찾은 빈틈들이다(PR #42 리뷰 6, 재리뷰 가,
+  // ee96b62·c1d5077·572ee03의 리뷰). 흐름 검사에서 떼어 냈다. 한 검사에 모으면 느린 기계에서 제한 시간 90초를 넘겼다(2026-11-28).
   const wire = await relay(page);
   await page.goto(quietRoom);
   await page.locator('#create').click();
@@ -368,11 +391,11 @@ test('the volume slider takes the arrow keys only when reached by keyboard, and 
   await expect.poll(() => wire.player?.state, { timeout: 15000 }).toBe('alive');
   await page.locator('#sound-volume-top').fill('30');
 
-  // 크기 막대를 마우스로 눌러 고친 뒤에도 커서는 막대에 남는다. 그래도 게임 키는 먹는다. D도 →도 오른쪽으로 걷고 막대는 그대로다
-  // (PR #42 재리뷰 가: 마우스로 고친 뒤 방향키가 크기만 바꿨다).
+  // 크기 막대를 마우스로 눌러 고치면 놓을 때 포커스가 빠진다. D도 →도 오른쪽으로 걷고 막대는 그대로다(PR #42 재리뷰 가: 마우스로 고친 뒤
+  // 방향키가 크기만 바꿨다).
   const slider = page.locator('#sound-volume-top');
   await slider.click();
-  await expect(slider).toBeFocused();
+  await expect(slider).not.toBeFocused();
   const clicked = await slider.inputValue();
   for (const key of ['KeyD', 'ArrowRight']) {
     const sent = wire.inputs.length;
@@ -388,15 +411,21 @@ test('the volume slider takes the arrow keys only when reached by keyboard, and 
   await expect.poll(() => wire.inputs.slice(returned).some(input => input.moveX === 1)).toBe(true);
   await page.keyboard.up('ArrowRight');
   await expect(slider).toHaveValue(clicked);
-  // 키보드로(Shift+Tab으로 소리 버튼에 갔다가 Tab으로) 막대에 다시 오면 방향키는 막대를 움직인다(PR #42 리뷰 6).
-  await page.keyboard.press('Shift+Tab');
-  await expect(page.locator('#sound-toggle')).toBeFocused();
+  // 막대를 끌다가 막대 밖에서 놓아도 포커스가 빠진다(놓는 것을 창에서 듣는다).
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  await page.mouse.up();
+  await expect(slider).not.toBeFocused();
+  await slider.fill(clicked);
+  // 키보드로(소리 버튼에서 Tab으로) 막대에 다시 오면 방향키는 막대를 움직인다(PR #42 리뷰 6).
+  await page.locator('#sound-toggle').focus();
   await page.keyboard.press('Tab');
   await expect(slider).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(slider).toHaveValue(String(Number(clicked) + 5));
-  // Tab으로 온 막대에 커서가 있는 채 창을 다녀왔다. 돌아와서도 방향키는 막대를 움직인다. 창이 포커스를 잃을 때 무조건 Tab을 잊었을 때는
-  // 돌아와 막대가 focus를 다시 받으며 거짓이 되어 →가 걸었다(PR #42 리뷰, 572ee03).
+  // Tab으로 온 막대에 포커스가 있는 채 창을 다녀왔다. 포커스가 막대에 그대로라 방향키는 막대를 움직인다(PR #42 리뷰, 572ee03).
   await slider.evaluate(element => {
     element.dispatchEvent(new FocusEvent('blur'));
     window.dispatchEvent(new FocusEvent('blur'));
@@ -413,8 +442,8 @@ test('the volume slider takes the arrow keys only when reached by keyboard, and 
   await expect(slider).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(slider).toHaveValue(String(Number(clicked) + 15));
-  // macOS Safari의 Option+Tab으로 막대에 왔다(Alt가 눌린 Tab). 방향키는 막대를 움직인다(PR #42 리뷰, c1d5077). 이 엔진은 Option+Tab으로
-  // 커서를 옮기지 않으므로 키 이벤트를 보내고 커서는 직접 옮긴다.
+  // macOS Safari의 Option+Tab으로 막대에 왔다(Alt가 눌린 Tab). 포커스가 있으므로 방향키는 막대를 움직인다(PR #42 리뷰, c1d5077). 이 엔진은
+  // Option+Tab으로 포커스를 옮기지 않으므로 키 이벤트를 보내고 포커스는 직접 옮긴다.
   await page.locator('.build-tag').click();
   await page.evaluate(() => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', altKey: true }));
@@ -422,7 +451,7 @@ test('the volume slider takes the arrow keys only when reached by keyboard, and 
   });
   await page.keyboard.press('ArrowRight');
   await expect(slider).toHaveValue(String(Number(clicked) + 20));
-  // 창 바꾸기(Alt+Tab)의 Tab이 페이지에 새어 들어와도, 창이 포커스를 잃으면 잊는다. 마우스로 막대를 누른 뒤 창을 다녀오면 →는 걷는다.
+  // 마우스로 막대를 누른 뒤 창을 다녀왔다(창 바꾸기의 Tab이 페이지에 새어 들어와도). 포커스는 이미 빠졌으므로 →는 걷는다.
   await page.locator('.build-tag').click();
   await slider.click();
   const leaked = await slider.inputValue();
@@ -439,8 +468,7 @@ test('the volume slider takes the arrow keys only when reached by keyboard, and 
   await expect.poll(() => wire.inputs.slice(switched).some(input => input.moveX === 1)).toBe(true);
   await page.keyboard.up('ArrowRight');
   await expect(slider).toHaveValue(leaked);
-  // Tab으로 막대에 온 뒤라도, 다른 곳을 눌렀다가 마우스로 막대를 다시 누르면 →는 걷는다. 지난 Tab이 아니라 막대에 커서가 온 때의 조작으로
-  // 가린다(포인터로 누르면 Tab을 잊는다).
+  // Tab으로 막대에 온 뒤라도, 다른 곳을 눌렀다가 마우스로 막대를 다시 누르면 →는 걷는다(놓을 때 포커스가 빠진다).
   await page.locator('#sound-toggle').focus();
   await page.keyboard.press('Tab');
   await expect(slider).toBeFocused();
@@ -548,8 +576,11 @@ test('two tabs keep each other\'s sound settings, and a held key does not pile u
   await a.locator('#sound-volume-top').fill('20');
   await b.locator('#sound-toggle').click();
   expect(await b.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .2 });
+  // 거꾸로 B가 끈 뒤 A가 크기를 고쳐도 꺼 둔 것이 남는다.
+  await a.locator('#sound-volume-top').fill('30');
+  expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .3 });
   await b.locator('#sound-toggle').click();
-  expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: true, volume: .2 });
+  expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: true, volume: .3 });
   // 소리 장치가 켜지지 못하는 환경(켜기가 끝나지 않음)에서 키를 쥐고 있어도, 자동 반복마다 켜기를 다시 부르지 않는다(PR #42 리뷰, 572ee03).
   await a.evaluate(() => { (window as unknown as { audioLog: AudioLog }).audioLog.stuck = true; });
   await a.locator('.build-tag').click();
@@ -722,6 +753,10 @@ test.describe('on a real audio device', () => {
       const sound = (window as unknown as { offlineSound: () => Played }).offlineSound();
       for (let i = 0; i < 3; i++) sound.play({ kind: 'break', pan: 0, gain: 1 });
       const same = sound.active;
+      // 누름의 소리는 누를 때마다 한 번씩 나므로 50ms 틈을 두지 않는다. 같은 상성의 두 기술을 거의 함께 누르면 둘 다 확인음이다(PR #42 리뷰, be47593).
+      for (let i = 0; i < 2; i++) sound.play({ kind: 'press', pan: 0, gain: 1, affinity: 'strike' });
+      for (let i = 0; i < 2; i++) sound.play({ kind: 'empty', pan: 0, gain: 1 });
+      const presses = sound.active - same;
       sound.play({ kind: 'defeat', pan: 0, gain: 1 });
       sound.play({ kind: 'telegraph', pan: 0, gain: 1, affinity: 'strike', tier: 1 });
       sound.play({ kind: 'telegraph', pan: 0, gain: 1, affinity: 'strike', tier: 2 });
@@ -729,9 +764,9 @@ test.describe('on a real audio device', () => {
       sound.setEnabled(false);
       const off = sound.active;
       sound.setEnabled(true);
-      return { same, different, off };
+      return { same, presses, different, off };
     });
-    expect(counts).toEqual({ same: 1, different: 4, off: 0 });
+    expect(counts).toEqual({ same: 1, presses: 4, different: 8, off: 0 });
   });
 
   test('a crowded snapshot stays below clipping at full volume', async ({ page }) => {
@@ -739,13 +774,14 @@ test.describe('on a real audio device', () => {
     // 회전 베기로 내 둘레의 병사 다섯을 받아치며 맞은 스냅샷과, 상한(8)까지 찬 섞인 무리의 스냅샷을 가장 큰 크기(1)로 함께 그린다.
     await page.goto(url);
     await page.waitForFunction(() => (window as unknown as { soundReady?: boolean }).soundReady === true);
-    const spin = snapshotCues(state(), myHp(5, { effects: [...[505, 495, 510, 490, 500].map((x, i) => effect(30 + i, 'break', x)), effect(40, 'hit', 500), effect(41, 'hurt', 500)] }));
+    const spin = snapshotCues(state(), hurt(1, [41], { effects: [...[505, 495, 510, 490, 500].map((x, i) => effect(30 + i, 'break', x)), effect(40, 'hit', 500), effect(41, 'hurt', 500)] }));
     const mixed = snapshotCues(state(), crowd());
     expect(mixed).toHaveLength(maxCuesPerSnapshot);
     // 가장 큰 소리 여덟이 내 곁(45~50)에서 한꺼번에 났다. 받아침·부분 대응·비김·방어·타격, 타격 Ⅱ 예고, 내가 맞고 쓰러짐이다. 크기 막대 100이
     // 장치 크기 1이었을 때는 1.1쯤으로 넘쳤다(PR #42 리뷰, 572ee03).
     const near = ['break', 'partial', 'draw', 'guard', 'hit'].map((kind, i) => effect(60 + i, kind, 455 + i));
     const loud = snapshotCues(state(), state({
+      hurtCount: 1,
       players: [{ id: 'p', x: 500, y: 500, state: 'waiting', hp: 0, maxHp: 6, mana: 0 }],
       effects: near, enemies: [telegraph(70, 400, 'strike', 548, 2)],
     }));
