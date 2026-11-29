@@ -241,6 +241,22 @@ public static class Snapshot
                 personal.WaitingReleased = released.ToArray();
             }
         }
+        // 내가 맞은 횟수와, 지금 보이는 효과 가운데 내 피격 효과다. 보이는지는 공통 효과 목록과 같은 검사(match.Visible)로 가린다.
+        personal.HurtCount = recipient.HurtCount;
+        List<int> hurtEffects = new List<int>();
+        for (int i = 0; i < match.Effects.Count; i++)
+        {
+            Effect effect = match.Effects[i];
+            if (effect.Kind != "hurt" || effect.PlayerId != recipient.Id || !match.Visible(effect.Position))
+            {
+                continue;
+            }
+            hurtEffects.Add(effect.Id);
+        }
+        if (hurtEffects.Count > 0)
+        {
+            personal.HurtEffects = hurtEffects.ToArray();
+        }
         // 분대가 보지 못한 칸은 모름(3)으로 가린 배열이다.
         int revision = match.WallsRevision;
         if (knownWalls != revision)

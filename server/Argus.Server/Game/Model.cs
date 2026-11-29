@@ -56,6 +56,10 @@ public sealed class Player
     public bool AwaitingFirstConnection;
     public int Kills;
     public int Deaths;
+    // 체력을 깎인 횟수다(TakeDamage). 작전 내내 늘기만 한다. 수신자별 스냅샷으로 그 대원에게만 보내, 화면이 "내가 맞았다"는 소리를
+    // 체력이나 효과 자리로 짐작하지 않고 낸다(PR #42 총괄 지시, 2026-11-29). 같은 0.1초에 보급으로 체력이 도로 차도, 내 피격 효과가
+    // 시야 밖이어도 이 수는 는다.
+    public int HurtCount;
     // 입력을 받은 적이 없다는 표시다. 입력이 끊겼는지 볼 때 언제나 오래전으로 보이도록 충분히 이른 틱으로 둔다.
     // long.MinValue로 두면 지금 틱에서 뺄 때 넘쳐서 음수가 된다.
     public const long NoInputTick = -1_000_000;
@@ -400,6 +404,9 @@ public sealed class Effect
     public string Kind { get; }
     // 이 틱이 되면 지운다. 스냅샷에는 초로 바꿔 보낸다.
     public long UntilTick { get; }
+    // 이 효과가 난 대원의 id다(피격). 대원에게 난 효과가 아니면 null이다. 공통 스냅샷에는 싣지 않고, 그 대원의 수신자별 스냅샷에만
+    // 자기 효과의 id를 보낸다(Snapshot.CreatePersonal의 HurtEffects).
+    public string? PlayerId { get; }
 
     public Effect(int id, FixedVector position, string kind, long untilTick)
     {
@@ -407,6 +414,16 @@ public sealed class Effect
         Position = position;
         Kind = kind;
         UntilTick = untilTick;
+        PlayerId = null;
+    }
+
+    public Effect(int id, FixedVector position, string kind, long untilTick, string playerId)
+    {
+        Id = id;
+        Position = position;
+        Kind = kind;
+        UntilTick = untilTick;
+        PlayerId = playerId;
     }
 }
 

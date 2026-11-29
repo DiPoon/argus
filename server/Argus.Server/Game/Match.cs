@@ -979,7 +979,8 @@ public sealed partial class Match
             return false;
         }
         player.Hp = Math.Max(0, player.Hp - damage);
-        Effect(player.Position, "hurt", 0.4);
+        player.HurtCount++;
+        PlayerEffect(player, "hurt", 0.4);
         return true;
     }
 
@@ -1298,5 +1299,12 @@ public sealed partial class Match
     {
         _nextId++;
         Effects.Add(new Effect(_nextId, at, kind, Tick + Rules.ToTicks(duration)));
+    }
+
+    // 대원에게 난 효과다. 그 대원의 자리에 내고, 누구에게 난 것인지 적어 둔다.
+    private void PlayerEffect(Player player, string kind, double duration)
+    {
+        _nextId++;
+        Effects.Add(new Effect(_nextId, player.Position, kind, Tick + Rules.ToTicks(duration), player.Id));
     }
 }
