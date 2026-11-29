@@ -419,12 +419,14 @@ export class World {
     return pilot.position;
   }
 
-  // 지금 보내려는 누름들(pressed, 누른 차례대로)이 서버에 닿으면 slot의 누름이 기술을 시작할지다. 예측 상태(tip: 보낸 입력까지 서버처럼 걸은
-  // 마나·쓰는 중인 기술·기다리는 누름)에서 그 누름들이 담긴 입력이 도착한 뒤로, 지금 누르고 있는 버튼(held, 슬롯 비트 묶음)을 그대로 쥐고
-  // 틱마다 입력을 보낸다고 보고 서버와 같은 계산(receiveInput·stepPilot)으로 진행한다. 시작하면 true, 마나가 모자라거나 뗀 누름이라 버려지면
-  // false다. 누른 기술의 확인음을 고르는 데 쓴다(main.ts의 pressSound). 스냅샷의 마나에서 앞 누름의 마나를 어림해 빼던 때는 톡 눌렀다 뗀
-  // 누름(서버가 앞 기술이 끝나지 않아 버림)의 마나까지 빼 틀린 막힌 소리가 났다(PR #42 리뷰, 572ee03). 예측을 끈 동안에는 모른다(undefined).
-  pressStarts(held: number, pressed: readonly number[], slot: number): boolean | undefined {
+  // 지금 보내려는 누름들(pressed, 누른 차례대로)이 서버에 닿으면 slot의 누름이 기술을 시작할지와, 시작한다면 그 입력이 닿은 뒤 몇 틱째인지다.
+  // 예측 상태(tip: 보낸 입력까지 서버처럼 걸은 마나·쓰는 중인 기술·기다리는 누름)에서 그 누름들이 담긴 입력이 도착한 뒤로, 지금 누르고 있는
+  // 버튼(held, 슬롯 비트 묶음)을 그대로 쥐고 틱마다 입력을 보낸다고 보고 서버와 같은 계산(receiveInput·stepPilot)으로 진행한다. 마나가 모자라거나
+  // 앞의 누름이 마나를 다 쓰면 시작하지 않는다(starts: false). 누른 기술의 확인음을 고르는 데 쓴다(main.ts의 pressSound). 스냅샷의 마나에서
+  // 앞 누름의 마나를 어림해 빼던 때는 톡 눌렀다 뗀 누름(서버가 앞 기술이 끝나지 않아 버림)의 마나까지 빼 틀린 막힌 소리가 났다(PR #42 리뷰,
+  // 572ee03). slot의 누름도 끝까지 쥔다고 보므로, 앞 기술 뒤에서 기다리는 누름(ticks > 1)이 정말 시작할지는 그때까지 쥐고 있는지에 달렸다.
+  // 예측을 끈 동안에는 모른다(undefined).
+  pressStarts(held: number, pressed: readonly number[], slot: number): { starts: boolean; ticks: number } | undefined {
     if (!this.terrain || !this.pilotRules || !this.forecast) return undefined;
     const pilot = clonePilot(this.forecast.tip);
     receiveInput(pilot, held, pressed);
@@ -434,10 +436,13 @@ export class World {
     if (!mine) return undefined;
     const input: PilotInput = { moveX: 0, moveY: 0, aim: 0, held, pressed: [] };
     // 최대 기운 시간과 가장 긴 기술을 넉넉히 덮는 4초까지 본다.
-    for (let i = 0; i < ticksPerSecond * 4; i++) {
+    for (let i = 1; i <= ticksPerSecond * 4; i++) {
       const action = pilot.action;
       stepPilot(this.terrain, this.bodies, pilot, input, this.pilotRules);
-      if (!pilot.waiting.includes(mine)) return pilot.action !== undefined && pilot.action !== action && pilot.action.slot === slot;
+      if (!pilot.waiting.includes(mine)) {
+        const starts = pilot.action !== undefined && pilot.action !== action && pilot.action.slot === slot;
+        return { starts, ticks: i };
+      }
       receiveInput(pilot, held, []);
     }
     return undefined;

@@ -1,10 +1,10 @@
 import './style.css';
-import { slotBit, slotMask, tickMilliseconds, ticksPerSecond } from './movement';
+import { slotBit, slotMask, tickMilliseconds } from './movement';
 import { World } from './world';
 import { Minimap } from './minimap';
 import { handIcon } from './rps';
 import { Sound } from './sound';
-import { Heard, snapshotCues } from './cues';
+import { Heard, snapshotCues, type Cue } from './cues';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill } from './types';
@@ -212,26 +212,21 @@ function showSound() {
 }
 for (const id of ['sound-toggle', 'sound-side']) $(id).addEventListener('click', () => { sound.setEnabled(!sound.enabled); showSound(); });
 for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('input', () => { sound.setVolume(Number($<HTMLInputElement>(id).value) / 100); showSound(); });
-// 크기 막대에 키보드(Tab)로 왔는지다. 그렇게 온 막대에서만 방향키를 막대로 넘긴다(keydown). 마우스로 막대를 눌러도 커서가 막대에 남아,
-// 크기를 고친 뒤 방향키로 걷지 못하고 크기만 바뀌었다(PR #42 재리뷰 가). 막대가 커서를 받을 때(focus) 그 직전의 조작이 Tab이었는지로 가리고,
-// 포인터로 누르면(어디든) 잊는다.
-// - :focus-visible로는 가리지 못한다. Chromium·WebKit은 마우스로 누른 막대도 키를 누르는 그 keydown에서 이미 참이었다(11-27, 세 엔진에서 잼).
-// - 막대의 pointerdown으로 적고 blur로 지웠을 때는(재리뷰 반영의 첫 판) 창을 다녀오면 막대에 blur·focus가 와서 방향키가 다시 막대로 갔다.
-//   누른 폼 요소에 커서를 주지 않는 브라우저(macOS Safari)에서는 blur가 오지 않아, 그 뒤 Tab으로 온 막대의 방향키가 걸었다(PR #42 리뷰, ee96b62).
-// 창을 다녀와 다시 받은 커서는 그 직전의 조작(Tab인지)이 그대로라 앞의 판단을 잇는다.
-// Alt(Option)가 눌린 Tab도 Tab으로 친다. macOS Safari는 기본 설정에서 Tab이 글 입력란만 지나고 버튼·막대에는 Option+Tab으로 간다. Alt를
-// 뺐을 때는 그렇게 온 막대의 방향키가 걸었다(PR #42 리뷰, c1d5077. 실제 Safari에서는 재지 않음). 창 바꾸기(Alt+Tab)의 Tab이 페이지에 오더라도
-// 창이 포커스를 잃을 때(window의 blur) 잊으므로, 돌아와 막대가 커서를 다시 받아도 키보드로 치지 않는다. Ctrl·Meta가 눌린 Tab은 탭·앱 바꾸기다.
-// 다만 Tab으로 온 막대에 커서가 있는 채 창을 다녀오면 그 판단을 남긴다. 무조건 잊었을 때는 돌아와 막대가 focus를 다시 받을 때 거짓으로 덮여,
-// 포커스 고리가 막대에 그대로인데 →가 대원을 걷게 했다(PR #42 리뷰, 572ee03).
-let tabbing = false;
-let volumeByKeyboard = false;
-window.addEventListener('keydown', event => {
-  if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) tabbing = true;
-}, { capture: true });
-window.addEventListener('pointerdown', () => { tabbing = false; volumeByKeyboard = false; }, { capture: true });
-window.addEventListener('blur', event => { if (event.target === window && !volumeByKeyboard) tabbing = false; });
-for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('focus', () => { volumeByKeyboard = tabbing; });
+// 크기 막대를 포인터(마우스·손가락)로 만졌으면 놓을 때 막대에서 포커스를 뺀다. 그래서 방향키는 "막대에 포커스가 있으면 막대, 아니면 대원"
+// 하나로 정한다(keydown). 마우스로 눌러도 포커스가 막대에 남아, 크기를 고친 뒤 방향키가 대원을 걷게 하지 않고 크기만 바꿨다(PR #42 재리뷰 가).
+// 그 뒤 막대에 어떻게 왔는지(Tab·Option+Tab·창을 다녀옴)를 짐작해 가리던 때는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 ee96b62·c1d5077·572ee03,
+// 총괄 지시 2026-11-29). 놓는 것은 막대 밖에서 손을 떼도 받도록 창에서 듣는다. 누른 폼 요소에 포커스를 주지 않는 브라우저(macOS Safari)는
+// 뺄 포커스가 없다.
+let sliderPointer = false;
+for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('pointerdown', () => { sliderPointer = true; });
+for (const type of ['pointerup', 'pointercancel'] as const) {
+  window.addEventListener(type, () => {
+    if (!sliderPointer) return;
+    sliderPointer = false;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLInputElement && focused.type === 'range') focused.blur();
+  }, { capture: true });
+}
 showSound();
 
 let guest: Guest | undefined;
@@ -357,7 +352,9 @@ function pressSlot(slot: number) {
   }
   pressedSinceSend.push(slot);
   if (pressedSinceSend.length > maxPressesPerInput) pressedSinceSend.shift();
-  pressSound(slot);
+  // 소리를 고르다 예외가 나도 누름은 그대로 적는다. 부르는 곳은 이 함수가 끝난 뒤에 누르고 있는 버튼을 적으므로(keys·mouseButtons·
+  // touch.pointers), 예외가 새면 버튼이 뗀 것으로 가서 기운이 곧바로 끊긴다(PR #42 리뷰, be47593).
+  try { pressSound(slot); } catch { /* 이 누름의 소리만 빠진다. */ }
 }
 // 누른 기술의 확인음이다. 서버의 결과를 기다리지 않는 누름의 소리이고, 판정의 소리는 스냅샷의 효과로 따로 난다.
 // 서버가 그 누름으로 기술을 시작하지 않으면(마나가 모자람, 앞 기술이 끝나기 전에 뗌) 막힌 소리를 낸다. 앞의 누름들이 마나를 쓸지까지 서버처럼
@@ -370,27 +367,29 @@ function pressSound(slot: number) {
   // 때는 기술이 나가지 않는데도 나간 것처럼 들렸다(PR #42 리뷰, c1d5077).
   if (socket?.readyState !== WebSocket.OPEN) { sound.play({ kind: 'empty', pan: 0, gain: 1 }); return; }
   const confirm = { kind: 'press', pan: 0, gain: 1, affinity: definition.kind } as const;
-  const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
   // 이 누름이 서버에서 기술을 시작할지는 예측 상태를 서버처럼 진행해 본다(World.pressStarts). 지금 누른 슬롯은 아직 누르고 있는 것으로 친다.
-  const starts = world?.pressStarts(slotMask(heldSlots()) | slotBit(slot), pressedSinceSend, slot);
-  if (starts !== undefined) { sound.play(starts ? confirm : blocked); return; }
-  // 예측을 끈 동안에는 지난 스냅샷의 마나에서 앞 누름이 쓸 마나를 어림해 뺀다. 같은 슬롯을 다시 눌렀으면 서버가 앞의 누름을 버리고, 버튼을 뗀
-  // 기다리는 누름(waitingReleased)은 다음 틱에 앞의 기술이 끝날 때만 시작한다. 다음 틱인지는 틱으로 되돌려 견준다(초는 소수 둘째 자리로
-  // 반올림되어 틱 사이가 0.03·0.04로 고르지 않다, PR #42 리뷰, 572ee03).
-  const cost = (other: number) => snapshot?.rules.skills.find(skill => skill.id === player.slots[other - 1])?.mana ?? 0;
-  const repressed = (other: number) => pressedSinceSend.includes(other) || pressSequence[other] > player.ack;
-  let pending = 0;
-  for (const other of pressedSinceSend.slice(0, -1)) pending += cost(other);
-  for (let other = 1; other <= 4; other++) if (pressSequence[other] > player.ack) pending += cost(other);
-  let ends = -Infinity;
-  for (const action of player.actions) ends = Math.max(ends, Math.round(action.endsAt * ticksPerSecond));
-  const nextTick = Math.round((snapshot?.now ?? 0) * ticksPerSecond) + 1;
-  for (const other of snapshot?.waiting ?? []) {
-    if (repressed(other)) continue;
-    if (snapshot?.waitingReleased?.includes(other) && ends > nextTick) continue;
-    pending += cost(other);
-  }
-  sound.play(player.mana - pending < definition.mana ? blocked : confirm);
+  // 그렇게 정할 수 없을 때(예측을 끈 동안: 확인받지 않은 입력이 60개를 넘음)는 소리를 내지 않는다. 그때 스냅샷의 마나에서 앞 누름의 마나를
+  // 어림해 골랐던 소리는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 572ee03·be47593, 총괄 지시 2026-11-29).
+  const outcome = world?.pressStarts(slotMask(heldSlots()) | slotBit(slot), pressedSinceSend, slot);
+  if (!outcome) return;
+  if (!outcome.starts) { sound.play(blocked); return; }
+  // 앞 기술 뒤에서 기다리는 누름은 그 기술이 끝날 때까지 쥐고 있어야 시작하고, 그 전에 떼면 서버가 버린다(input.md). 그래서 누른 순간에
+  // 정하지 않고 시작할 때까지 기다린다(settleQueuedPresses). 누른 순간에 확인음을 냈을 때는 앞 기술 중에 톡 누른 기술(PC에서 가장 흔히
+  // 버려지는 누름)에도 확인음이 났다(PR #42 리뷰, be47593).
+  if (outcome.ticks > 1) { queuedPresses.push({ slot, at: performance.now() + (outcome.ticks - 1) * tickMilliseconds, cue: confirm }); return; }
+  sound.play(confirm);
+}
+// 앞 기술 뒤에서 기다리는 누름의 확인음이다(pressSound). at은 그 누름이 시작할 것으로 본 때다. 그때까지 쥐고 있으면 확인음, 그 전에 떼면
+// 서버가 버리므로 막힌 소리를 낸다. 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지면 소리 없이 버린다.
+const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
+let queuedPresses: { slot: number; at: number; cue: Cue }[] = [];
+function settleQueuedPresses() {
+  const now = performance.now();
+  queuedPresses = queuedPresses.filter(queued => {
+    if (!slotHeld(queued.slot)) { sound.play(blocked); return false; }
+    if (now >= queued.at) { sound.play(queued.cue); return false; }
+    return true;
+  });
 }
 // 살아 있지 않을 때 누른 기술 키와, 살아 있는 상태를 벗어날 때 눌려 있던 기술 키다. 떼었다 다시 눌러야 기술이 나간다.
 // 그대로 두면 투입을 기다리며 쥔 키가 착지 뒤 마나가 차는 순간부터 기술을 계속 낸다.
@@ -398,6 +397,7 @@ function pressSound(slot: number) {
 const staleKeys = new Set<string>();
 // 사망 등으로 살아 있는 상태를 벗어날 때 부른다. 마우스는 syncButtons가 새로 눌린 버튼만 받으므로 비우기만 하면 된다.
 function releaseSkills() {
+  queuedPresses = [];
   mouseButtons.clear(); pressedSinceSend = []; releaseTouchSkills();
   for (const code of keys) if (slotFromCode(code) > 0) staleKeys.add(code);
 }
@@ -717,6 +717,7 @@ function placeBefore(first: Element, second: Element) {
 }
 
 function leave() {
+  queuedPresses = [];
   guest = undefined; snapshot = undefined; lastNotice = 0; sequence = 0; pressSequence.fill(-1);
   // 투입 답을 기다리던 표시도 되돌린다. 옛 연결의 처리기는 나간 뒤에는 돌지 않으므로, 여기서 되돌리지 않으면 다음 작전의 투입 버튼이 잠긴다.
   deployRequested = false;
@@ -1071,9 +1072,9 @@ window.addEventListener('keydown', event => {
   // 글을 적는 입력란에서 친 키는 게임 키로 받지 않는다. 소리 크기 막대(range)는 글을 적지 않으므로 받는다. 받지 않으면 크기를 고친 뒤
   // 지도를 다시 누를 때까지 WASD가 먹지 않는다.
   if (!guest || (event.target instanceof HTMLInputElement && event.target.type !== 'range')) return;
-  // 키보드(Tab)로 소리 크기 막대에 왔으면 방향키·Home·End·PageUp·PageDown은 막대를 움직인다. 게임 키로 막으면 작전 중에 키보드로 크기를 고칠
-  // 수 없었다(PR #42 리뷰 6). 포인터로 막대를 눌러 온 커서에서는 방향키도 대원을 걷게 한다(volumeByKeyboard). WASD는 언제나 대원을 움직인다.
-  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && volumeByKeyboard && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+  // 소리 크기 막대에 포커스가 있으면 방향키·Home·End·PageUp·PageDown은 막대를 움직인다. 게임 키로 막으면 작전 중에 키보드로 크기를 고칠
+  // 수 없었다(PR #42 리뷰 6). 포인터로 만진 막대는 놓을 때 포커스를 빼므로 방향키가 대원을 걷게 한다. WASD는 언제나 대원을 움직인다.
+  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyM', 'Space', 'Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(event.code)) event.preventDefault();
   const pressed = slotFromCode(event.code);
   // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다.
@@ -1212,6 +1213,7 @@ function pumpInput() {
   try {
     if (missed > 0) world?.holdLastInput(missed);
     sendControl();
+    settleQueuedPresses();
   } finally {
     // 입력이나 예측에서 예외가 나도 다음 차례는 반드시 예약한다. 예약이 끊기면 새로고침할 때까지 입력이 나가지 않는다.
     nextInputAt += (missed + 1) * tickMilliseconds;

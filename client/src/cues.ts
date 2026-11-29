@@ -21,11 +21,6 @@ const farthest = .25;
 const panReach = 480;
 // 한 스냅샷(0.1초)에 낼 소리의 상한이다. 섞인 무리와 싸우면 예고와 타격이 몰려 오므로 큰 것부터 고른다.
 export const maxCuesPerSnapshot = 8;
-// 내 체력이 줄었을 때 내 자리에서 이 거리 안의 새 피격은 모두 내가 맞은 것으로 본다. 대시 한 번(150)에 몸 반지름과 스냅샷 사이(0.1초)의
-// 걸음을 더한 거리다. 내 피격 효과는 스냅샷에 없을 수 있어(혼자 떨어져 맞고 쓰러지면 내 자리가 시야 밖), 가장 가까운 하나를 거리와 관계없이
-// 내 것으로 지우면 멀리서 맞은 동료의 소리가 빠졌다. 같은 0.1초에 둘에게 맞으면 남은 하나가 내 자리에서 동료가 맞은 소리로 났다(PR #42 리뷰, ee96b62).
-// 이 안에서 함께 맞은 동료의 소리는 내가 맞은 소리에 묻는다.
-export const myHitReach = 200;
 // 나에게 일어난 일과 작전 종료다. 몰려도 늘 먼저 내고, 한 번에 울리는 소리가 상한에 닿아도 낸다(sound.ts).
 export const personal: CueKind[] = ['victory', 'defeat', 'down', 'myHurt'];
 
@@ -36,18 +31,6 @@ export function place(x: number, y: number, listener: { x: number; y: number }) 
   const gain = Math.max(farthest, 1 - (1 - farthest) * Math.min(1, distance / hearing));
   const pan = Math.max(-1, Math.min(1, dx / panReach));
   return { pan, gain };
-}
-
-// (x, y)에 가장 가까운 살아 있는 대원의 id다. 거리가 같으면 목록에서 먼저 온 대원이다.
-function nearestPlayer(snapshot: Snapshot, spot: { x: number; y: number }): string | undefined {
-  let nearest: string | undefined;
-  let best = Infinity;
-  for (const player of snapshot.players) {
-    if (player.state !== 'alive') continue;
-    const distance = Math.hypot(player.x - spot.x, player.y - spot.y);
-    if (distance < best) { best = distance; nearest = player.id; }
-  }
-  return nearest;
 }
 
 // 들은 예고와 효과다. id에서 그 행동·효과가 끝나는 서버 시각(초)으로 간다. 스냅샷은 지금 시야에 든 적과 효과만 담으므로, 바로 앞 스냅샷
@@ -83,34 +66,21 @@ export function snapshotCues(previous: Snapshot | undefined, current: Snapshot, 
   const at = (kind: CueKind, x: number, y: number, extra: Partial<Cue> = {}) => cues.push({ kind, ...place(x, y, listener), ...extra });
 
   // 서버 효과: 들은 적 없는 것만 울린다. 효과는 0.4~0.65초 남아 여러 스냅샷에 거듭 온다.
-  // 내가 맞았는지는 자리가 아니라 내 체력이 줄었는지로 가린다. 대원끼리는 몸이 막지 않아 겹쳐 설 수 있고, 맞은 뒤 대시하면 효과가 내 자리에서
-  // 멀어진다. 자리로 가렸을 때는 겹쳐 선 동료가 맞으면 내가 맞은 소리가, 맞고 대시하면 동료가 맞은 소리가 났다(PR #42 리뷰 1).
-  // 체력이 줄었으면 내가 맞은 소리를 한 번 내고(효과를 못 봤어도 낸다), 내 자리에서 myHitReach 안의 새 피격은 모두 그 소리로 본다.
   const fresh = current.effects.filter(effect => !seenEffects.has(effect.id) && effectCues[effect.kind]);
-  // 서버의 한 틱에서 보급(체력·마나를 가득 채움)이 전투 판정보다 먼저다. 같은 0.1초에 보급을 받고 맞으면 체력이 지난 스냅샷보다 높을 수 있어
-  // (2 → 6 → 5), 그때는 가득 찬 체력과 견준다(PR #42 리뷰, c1d5077). 착지한 0.1초 안에 맞았을 때도 가득 찬 체력과 견준다(지난 스냅샷의 나는
-  // 투입 중이다).
-  // 보급을 받았는지는 짐작하지 않는다. 상자의 대기(cooldown)는 받는 대원마다 다른 값이고 서버는 상자를 쓴 대원에게만 대기를 건다. 그래서
-  // 내 대기가 지난 스냅샷보다 는 상자가 있으면 내가 받은 것이다. 지난 스냅샷에 없던 상자는 대기 0으로 본다(시설을 부순 자리의 상자는 생긴
-  // 다음 틱에 쓰일 수 있다). 보급 효과에 가장 가까운 대원으로 짐작했을 때는, 받은 동료가 0~2틱 사이에 효과 자리를 벗어나 내가 더 가까우면
-  // 맞지 않았는데 내가 맞은 소리가 났다(PR #42 리뷰, 572ee03). 마나가 는 것(마나는 보급으로만 는다)도 함께 본다.
-  const oldCooldown = (id: number) => previous.supplies.find(old => old.id === id)?.cooldown ?? 0;
-  const healedMe = before !== undefined && (me.mana > before.mana || current.supplies.some(supply => supply.cooldown > oldCooldown(supply.id)));
-  const landed = before !== undefined && before.state !== 'alive' && me.state === 'alive';
-  let hurtMe = before !== undefined && (before.state === 'alive' || landed) && me.hp < (healedMe || landed ? me.maxHp : before.hp);
-  // 맞은 뒤 같은 0.1초 안에 보급을 받으면 체력이 도로 가득이라 체력으로는 모른다. 그때는 내 자리에서 myHitReach 안의 새 피격 효과 가운데
-  // 가장 가까운 대원이 나인 것이 있으면 내가 맞은 것으로 본다(PR #42 리뷰, 572ee03).
-  if (!hurtMe && healedMe && before?.state === 'alive') {
-    hurtMe = fresh.some(effect => effect.kind === 'hurt' && Math.hypot(effect.x - me.x, effect.y - me.y) <= myHitReach && nearestPlayer(current, effect) === me.id);
-  }
+  // 내가 맞았는지는 서버가 알린다. 수신자별 값 hurtCount(내가 체력을 깎인 횟수)가 늘었으면 내가 맞은 소리를 한 번 내고, 지금 보이는 내 피격
+  // 효과(hurtEffects)는 동료가 맞은 소리로 한 번 더 내지 않는다. 화면이 짐작하던 때(체력 비교, 내 자리 둘레의 거리, 보급·착지, 가장 가까운
+  // 대원)는 리뷰마다 빈틈이 나왔다. 겹쳐 선 동료가 맞음, 맞고 대시함, 같은 0.1초의 보급, 착지와 함께 맞음, 곁의 동료가 보급을 받거나 쓰러짐,
+  // 혼자 떨어져 맞아 내 피격이 시야 밖임(PR #42 리뷰 1·ee96b62·c1d5077·572ee03·be47593, 총괄 지시 2026-11-29).
+  const hurtMe = (current.hurtCount ?? 0) > (previous.hurtCount ?? 0);
   if (hurtMe) cues.push({ kind: 'myHurt', pan: 0, gain: 1 });
+  const myHurts = new Set(current.hurtEffects ?? []);
   // 한 스냅샷의 같은 종류 효과는 가장 가까운 하나만 울린다. 한 스냅샷의 소리는 같은 순간에 시작해 같은 종류면 파형이 똑같이 겹치므로, 그대로
   // 내면 크기가 그 수만큼 더해진다. 회전 베기로 병사 다섯을 한꺼번에 받아치면 받아친 소리가 다섯 배로 커져 넘치고 내가 맞은 소리보다
   // 훨씬 컸다(PR #42 리뷰, ee96b62). 예고를 묶는 것과 같다.
   const effects = new Map<CueKind, { x: number; y: number; distance: number }>();
   for (const effect of fresh) {
+    if (myHurts.has(effect.id)) continue;
     const distance = Math.hypot(effect.x - me.x, effect.y - me.y);
-    if (hurtMe && effect.kind === 'hurt' && distance <= myHitReach) continue;
     const kind = effectCues[effect.kind];
     const known = effects.get(kind);
     if (!known || distance < known.distance) effects.set(kind, { x: effect.x, y: effect.y, distance });
