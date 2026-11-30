@@ -56,6 +56,9 @@ public sealed class Player
     public bool AwaitingFirstConnection;
     public int Kills;
     public int Deaths;
+    // 슬롯마다, 기술을 시작한 마지막 누름을 실은 입력의 순번이다(StartWaitingSkill). 아직 없으면 -1이다. 수신자별 스냅샷으로 그 대원에게만
+    // 보내, 화면이 앞 기술 뒤에서 기다리던 누름이 실제로 시작했는지를 짐작하지 않고 안다(PR #42 리뷰 f6aa71e, 총괄 지시 2026-11-29).
+    public long[] StartedSequences = new long[] { -1, -1, -1, -1 };
     // 체력을 깎인 횟수다(TakeDamage). 작전 내내 늘기만 한다. 수신자별 스냅샷으로 그 대원에게만 보내, 화면이 "내가 맞았다"는 소리를
     // 체력이나 효과 자리로 짐작하지 않고 낸다(PR #42 총괄 지시, 2026-11-29). 같은 0.1초에 보급으로 체력이 도로 차도, 내 피격 효과가
     // 시야 밖이어도 이 수는 는다.
@@ -79,11 +82,14 @@ public sealed class WaitingPress
     public bool Held;
     // 방금 들어온 누름인지다. 들어온 뒤 첫 틱이 지나면 끈다. 방금 들어온 누름은 이미 뗐더라도 다음 틱까지 남는다.
     public bool Fresh = true;
+    // 이 누름을 실은 입력의 순번이다. 이 누름으로 기술을 시작하면 Player.StartedSequences에 적는다.
+    public long Sequence { get; }
 
-    public WaitingPress(int slot, bool held)
+    public WaitingPress(int slot, bool held, long sequence)
     {
         Slot = slot;
         Held = held;
+        Sequence = sequence;
     }
 }
 

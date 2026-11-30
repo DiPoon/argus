@@ -243,6 +243,7 @@ public static class Snapshot
         }
         // 내가 맞은 횟수와, 지금 보이는 효과 가운데 내 피격 효과다. 보이는지는 공통 효과 목록과 같은 검사(match.Visible)로 가린다.
         personal.HurtCount = recipient.HurtCount;
+        personal.Started = (long[])recipient.StartedSequences.Clone();
         List<int> hurtEffects = new List<int>();
         for (int i = 0; i < match.Effects.Count; i++)
         {

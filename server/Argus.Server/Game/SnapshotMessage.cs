@@ -50,6 +50,9 @@ public sealed class PersonalSnapshot
     // 짐작하면, 겹쳐 선 동료가 맞거나 같은 0.1초에 보급을 받거나 내 피격이 시야 밖일 때 틀렸다(PR #42 리뷰 1·ee96b62·c1d5077·572ee03·be47593).
     // 수신자 자신의 체력 변화 말고는 알리지 않는다.
     public int HurtCount { get; set; }
+    // 슬롯마다, 기술을 시작한 마지막 누름을 실은 입력의 순번이다(Player.StartedSequences, 없으면 -1). 화면은 앞 기술 뒤에서 기다리던 누름이
+    // 시작했는지를 이것으로 안다. 그 누름을 실은 입력의 순번 이상이면 시작한 것이다. 수신자 자신의 누름 말고는 알리지 않는다.
+    public long[] Started { get; set; } = new long[] { -1, -1, -1, -1 };
     // 지금 보이는 효과 가운데 수신자에게 난 피격 효과의 id다. 없으면 빠진다. 화면이 내 피격 효과를 동료가 맞은 소리로 한 번 더 내지 않게
     // 거르는 데 쓴다. 공통 효과 목록(effects)에 이미 실린 것만 담는다(같은 시야 검사).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

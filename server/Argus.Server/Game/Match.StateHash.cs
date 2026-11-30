@@ -107,6 +107,10 @@ public sealed partial class Match
         hasher.AddInt(player.Mana);
         hasher.AddInt(player.MaxMana);
         hasher.AddInt(player.HurtCount);
+        for (int i = 0; i < player.StartedSequences.Length; i++)
+        {
+            hasher.AddLong(player.StartedSequences[i]);
+        }
         // 기다리는 누름은 누른 차례대로 시작하므로 차례 그대로 적는다.
         hasher.AddInt(player.Waiting.Count);
         for (int i = 0; i < player.Waiting.Count; i++)
@@ -115,6 +119,7 @@ public sealed partial class Match
             hasher.AddInt(waiting.Slot);
             hasher.AddBool(waiting.Held);
             hasher.AddBool(waiting.Fresh);
+            hasher.AddLong(waiting.Sequence);
         }
         hasher.AddInt(player.Actions.Count);
         for (int i = 0; i < player.Actions.Count; i++)

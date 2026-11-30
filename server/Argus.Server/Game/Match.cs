@@ -407,7 +407,7 @@ public sealed partial class Match
         {
             mask |= SlotBit(held[i]);
         }
-        ApplyButtons(player, mask, pressed);
+        ApplyButtons(player, mask, pressed, sequence);
         return true;
     }
 
@@ -445,7 +445,7 @@ public sealed partial class Match
     // 변화를 놓친다. 예를 들어 [뗌, 다시 누름]이 한 틱 사이에 오면 틱에서는 계속 누르고 있던 것으로 보여, 이미 놓은 기술의
     // 기운이 이어진다. [앞 버튼 누름, 뒤 버튼 누름]이 한 틱 사이에 오면 한 자리에 적은 누름은 앞의 것이 덮인다.
     // 2026-11-05 휴대폰 시험에서 입력이 0.17초 끊겼다가 한꺼번에 왔으므로, 한 틱 사이에 입력이 여럿 오는 것은 드문 일이 아니다.
-    private void ApplyButtons(Player player, int held, int[] pressed)
+    private void ApplyButtons(Player player, int held, int[] pressed, long sequence)
     {
         // 1. 뗀 버튼이다. 그 버튼으로 쓰던 기술은 기운을 더 잇지 않고, 그 버튼의 기다리는 누름은 뗀 것으로 적는다.
         for (int i = 0; i < player.Actions.Count; i++)
@@ -468,12 +468,13 @@ public sealed partial class Match
         for (int i = 0; i < pressed.Length; i++)
         {
             int slot = pressed[i];
-            Press(player, slot, (held & SlotBit(slot)) != 0);
+            Press(player, slot, (held & SlotBit(slot)) != 0, sequence);
         }
     }
 
     // 버튼 하나를 새로 눌렀다. held는 이 입력을 보낸 순간에도 그 버튼을 누르고 있었는지다(아니면 짧게 눌렀다 뗀 것이다).
-    private void Press(Player player, int slot, bool held)
+    // sequence는 이 누름을 실은 입력의 순번이다.
+    private void Press(Player player, int slot, bool held, long sequence)
     {
         // 버튼을 새로 누르면 쓰던 기술의 버튼은 놓은 것으로 본다. 기운을 잇던 기술은 장판이 나간다. 다른 버튼이든 같은 버튼이든 같다.
         // 같은 버튼을 새로 눌렀다면 그 사이에 뗀 것이고, 새 누름은 새 시전이다.
@@ -496,7 +497,7 @@ public sealed partial class Match
             // 뗐다가 다시 누른 버튼이다. 앞의 누름은 버리고 새 누름을 맨 뒤에 넣는다.
             player.Waiting.RemoveAt(i);
         }
-        player.Waiting.Add(new WaitingPress(slot, held));
+        player.Waiting.Add(new WaitingPress(slot, held, sequence));
     }
 
     // 누르고 있던 버튼을 모두 뗀 것으로 본다. 입력이 끊겼거나 연결이 끊겼을 때다.
@@ -837,6 +838,7 @@ public sealed partial class Match
                 continue;
             }
             player.Mana -= skill.Mana;
+            player.StartedSequences[press.Slot - 1] = press.Sequence;
             _nextId++;
             PlayerAction started = new PlayerAction(_nextId, skill, press.Slot, Tick, _maxAuraTicks);
             // 이미 뗀 누름이거나 뒤에 누른 버튼이 기다리고 있으면 기운을 잇지 않는다. 뒤의 버튼을 누른 것은 앞의 버튼을 놓은 것이다.
