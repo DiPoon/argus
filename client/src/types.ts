@@ -75,6 +75,9 @@ export interface Snapshot {
   hurtCount?: number;
   // 지금 보이는 효과(effects) 가운데 나에게 난 피격 효과의 id다. 없으면 빠진다. 내 피격을 동료가 맞은 소리로 한 번 더 내지 않게 거른다.
   hurtEffects?: number[];
+  // 슬롯마다(1번 슬롯이 0번째), 기술을 시작한 마지막 누름을 실은 입력의 순번이다. 없으면 -1이다. 앞 기술 뒤에서 기다리던 누름이 시작했는지를
+  // 화면이 이것으로 안다(main.ts의 settleQueuedPresses). 수신자별 값이다.
+  started?: number[];
 }
 // 서버가 보내는 그대로의 스냅샷. 벽은 바뀔 때만, 규칙과 맵은 접속 직후에만 담긴다(protocol v3부터).
 // 벽은 전체(walls)가 오거나, 이미 받은 배열에서 바뀐 칸만(wallChanges: [칸 번호, 값, …], 앞에서부터 적용) 온다(protocol v5).
