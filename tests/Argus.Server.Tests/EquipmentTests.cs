@@ -24,6 +24,7 @@ internal static class EquipmentTests
         tests.Add(new TestCase("A press cut off by a disconnect before the next tick does not start", PressThenDisconnect));
         tests.Add(new TestCase("Input silence lets go of a held aura like a release", SilenceReleases));
         tests.Add(new TestCase("The state summary tells apart waiting presses, their order, a let-go aura and how long an aura has been held", InputStateHash));
+        tests.Add(new TestCase("Each slot records the input sequence of the last press that started a skill and sends it only to that player", StartedPressSequences));
     }
 
     private static void PressBetweenTicks()
@@ -449,6 +450,36 @@ internal static class EquipmentTests
         Equal(shortest.HeldTicks, 0L);
         Equal(shortest.ZoneTick, shortest.StartedTick + 6);
         Equal(shortest.HoldUntilTick, shortest.StartedTick + 6);
+    }
+
+    // 슬롯마다 기술을 시작한 마지막 누름을 실은 입력의 순번을 적고, 그 대원의 수신자별 스냅샷으로 보낸다. 화면은 앞 기술 뒤에서 기다리던
+    // 누름이 실제로 시작했는지를 이것으로 안다(PR #42 리뷰 f6aa71e, 총괄 지시 2026-11-29). 버려진 누름은 적지 않는다.
+    private static void StartedPressSequences()
+    {
+        Pad pad = new Pad();
+        Player player = pad.F.Player;
+        Equal(player.StartedSequences[0], -1L);
+        // 순번 0의 입력으로 1번을 눌러 바로 시작한다.
+        pad.Press(1);
+        Equal(player.StartedSequences[0], 0L);
+        // 1번을 쓰는 중에 순번 1의 입력으로 2번을 눌러 쥔다. 기다렸다가 1번이 끝나는 틱에 시작한다.
+        pad.Press(2);
+        Equal(player.StartedSequences[1], -1L);
+        pad.RunUntilBusyLeft(2, 1);
+        pad.Play(2, 0);
+        Equal(player.StartedSequences[1], 1L);
+        // 2번을 쓰는 중에 3번을 톡 눌렀다 뗐다. 앞 기술이 끝나기 전에 버려지므로 적지 않는다.
+        pad.Tap(3);
+        pad.Run(0, 3);
+        Equal(player.StartedSequences[2], -1L);
+        PersonalSnapshot personal = Snapshot.CreatePersonal(pad.F.Match, player, pad.F.Match.WallsRevision, false);
+        Equal(personal.Started[0], 0L);
+        Equal(personal.Started[1], 1L);
+        Equal(personal.Started[2], -1L);
+        // 다른 대원의 스냅샷에는 그 대원의 값이 간다.
+        Player ally = Ally(pad.F, "scout");
+        PersonalSnapshot scout = Snapshot.CreatePersonal(pad.F.Match, ally, pad.F.Match.WallsRevision, false);
+        Equal(scout.Started[1], -1L);
     }
 
     private static void HeldDoesNotRepeat()
