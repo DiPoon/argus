@@ -323,12 +323,16 @@ test('moved movement keys walk, and mouse buttons moved onto the map cast and op
   await land(page, () => me.player);
   const map = await centerOf(page, '#canvas-host canvas');
 
-  // I로 위로 걷는다. W는 이제 아무 일도 하지 않는다.
-  const y = me.player!.y;
+  // I로 위로 걷는다. W는 이제 아무 일도 하지 않는다. W는 자리가 아니라 누르는 동안 보낸 입력으로 본다. 착지 뒤 보급 상자로 걸은
+  // 마지막 입력이 아직 반영되는 중이면 자리가 몇씩 움직여, 자리로 견줬을 때 CI에서 한 번 실패했다(아래로 4.2).
+  const beforeW = me.inputs.length;
   await page.keyboard.down('KeyW');
   await page.waitForTimeout(300);
   await page.keyboard.up('KeyW');
-  expect(me.player!.y).toBeCloseTo(y, 0);
+  const duringW = me.inputs.slice(beforeW);
+  expect(duringW.length).toBeGreaterThan(3);
+  expect(duringW.every(input => input.moveX === 0 && input.moveY === 0), JSON.stringify(duringW.map(input => input.moveY))).toBe(true);
+  const y = me.player!.y;
   await page.keyboard.down('KeyI');
   await expect.poll(() => y - me.player!.y).toBeGreaterThan(30);
   await page.keyboard.up('KeyI');
@@ -553,15 +557,16 @@ test('opening the key settings in an operation stops the player, and keys presse
   // 걷는 중에 연다. 누르고 있던 키를 비우고 멈춤을 보낸다.
   await openKeys(page);
   await expect.poll(() => me.inputs.at(-1)?.moveX).toBe(0);
-  // 멈춤 입력이 서버에 닿을 때까지 조금 기다린 뒤의 자리다.
-  await page.waitForTimeout(300);
-  const x = me.player!.x, mana = me.player!.mana;
+  // 열린 동안 누른 키는 게임으로 가지 않는다. 자리가 아니라 그동안 보낸 입력으로 본다(멈춤 입력이 서버에 닿기 전의 자리는 흔들린다).
+  const opened = me.inputs.length, mana = me.player!.mana;
   await page.keyboard.up('KeyD');
   await page.keyboard.down('KeyA');
   await page.keyboard.press('Digit1');
   await page.waitForTimeout(400);
   await page.keyboard.up('KeyA');
-  expect(me.player!.x).toBeCloseTo(x, 0);
+  const whileOpen = me.inputs.slice(opened);
+  expect(whileOpen.length).toBeGreaterThan(3);
+  expect(whileOpen.every(input => input.moveX === 0 && input.moveY === 0 && input.pressed.length === 0 && input.held.length === 0)).toBe(true);
   expect(me.player!.mana).toBe(mana);
   // 닫으면 다시 조작한다. 여는 버튼에 포커스가 남지 않아, Enter나 Space가 설정을 다시 열지 않는다.
   await closeKeys(page);
