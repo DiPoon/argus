@@ -5,12 +5,31 @@ import { Minimap } from './minimap';
 import { handIcon } from './rps';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
+import { codesOf, keyInput, mouseButtonOf, mouseInput, slotAction, slotOf, type Action } from './keys';
+import { KeySettings } from './keysettings';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const time = (seconds: number) => `${Math.floor(Math.max(0, seconds) / 60).toString().padStart(2, '0')}:${Math.floor(Math.max(0, seconds) % 60).toString().padStart(2, '0')}`;
-const slotKeys = ['좌클릭 / 1', '우클릭 / 2', 'Space / 3', 'Q / 4'];
+// 키 설정이다(이슈 #44, keys.ts·keysettings.ts). 키를 보여 주는 곳(기술 막대, 로비의 장비 칸, 첫 방문 화면, 훈련 안내, 지도 아래 조작 안내)은
+// 모두 여기서 키 이름을 받아, 바꾼 키가 그대로 보인다. 설정이나 키 이름이 바뀌면 showKeys가 다시 쓴다.
+const keySettings = new KeySettings();
+// 그 동작의 키 이름이다. 둘이면 구분자로 잇는다. 하나도 없으면 "키 없음"이다. 이름 하나는 줄을 바꾸지 않는다(기술 막대에서 둘 사이에서만 꺾인다).
+const keysOf = (action: Action, joiner = ' / ') => {
+  const labels = keySettings.labels(action);
+  return labels.length ? labels.map(label => `<span class="key-label">${escape(label)}</span>`).join(joiner) : '키 없음';
+};
+const slotKeys = (slot: number, joiner?: string) => keysOf(slotAction(slot), joiner);
+// 그 동작의 첫째 키 이름이다(글자 그대로, HTML이 아니다).
+const firstKey = (action: Action) => keySettings.labels(action)[0] ?? '키 없음';
+// 걷는 키다. 위·왼쪽·아래·오른쪽의 첫째 키를 차례로 쓴다(기본값이면 W·A·S·D).
+const moveActions = ['up', 'left', 'down', 'right'] as const;
+// 걷는 키를 이어 쓴 글이다. 다 한 글자면 붙여 쓰고(WASD), 아니면 사이를 띄운다.
+const moveText = () => {
+  const labels = moveActions.map(firstKey);
+  return labels.join(labels.every(label => [...label].length === 1) ? '' : ' ');
+};
 const skillNotes: Record<Skill, string> = {
   strike: '앞쪽 좁은 범위', parry: '앞쪽 방어 후 반격', grab: '앞쪽 한 명',
   spin: '둘레 모두 · 조준 없음', spinblock: '둘레 모두 · 조준 없음', spingrab: '둘레 모두 · 조준 없음',
@@ -49,11 +68,13 @@ const loadoutText = (slots: Skill[]) => [
 ].join(' · ');
 
 // 장비 칸 고르기다. PC 로비와 터치 로비가 같은 입력(이름 slot-1~3, free-slot)을 쓴다.
-// 터치 로비의 종류 칸은 고를 기술이 하나뿐이라 처음부터 골라 둔다.
-const loadoutFields = `${kindSlots.map((slot, index) => `<fieldset class="equipment-options kind-slot skill-${slot.kind}"><legend class="field-label"><strong><kbd>${index + 1}</kbd>${handIcon(slot.kind)}${slot.title}</strong><span>${slot.beats}</span></legend>
+// 터치 로비의 종류 칸은 고를 기술이 하나뿐이라 처음부터 골라 둔다. 칸 이름표의 숫자는 칸 번호다.
+// PC 로비는 칸마다 그 칸의 키를 적는다(.slot-keys, 바꾼 키가 보이도록 showKeys가 쓴다). 터치 화면은 버튼으로 조작하므로 적지 않는다.
+const slotKeysMark = (slot: number) => touchMode ? '' : ` · <span class="slot-keys" data-slot="${slot}"></span>`;
+const loadoutFields = `${kindSlots.map((slot, index) => `<fieldset class="equipment-options kind-slot skill-${slot.kind}"><legend class="field-label"><strong><kbd>${index + 1}</kbd>${handIcon(slot.kind)}${slot.title}</strong><span>${slot.beats}${slotKeysMark(index + 1)}</span></legend>
         ${offered(slot.skills).map((skill, choice) => skillChoice(`slot-${index + 1}`, skill, choice === 0)).join('')}
       </fieldset>`).join('')}
-      <fieldset class="equipment-options primary-weapons"><legend class="field-label">4번 자유 칸 <span>${touchMode ? '둘레 기술 하나 더나 대시' : '아무 기술이나 하나 더 · Q 또는 4'}</span></legend>
+      <fieldset class="equipment-options primary-weapons"><legend class="field-label">4번 자유 칸 <span>${touchMode ? '둘레 기술 하나 더나 대시' : `아무 기술이나 하나 더${slotKeysMark(4)}`}</span></legend>
         ${offered(freeSkills).map((skill, choice) => skillChoice('free-slot', skill, choice === 0, true)).join('')}
       </fieldset>`;
 // 초대 링크로 들어온 로비(#lobby.invited)는 같은 요소로 그 방의 참가를 앞세운다(showInvite). 참가 버튼이 주된 버튼이 되어 위로 오고
@@ -118,7 +139,7 @@ const welcome = `<main id="welcome" class="welcome" hidden>
       <h2>훈련부터 해 보세요</h2>
       <p>적이 가위바위보처럼 손을 예고합니다. 예고 안에서 이기는 손을 누르면 그 순간 쓰러집니다.</p>
       <p class="welcome-rps">${(['strike', 'block', 'channel'] as const).map(kind => `<span class="skill-${kind}">${handIcon(kind)}${affinityNames[kind]}</span>`).join(' &lt; ')} &lt; <span class="skill-strike">${handIcon('strike')}타격</span></p>
-      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '키보드(WASD)로 걷고, 마우스 버튼과 Space로 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
+      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '키보드(<span id="welcome-move"></span>)로 걷고, <span id="welcome-skills"></span>로 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
       <div class="welcome-actions"><button id="tutorial-start" class="primary">훈련 시작 <span>↗</span></button><button id="tutorial-skip" class="secondary">건너뛰고 로비로</button></div>
       <p id="welcome-error" class="error" role="alert"></p>
     </section>
@@ -132,7 +153,7 @@ const pick = touchMode ? '누르세요' : '클릭하세요';
 $('app').innerHTML = `
   <header class="topbar">
     <a class="brand" href="/" aria-label="ARGUS 홈"><span class="brand-mark">△</span> ARGUS <span class="version">COMBAT TEST / 02</span></a>
-    <div class="top-right"><span id="connection" class="connection"><i></i> 투입 대기</span><span class="build-tag">CO-OP PVE · 1–4</span></div>
+    <div class="top-right">${touchMode ? '' : '<button id="key-settings" type="button" class="key-settings-open">키 설정</button>'}<span id="connection" class="connection"><i></i> 투입 대기</span><span class="build-tag">CO-OP PVE · 1–4</span></div>
   </header>
 ${touchMode ? touchLobby : desktopLobby}
 ${welcome}
@@ -157,7 +178,7 @@ ${welcome}
         <div id="combat-hud" class="combat-hud" hidden>
           <div class="vitals"><div><span id="my-name">대원</span><b id="hp">6</b><small id="max-hp">/ 6 HP</small><div class="health-bar"><i id="health-fill"></i></div></div>
           <div><span>마나</span><b id="mana">0</b><small id="max-mana">/ 24</small><div class="mana-bar"><i id="mana-fill"></i></div></div></div>
-          <div class="skill-bar" id="skill-bar">${slotKeys.map((key, index) => `<div class="skill-slot" data-slot="${index + 1}"><kbd>${key}</kbd><b><span class="hand"></span><span class="name"></span></b><small></small><i></i></div>`).join('')}</div><p id="combat-status" aria-live="polite"></p>
+          <div class="skill-bar" id="skill-bar">${[1, 2, 3, 4].map(slot => `<div class="skill-slot" data-slot="${slot}"><kbd></kbd><b><span class="hand"></span><span class="name"></span></b><small></small><i></i></div>`).join('')}</div><p id="combat-status" aria-live="polite"></p>
         </div>
         <div class="map-top"><span class="map-title"><i></i><span id="view-label">전술 지도 / 투입 위치 선택</span></span><div class="timers"><span id="mission-mini" class="mission-mini"></span><span>경과 <b id="elapsed">00:00</b></span></div><span id="touch-extract" class="mission-mini touch-extract"></span></div>
         <canvas id="minimap" class="minimap" hidden aria-hidden="true"></canvas><div id="tutorial-guide" class="tutorial-guide" hidden></div>
@@ -165,7 +186,7 @@ ${welcome}
       <div id="deploy-panel" class="deploy-panel"><div><span class="eyebrow" id="deploy-kicker">READY TO DEPLOY</span><h3 id="deploy-title">투입할 위치를 선택하세요</h3><p id="deploy-description">분대가 본 곳의 빈 지면을 ${pick}. 선택 전에는 계속 대기합니다.</p></div><div class="deploy-actions"><button id="camp" class="secondary">캠프 선택</button><button id="deploy" class="primary" disabled>위치 선택 필요</button></div></div>
       <div id="touch-controls" class="touch-controls" hidden>
         <div id="touch-move" class="touch-move" aria-label="이동"><i id="touch-base" class="touch-base" hidden><b id="touch-knob" class="touch-knob"></b></i></div>
-        ${slotKeys.map((_, index) => `<button type="button" class="touch-skill" data-slot="${index + 1}"><span class="hand"></span><b></b><small></small></button>`).join('')}
+        ${[1, 2, 3, 4].map(slot => `<button type="button" class="touch-skill" data-slot="${slot}"><span class="hand"></span><b></b><small></small></button>`).join('')}
       </div>
       <div class="map-bottom"><span id="controls">클릭 위치 선택 · 캠프는 권장 투입 지점</span><span id="performance">공유 시야</span></div>
       <div id="result" class="result-overlay" hidden><div class="result-card"><span id="result-kicker" class="eyebrow">OPERATION COMPLETE</span><h2 id="result-title">작전 종료</h2><p id="result-description"></p><div id="result-stats"></div><button id="again" class="primary">다음 작전 준비 <span>↗</span></button></div></div>
@@ -186,6 +207,24 @@ if (touchMode) {
   const mapTop = document.querySelector<HTMLElement>('.map-top')!;
   new ResizeObserver(() => document.body.style.setProperty('--map-top', `${mapTop.offsetTop + mapTop.offsetHeight}px`)).observe(mapTop);
 }
+
+// 키를 보여 주는 곳을 지금 설정으로 다시 쓴다. 시작할 때 한 번, 설정이나 키 이름(자판의 글자)이 바뀔 때마다 부른다(keySettings.onChange).
+// 지도 아래 조작 안내와 훈련 안내는 updateUi가 스냅샷마다 쓰므로 스냅샷이 있으면 updateUi를 부른다.
+function showKeys() {
+  for (const element of document.querySelectorAll<HTMLElement>('.skill-slot kbd')) element.innerHTML = slotKeys(Number(element.parentElement!.dataset.slot));
+  for (const element of document.querySelectorAll<HTMLElement>('.slot-keys')) element.innerHTML = slotKeys(Number(element.dataset.slot), ' 또는 ');
+  if (!touchMode) {
+    $('welcome-move').textContent = moveText();
+    $('welcome-skills').textContent = [1, 2, 3].map(slot => firstKey(slotAction(slot))).join('·');
+  }
+  if (snapshot) updateUi();
+}
+// 키 설정은 PC 화면의 위쪽 줄에서 연다. 로비에서도 작전 중에도 보이므로 해 보면서 고칠 수 있다. 여는 동안은 누르고 있던 입력을 비운다
+// (창이 포커스를 잃을 때와 같다. 대원은 멈춘다). 작전 중에 닫으면 여는 버튼에서 포커스를 뺀다. 남겨 두면 그 뒤의 Enter가 설정을 다시 연다.
+keySettings.onChange = showKeys;
+keySettings.onOpen = () => clearInput();
+keySettings.onClose = () => { if (guest && document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
+if (!touchMode) $('key-settings').addEventListener('click', () => keySettings.open());
 
 let guest: Guest | undefined;
 // 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
@@ -247,29 +286,26 @@ let mouse = { x: 0, y: 0, known: false };
 // 다시 눌러야 하는 키(staleKeys)는 누르고 있어도 누르고 있는 것으로 치지 않는다. 같은 슬롯의 다른 입력을
 // 새로 눌렀다 떼었을 때 누르고 있던 키로 기운이 이어지지 않게 한다.
 const keyHeld = (code: string) => keys.has(code) && !staleKeys.has(code);
-// 슬롯에 묶인 마우스 버튼이다. 1번 슬롯은 좌클릭(0), 2번 슬롯은 우클릭(2)이다.
-const slotButtons = [[1, 0], [2, 2]] as const;
+// 동작에 붙은 입력(키·마우스 버튼, keys.ts)이 지금 눌려 있는지다. 마우스 버튼은 지도에서 누른 것만 친다(mouseButtons). 기술 칸의 키는
+// 다시 눌러야 하는 키(staleKeys)를 빼고 본다(keyHeld). 이동은 키를 누르고 있기만 하면 된다.
+function inputHeld(input: string, skill: boolean) {
+  const button = mouseButtonOf(input);
+  if (button >= 0) return mouseButtons.has(button);
+  return codesOf(input).some(code => skill ? keyHeld(code) : keys.has(code));
+}
+const actionHeld = (action: Action, skill = false) => keySettings.bindings[action].some(input => input !== '' && inputHeld(input, skill));
 // 터치 조작의 상태다. x·y는 조이스틱이 가리키는 이동 방향(길이 1), aim은 마지막으로 움직인 방향,
 // pointers는 기술 버튼을 누르고 있는 손가락(포인터 id → 슬롯)이다. 한 버튼을 두 손가락으로 누르면 둘 다 떼어야 뗀 것이다.
 const touch = { x: 0, y: 0, aim: 0, aimKnown: false, pointers: new Map<number, number>() };
 const touchedSlots = () => new Set(touch.pointers.values());
 function slotHeld(slot: number) {
   if (touchedSlots().has(slot)) return true;
-  if (slotButtons.some(([bound, button]) => bound === slot && mouseButtons.has(button))) return true;
-  if (slot === 1) return keyHeld('Digit1');
-  if (slot === 2) return keyHeld('Digit2');
-  if (slot === 3) return keyHeld('Space') || keyHeld('Digit3');
-  return keyHeld('KeyQ') || keyHeld('Digit4');
+  return actionHeld(slotAction(slot), true);
 }
 // 지금 누르고 있는 슬롯 전부다. 입력의 held로 그대로 보낸다. 어느 버튼의 기운을 잇고 어느 누름을 기다리게 할지는 서버가 정한다.
 const heldSlots = () => [1, 2, 3, 4].filter(slotHeld);
-function slotFromCode(code: string) {
-  if (code === 'Digit1') return 1;
-  if (code === 'Digit2') return 2;
-  if (code === 'Space' || code === 'Digit3') return 3;
-  if (code === 'KeyQ' || code === 'Digit4') return 4;
-  return 0;
-}
+// 그 키(KeyboardEvent.code)를 붙인 기술 칸이다. 기술 칸에 붙지 않은 키면 0이다.
+const slotFromCode = (code: string) => slotOf(keySettings.actionOf(keyInput(code)));
 // 마지막으로 입력을 보낸 뒤에 누른 슬롯들이다. 누른 차례대로 모아, 다음 입력의 pressed로 한 번 보낸다. 보내기 전에 떼었어도 보낸다.
 // 입력은 1/30초마다 보내므로, 그 사이에 눌렀다 뗀 짧은 누름이나 브라우저가 잠깐 멈춘 사이의 누름이 빠지지 않게 한다(2026-11-05 휴대폰 시험).
 // 한 자리에 적으면 그 사이에 거의 함께 누른 두 버튼 가운데 앞의 것이 덮여 사라진다(PR #28 리뷰 2번). 서버는 누른 차례대로 기술을 시작한다.
@@ -292,7 +328,7 @@ function holdMatters(slot: number) {
 // 그 슬롯을 누르고 있던 입력을 모두 다 쓴 입력으로 돌린다. 떼었다 다시 눌러야 그 슬롯을 누른 것이 된다.
 function spendSlot(slot: number) {
   for (const code of keys) if (slotFromCode(code) === slot) staleKeys.add(code);
-  for (const [bound, button] of slotButtons) if (bound === slot) mouseButtons.delete(button);
+  for (const button of [...mouseButtons]) if (slotOf(keySettings.actionOf(mouseInput(button))) === slot) mouseButtons.delete(button);
   for (const [pointer, bound] of touch.pointers) if (bound === slot) touch.pointers.delete(pointer);
 }
 // 슬롯에 묶인 입력 하나(키·마우스 버튼·손가락)를 새로 눌렀다. 그 입력을 누르고 있는 것으로 적기 전에 부른다.
@@ -323,25 +359,38 @@ function releaseSkills() {
 // 버튼을 겹쳐 누르거나 뗄 때 브라우저는 pointerdown·pointerup 대신 pointermove로만 알린다.
 // 그래서 세 이벤트 모두에서 event.buttons(지금 눌린 버튼 비트)로 상태를 다시 맞춘다.
 // 직전 이벤트와 비교해 새로 눌린 버튼만 누름으로 본다. 투입 클릭을 쥔 채 살아난 순간 타격이 나가지 않게 한다.
+// 버튼은 다섯이다(event.button 0 좌, 1 가운데, 2 우, 3·4 옆). 키 설정으로 어느 동작에나 붙일 수 있다. event.buttons의 비트는 차례로 1, 4, 2, 8, 16이다.
+const buttonBits = [1, 4, 2, 8, 16];
 let pointerButtons = 0;
 // 입력을 비운 뒤(창을 다녀왔을 때 등) 처음 받은 pointermove·pointerup의 버튼은 비우기 전부터 쥐고 있던 것이다.
 // 새 누름으로 치지 않고 기준값으로만 받는다. 0으로 비우면 쥐고 있던 버튼이 돌아온 뒤 첫 움직임에서 새로 누른 것으로
 // 보여 기술이 나간다. pointerdown은 아무 버튼도 누르지 않은 상태에서만 오므로(fresh) 그대로 새 누름으로 본다.
 let pointerBaseline = false;
-function syncButtons(buttons: number, allowPress: boolean, fresh = false) {
+// onMap은 지도(캔버스)에서 받은 이벤트다. 새로 누르는 것은 지도에서만 받는다(투입 위치를 고르는 클릭은 빼고 부른다).
+function syncButtons(buttons: number, onMap: boolean, fresh = false) {
   if (pointerBaseline) {
     pointerBaseline = false;
     if (!fresh) { pointerButtons = buttons; return; }
     pointerButtons = 0;
   }
-  for (const [slot, button] of slotButtons) {
-    // event.buttons의 비트는 좌클릭이 1, 우클릭이 2다.
-    const bit = button === 0 ? 1 : 2;
+  for (const [button, bit] of buttonBits.entries()) {
     const pressed = (buttons & bit) !== 0 && (pointerButtons & bit) === 0;
-    if (pressed && allowPress && !mouseButtons.has(button)) { pressSlot(slot); mouseButtons.add(button); }
+    if (pressed && onMap) pressButton(button);
     if ((buttons & bit) === 0) mouseButtons.delete(button);
   }
   pointerButtons = buttons;
+}
+// 지도에서 마우스 버튼을 새로 눌렀다. 붙은 동작이 기술 칸이면 살아 있을 때만 누름이고, 이동이면 누르고 있는 동안 걷고, 전체 지도면 켜고 끈다.
+function pressButton(button: number) {
+  const action = keySettings.actionOf(mouseInput(button));
+  if (!action || mouseButtons.has(button)) return;
+  if (action === 'map') { if (world) world.overview = !world.overview; return; }
+  const slot = slotOf(action);
+  if (slot > 0) {
+    if (me()?.state !== 'alive') return;
+    pressSlot(slot);
+  }
+  mouseButtons.add(button);
 }
 
 function me(): Player | undefined { return snapshot?.players.find(p => p.id === snapshot?.you); }
@@ -468,10 +517,10 @@ async function openOperation() {
       // 손가락은 조준에 쓰지 않는다. 손가락이 지나간 자리를 조준으로 치면 기술 버튼을 누를 때마다 방향이 튄다.
       if (fingerLike(event)) return;
       mouse = { x: event.clientX, y: event.clientY, known: true };
-      syncButtons(event.buttons, me()?.state === 'alive');
+      syncButtons(event.buttons, true);
     });
     canvas.addEventListener('pointerdown', event => {
-      if (!world || (event.button !== 0 && event.button !== 2)) return;
+      if (!world || event.button < 0 || event.button >= buttonBits.length) return;
       // 손가락은 투입 위치 고르기에만 쓴다. 기술은 화면의 기술 버튼으로 쓴다.
       // 손가락은 마우스 버튼 상태(syncButtons)에 넣지 않는다. 다른 포인터 이벤트도 손가락은 건너뛰므로, 넣으면 뗀 것을 맞추지 못한다.
       const touched = fingerLike(event);
@@ -485,7 +534,7 @@ async function openOperation() {
         if (check === 'unseen') { toast('아직 보지 못한 곳에는 투입할 수 없습니다.'); return; }
         if (check === 'blocked') { toast('벽을 피해 빈 지면을 선택하세요.'); return; }
         world.landing = point; updateUi();
-      } else { syncButtons(event.buttons, me()?.state === 'alive', true); }
+      } else { syncButtons(event.buttons, true, true); }
     });
     canvas.addEventListener('contextmenu', event => event.preventDefault());
   }
@@ -671,7 +720,7 @@ const kindMark = (kind: Exclude<Affinity, 'none'>) => `<span class="skill-${kind
 function answerMark(p: Player, kind: Exclude<Affinity, 'none'>) {
   const slot = kindSlots.findIndex(entry => entry.kind === kind) + 1;
   const name = `<span class="skill-${kind}">${guideHand(kind)}${skillNames[p.slots[slot - 1]]}</span>`;
-  return touchMode ? `<em>${name}</em> 버튼` : `<em>${name}</em> <kbd>${slotKeys[slot - 1]}</kbd>`;
+  return touchMode ? `<em>${name}</em> 버튼` : `<em>${name}</em> <kbd>${slotKeys(slot)}</kbd>`;
 }
 // 훈련 병사는 셋이다(서버의 MissionLayout.CreateTutorial). 분대가 쓰러뜨린 수로 단계를 정한다. 병사는 시야에 들어와야 스냅샷에 오므로
 // 남은 병사 수로는 알 수 없다.
@@ -706,7 +755,7 @@ function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
     const goal = ext ? `탈출 지점 안에서 ${ext.duration}초 버티면 훈련이 끝납니다` : '오른쪽 끝으로 가면 탈출 지점이 보입니다.';
     return step(4, '탈출', [ext ? `${goal} · <em>${extractSeconds(ext.progress)}초</em>` : goal, ...(touchMode ? [] : ['실전에서는 적 시설 셋을 부숴야 탈출이 열립니다.'])], [goal]);
   }
-  const walk = touchMode ? '화면 왼쪽 아래를 누른 채 끌면 걷습니다.' : '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>로 걷습니다.';
+  const walk = touchMode ? '화면 왼쪽 아래를 누른 채 끌면 걷습니다.' : `${moveActions.map(action => `<kbd>${escape(firstKey(action))}</kbd>`).join('')}로 걷습니다.`;
   if (p.mana < 1) {
     // 기술마다 드는 마나는 터치 화면에서 빼고 알린다. 기술 버튼마다 적혀 있고, 가장 작은 세로 화면(320×568)에서 한 줄 길면 대원을 덮었다.
     // 다시 채울 때는 캠프 상자의 대기(같은 대원은 18초)와 남은 횟수를 알린다. 상자가 비었는데 "다시 채우세요"만 되풀이하지 않는다(PR #41 리뷰 2).
@@ -805,7 +854,9 @@ function updateUi() {
   $('deploy-panel').hidden = alive || ended;
   $('combat-hud').hidden = !alive || ended;
   $('view-label').textContent = alive ? '분대 공유 시야 / SECTOR 07' : '전술 지도 / 투입 위치 선택';
-  $('controls').textContent = alive ? 'WASD 이동 · 좌클릭 타격 · 우클릭 받아치기 · Space 잡기 · Q 자유 슬롯 · M 지도' : '클릭 위치 선택 · 캠프는 권장 투입 지점';
+  $('controls').textContent = alive
+    ? `${moveText()} 이동 · ${firstKey('slot1')} 타격 · ${firstKey('slot2')} 받아치기 · ${firstKey('slot3')} 잡기 · ${firstKey('slot4')} 자유 슬롯 · ${firstKey('map')} 지도`
+    : '클릭 위치 선택 · 캠프는 권장 투입 지점';
   if (!alive && !ended) {
     const preparing = p.state === 'deploying';
     $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : p.hasDeployed ? 'REINFORCEMENT' : 'READY TO DEPLOY';
@@ -976,9 +1027,12 @@ window.addEventListener('pointermove', event => { if (!fingerLike(event) && even
 window.addEventListener('blur', clearInput);
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
 window.addEventListener('keydown', event => {
-  if (!guest || event.target instanceof HTMLInputElement) return;
-  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyM', 'Space', 'Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(event.code)) event.preventDefault();
-  const pressed = slotFromCode(event.code);
+  // 키 설정 화면이 열린 동안의 키는 그 화면이 받는다(키 고르기, Tab, Esc). 열 때 누르고 있던 입력은 비웠다(onOpen).
+  if (!guest || keySettings.isOpen || event.target instanceof HTMLInputElement) return;
+  // 동작에 붙은 키의 기본 동작(Space의 스크롤과 버튼 누르기, 방향키의 스크롤 등)을 막는다. 붙지 않은 키는 그대로 둔다.
+  const action = keySettings.actionOf(keyInput(event.code));
+  if (action) event.preventDefault();
+  const pressed = slotOf(action);
   // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다.
   const revived = !keys.has(event.code) && event.repeat;
   // 살아 있을 때 새로 누른 기술 키만 누름이다. 자동 반복은 새로 누른 것이 아니다. 기술은 누를 때 한 번 시작하므로, 자동 반복으로
@@ -993,7 +1047,7 @@ window.addEventListener('keydown', event => {
   if (pressed > 0 && (me()?.state !== 'alive' || revived)) staleKeys.add(event.code);
   else if (pressed > 0 && !event.repeat) staleKeys.delete(event.code);
   if (event.repeat) return;
-  if (event.code === 'KeyM' && world) world.overview = !world.overview;
+  if (action === 'map' && world) world.overview = !world.overview;
 });
 window.addEventListener('keyup', event => { keys.delete(event.code); staleKeys.delete(event.code); });
 // 이동 조이스틱: 왼쪽 아래를 누르면 그 자리가 가운데가 되고, 끄는 방향으로 걷는다. 가운데의 작은 흔들림은 멈춤으로 본다.
@@ -1088,8 +1142,8 @@ document.addEventListener('fullscreenchange', () => {
 });
 function sendControl() {
   if (!world || !snapshot || me()?.state !== 'alive' || snapshot.phase !== 'active') return;
-  let x = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-  let y = Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp'));
+  let x = Number(actionHeld('right')) - Number(actionHeld('left'));
+  let y = Number(actionHeld('down')) - Number(actionHeld('up'));
   const length = Math.hypot(x, y); if (length > 1) { x /= length; y /= length; }
   if (x === 0 && y === 0) { x = touch.x; y = touch.y; }
   const p = world.mePosition() ?? me()!;
@@ -1121,6 +1175,7 @@ function pumpInput() {
     window.setTimeout(pumpInput, Math.max(0, nextInputAt - performance.now()));
   }
 }
+showKeys();
 pumpInput();
 window.setInterval(() => send({ type: 'ping', sent: performance.now() }), 2000);
 
