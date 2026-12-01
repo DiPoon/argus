@@ -372,9 +372,11 @@ function pressSound(slot: number) {
   // 어림해 골랐던 소리는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 572ee03·be47593, 총괄 지시 2026-11-29).
   const outcome = world?.pressStarts(slotMask(heldSlots()) | slotBit(slot), pressedSinceSend, slot);
   if (!outcome) return;
-  // 입력이 닿은 뒤 두 틱 안에 정해지는 누름은 이 계산을 믿고 바로 낸다. 막 들어온 누름은 이미 뗐어도 한 틱을 넘기므로(Fresh), 두 틱 뒤에
-  // 시작할 누름은 톡 눌러도 시작한다(PR #42 리뷰, f6aa71e).
-  if (outcome.ticks <= 2) { sound.play(outcome.starts ? confirm : blocked); return; }
+  // 입력이 닿은 첫 틱에 정해지는 누름만 이 계산을 믿고 바로 낸다. 입력이 예측보다 한 틱 일찍 닿아도 막 들어온 누름은 뗐어도 한 틱을
+  // 넘기므로(Fresh) 결과가 같다. 둘째 틱에 정해지는 누름도 바로 냈을 때는, 입력이 한 틱 일찍 닿으면 짧게 누른 누름이 둘째 틱에 버려지는데
+  // 확인음이 이미 났다(PR #42 리뷰 f6aa71e·dc88a8a). 바로 내는 누름은 그 슬롯의 기다리는 자리를 치운다. 새 누름이 서버에서 앞 누름을 대신하므로,
+  // 남겨 두면 새 누름이 시작할 때 그 자리의 소리가 한 번 더 났다(PR #42 리뷰, dc88a8a).
+  if (outcome.ticks <= 1) { queuedPresses.delete(slot); sound.play(outcome.starts ? confirm : blocked); return; }
   // 앞 기술 뒤에서 기다리는 누름은 누른 순간에 정하지 않는다. 그동안 서버가 앞 기술을 일찍 끝내거나(완벽 대응·끊김) 앞의 누름을 버려
   // 결과가 예측과 달라질 수 있다. 그래서 서버가 이 누름을 처리한 뒤의 사실로 정한다(settleQueuedPresses). 누른 순간의 예측으로 확인음을 냈을
   // 때는 앞 기술 중에 톡 누른 기술에도 확인음이 났고(be47593), 시각 하나를 정해 두었을 때는 완벽 대응으로 일찍 시작한 기술에 막힌 소리가
@@ -473,6 +475,12 @@ function renderToast() {
 }
 function clearInput() {
   keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
+  // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치운다. 남겨 두면 나중에 같은 슬롯을 누를 때 그 누름의 순번을 가져가
+  // 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a). 이미 보낸 누름의 자리는 순번을 적어 남긴다.
+  for (const [slot, queued] of queuedPresses) {
+    if (queued.seq === undefined && pressSequence[slot] > queued.before) queued.seq = pressSequence[slot];
+    if (queued.seq === undefined) queuedPresses.delete(slot);
+  }
   // 조이스틱과 기술 버튼을 쥔 손가락은 비우지 않는다. 포인터를 잡아 두므로 뗀 것은 늘 알 수 있다.
   // 비우면 움직이지 않는 손가락은 새 이벤트가 오지 않아 되살릴 길이 없다. 누르고 있던 이동 키는 자동 반복으로 되살아난다.
   // 누르고 있던 기술 키도 자동 반복으로 keys에 되살아나지만, 그런 키는 떼었다 다시 눌러야 하는 키로 둔다(keydown의 revived).

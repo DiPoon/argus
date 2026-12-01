@@ -424,7 +424,8 @@ export class World {
   // 버튼(held, 슬롯 비트 묶음)을 그대로 쥐고 틱마다 입력을 보낸다고 보고 서버와 같은 계산(receiveInput·stepPilot)으로 진행한다. 마나가 모자라거나
   // 앞의 누름이 마나를 다 쓰면 시작하지 않는다(starts: false). 누른 기술의 확인음을 고르는 데 쓴다(main.ts의 pressSound). 스냅샷의 마나에서
   // 앞 누름의 마나를 어림해 빼던 때는 톡 눌렀다 뗀 누름(서버가 앞 기술이 끝나지 않아 버림)의 마나까지 빼 틀린 막힌 소리가 났다(PR #42 리뷰,
-  // 572ee03). slot의 누름도 끝까지 쥔다고 보므로, 앞 기술 뒤에서 기다리는 누름(ticks > 1)이 정말 시작할지는 그때까지 쥐고 있는지에 달렸다.
+  // 572ee03). slot의 누름도 끝까지 쥔다고 보고, 입력이 예측한 틱에 닿는다고 본다. 그래서 첫 틱 뒤에 정해지는 누름(ticks > 1)은 그때까지
+  // 쥐고 있는지와 입력이 닿는 틱에 따라 결과가 달라진다. main.ts는 첫 틱에 정해지는 누름만 이 값으로 소리를 내고, 그 밖은 서버의 사실로 정한다.
   // 예측을 끈 동안에는 모른다(undefined).
   pressStarts(held: number, pressed: readonly number[], slot: number): { starts: boolean; ticks: number } | undefined {
     if (!this.terrain || !this.pilotRules || !this.forecast) return undefined;
