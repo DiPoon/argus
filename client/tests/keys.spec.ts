@@ -229,6 +229,55 @@ test('a skill moved to another key keeps its aura while that key is held, and th
   expect(me.errors).toEqual([]);
 });
 
+test('a moved key still down after its skill is over is spent by a click on the same slot, like the built-in keys', async ({ page }) => {
+  // game.spec.ts의 "a key still down after its skill is over…"를 옮긴 키로 본다. 1번 칸의 둘째 키(1)를 F로 옮기고, F로 쓴 타격이 끝난 뒤에도
+  // F를 쥐고 있다가 좌클릭한다. 좌클릭은 새 누름이고, F는 앞의 타격에 다 쓴 입력이 되어 좌클릭의 기운을 잇지 않는다.
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await openKeys(page);
+  await rebind(page, 'slot1', 1, 'KeyF');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  await page.keyboard.down('KeyF');
+  await expect.poll(() => me.player?.mana).toBe(23);
+  await expect.poll(() => me.player?.actions.length, { timeout: 4000 }).toBe(0);
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([1]);
+  const mark = me.inputs.length;
+  await page.mouse.down({ button: 'left' });
+  await page.mouse.up({ button: 'left' });
+  await expect.poll(() => me.player?.mana).toBe(22);
+  expect(me.inputs.slice(mark).filter(input => input.pressed.length > 0).map(input => input.pressed)).toEqual([[1]]);
+  // 좌클릭을 뗀 뒤로는 누르고 있는 칸이 없다. F를 누르고 있는 것으로 계속 치면 짧게 클릭한 타격의 기운을 F가 최대 시간까지 잇는다.
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
+  // F를 떼었다가 다시 누르면 다시 쓴다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.up('KeyF');
+  await page.keyboard.down('KeyF');
+  await expect.poll(() => me.player?.mana).toBe(21);
+  await page.keyboard.up('KeyF');
+  expect(me.errors).toEqual([]);
+});
+
+test('a mouse button pressed on the map before landing does not cast after landing', async ({ page }) => {
+  // 투입을 기다리는 동안(투입 중 5초) 지도에서 누른 기술 버튼은 누름이 아니다. 예전처럼 살아 있을 때 누른 버튼만 기술로 친다.
+  // 누름으로 치면 착지한 뒤 첫 입력에 실려 나간다.
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await page.getByRole('button', { name: '새 작전 시작' }).click();
+  await expect.poll(() => me.player?.state).toBe('waiting');
+  await page.getByRole('button', { name: '캠프 선택' }).click();
+  await page.locator('#deploy').click();
+  await expect.poll(() => me.player?.state).toBe('deploying');
+  const map = (await page.locator('#canvas-host canvas').boundingBox())!;
+  await page.mouse.click(map.x + map.width * .3, map.y + map.height / 2, { button: 'right' });
+  await page.mouse.click(map.x + map.width * .3, map.y + map.height / 2, { button: 'left' });
+  await expect.poll(() => me.player?.state, { timeout: 8000 }).toBe('alive');
+  const landed = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(landed + 10);
+  expect(me.inputs.filter(input => input.pressed.length > 0)).toEqual([]);
+  expect(me.errors).toEqual([]);
+});
+
 // CDP로 누르는 옆 버튼(뒤로, event.button 3)이다. Playwright의 마우스는 좌·우·가운데만 누른다. 그래서 이 검사는 Chromium에서만 돈다(CI와 같다).
 async function backButton(page: Page, x: number, y: number) {
   const cdp = await page.context().newCDPSession(page);
