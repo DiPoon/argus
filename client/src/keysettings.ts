@@ -39,8 +39,6 @@ export class KeySettings {
   private readonly cells: HTMLButtonElement[] = [];
   // 방금 키를 붙인 칸이다. 그 키를 누른 동작이 칸의 click으로 이어져(Space를 뗄 때, 마우스 버튼을 뗄 때) 다시 고르기를 시작하지 않게 한다.
   private justAssigned: HTMLButtonElement | undefined;
-  // 고르는 중에 누른 Esc다. 그 Esc로 설정 화면이 닫히지 않게 뒤따르는 cancel을 막는다. keydown마다 처음에 되돌린다.
-  private escapeHandled = false;
 
   constructor() {
     this.bindings = parseBindings(readSaved());
@@ -68,8 +66,6 @@ export class KeySettings {
       this.say('기본값으로 되돌렸습니다.');
     });
     this.dialog.addEventListener('keydown', event => this.keydown(event));
-    // 고르는 중의 Esc는 고르기만 그만둔다. 설정 화면은 닫지 않는다(keydown이 막지만, 막은 keydown과 관계없이 cancel을 보내는 브라우저도 막는다).
-    this.dialog.addEventListener('cancel', event => { if (this.capturing || this.escapeHandled) event.preventDefault(); this.escapeHandled = false; });
     this.dialog.addEventListener('close', () => { this.stopCapture(); this.onClose(); });
     this.dialog.addEventListener('mousedown', event => this.mousedown(event));
     // 칸 위의 우클릭은 메뉴 대신 우클릭으로 고른다.
@@ -178,7 +174,6 @@ export class KeySettings {
   }
 
   private keydown(event: KeyboardEvent) {
-    this.escapeHandled = false;
     const target = this.capturing;
     if (!target) {
       // 붙인 키를 쥐고 있으면 자동 반복이 칸을 다시 눌러(Enter) 고르기가 다시 시작된다. 자동 반복은 칸에서 막는다.
@@ -188,10 +183,11 @@ export class KeySettings {
     }
     this.justAssigned = undefined;
     // 고르는 중에는 키의 기본 동작(버튼 누르기, 스크롤, F5 새로 고침 등)을 막는다. Tab만은 그대로 두어 포커스가 옮겨 가고 고르기를 그만둔다.
+    // Esc의 keydown을 막으면 설정 화면도 닫히지 않는다(Chromium·Firefox·WebKit에서 잼, 2026-12-02. Esc를 거듭 눌러도 같다).
     if (event.code === 'Tab') { this.stopCapture(); return; }
     event.preventDefault();
     if (event.repeat) return;
-    if (event.code === 'Escape') { this.escapeHandled = true; this.stopCapture(); this.say(''); return; }
+    if (event.code === 'Escape') { this.stopCapture(); this.say(''); return; }
     if (event.code === 'Delete') {
       this.capturing = undefined;
       this.justAssigned = target.cell;
