@@ -177,11 +177,12 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   const walking = me.inputs.length;
   const startY = me.player!.y;
   // 쥐고 있는 Shift는 자동 반복으로 거듭 들어온다(Playwright는 이미 눌린 키를 다시 누르면 repeat=true로 보낸다). 새 누름이 아니다.
-  for (let i = 0; i < 3; i++) { await page.waitForTimeout(150); await page.keyboard.down('Shift'); }
+  for (let i = 0; i < 5; i++) { await page.waitForTimeout(150); await page.keyboard.down('Shift'); }
   await page.waitForTimeout(150);
   // 걷기 시작한 뒤 보낸 입력은 모두 위로 걷는다. 걷는 동안 Shift는 넷째 칸을 누르고 있는 것으로 실린다.
+  // 0.9초면 입력이 27개쯤이다. 바쁜 브라우저는 보낼 차례를 건너뛰므로(pumpInput) 수는 넉넉히 본다.
   const sinceWalk = me.inputs.slice(walking);
-  expect(sinceWalk.length).toBeGreaterThan(10);
+  expect(sinceWalk.length).toBeGreaterThan(8);
   expect(sinceWalk.every(input => input.moveX === 0 && input.moveY === -1), JSON.stringify(sinceWalk.map(input => input.moveY))).toBe(true);
   expect(sinceWalk.every(input => input.held.includes(4))).toBe(true);
   await expect.poll(() => startY - me.player!.y).toBeGreaterThan(60);
