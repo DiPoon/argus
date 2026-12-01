@@ -1,0 +1,589 @@
+import { test, expect, type Page } from '@playwright/test';
+import {
+  actionOf, assign, clearAt, codesOf, defaultBindings, inputLabel, keyInput, parseBindings, refusal, type Action, type Bindings,
+} from '../src/keys';
+import type { Player, Snapshot } from '../src/types';
+import { quietRoom } from './rooms';
+import { relay } from './wire';
+
+// 키 설정(이슈 #44)이다. 앞의 다섯 검사는 keys.ts의 계산만 보므로 브라우저 없이 돈다. 나머지는 이슈의 장면을 실제 화면과 서버로 본다.
+
+// 키 설정 전에는 코드에 박혀 있던 키다. 기본값은 이것과 같아야 한다(이슈 #44 "기본 키를 바꾸지 않는다").
+const builtIn: Record<Action, string[]> = {
+  slot1: ['Mouse0', 'Digit1'], slot2: ['Mouse2', 'Digit2'], slot3: ['Space', 'Digit3'], slot4: ['KeyQ', 'Digit4'],
+  up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], map: ['KeyM', ''],
+};
+
+test('the default keys are the ones that were built in, and every one of them can be chosen', () => {
+  expect(defaultBindings).toEqual(builtIn);
+  expect(parseBindings(null)).toEqual(builtIn);
+  for (const inputs of Object.values(builtIn)) for (const input of inputs) if (input) expect(refusal(input), input).toBeUndefined();
+  // 기본값의 이름은 예전 화면의 글과 같다(기술 막대 "좌클릭 / 1" 등).
+  expect(Object.values(builtIn).flat().filter(Boolean).map(input => inputLabel(input)))
+    .toEqual(['좌클릭', '1', '우클릭', '2', 'Space', '3', 'Q', '4', 'W', '↑', 'S', '↓', 'A', '←', 'D', '→', 'M']);
+});
+
+test('a key already used by another action swaps places with the old key, and a cleared place stays empty', () => {
+  // 비어 있던 키를 고르면 그 자리의 키만 바뀐다. 밀려난 Q는 어느 동작에도 없다.
+  let bindings = assign(defaultBindings, 'slot4', 0, 'Shift');
+  expect(bindings.slot4).toEqual(['Shift', 'Digit4']);
+  expect(actionOf(bindings, 'KeyQ')).toBeUndefined();
+  // 다른 동작의 키를 고르면 두 자리를 맞바꾼다. W를 넷째 칸에 붙이면 위로 걷기에는 넷째 칸에 있던 Shift가 간다.
+  bindings = assign(bindings, 'slot4', 0, 'KeyW');
+  expect(bindings.slot4).toEqual(['KeyW', 'Digit4']);
+  expect(bindings.up).toEqual(['Shift', 'ArrowUp']);
+  // 같은 동작의 다른 자리에 있는 키를 고르면 그 동작 안에서 자리만 바꾼다.
+  expect(assign(defaultBindings, 'slot1', 0, 'Digit1').slot1).toEqual(['Digit1', 'Mouse0']);
+  // 빈 자리와 맞바꾸면 옮겨 간 쪽이 빈다. 지도의 둘째 자리(빈 자리)에 우클릭을 붙이면 2번 칸의 첫째 자리가 빈다.
+  bindings = assign(defaultBindings, 'map', 1, 'Mouse2');
+  expect(bindings.map).toEqual(['KeyM', 'Mouse2']);
+  expect(bindings.slot2).toEqual(['', 'Digit2']);
+  expect(clearAt(defaultBindings, 'slot4', 1).slot4).toEqual(['KeyQ', '']);
+  // 원래 값은 바꾸지 않는다.
+  expect(defaultBindings).toEqual(builtIn);
+});
+
+test('saved keys that are malformed, refused or used twice fall back to the defaults, and actions missing from them take the free defaults', () => {
+  const saved = (bindings: Partial<Record<Action, unknown>>) => JSON.stringify(bindings);
+  const shifted = assign(defaultBindings, 'slot4', 0, 'Shift');
+  expect(parseBindings(JSON.stringify(shifted))).toEqual(shifted);
+  for (const broken of ['{', '[]', '"KeyQ"', 'null', saved({ ...shifted, slot4: ['Shift'] }), saved({ ...shifted, slot4: ['Shift', 4] }),
+    saved({ ...shifted, slot4: ['ControlLeft', 'Digit4'] }), saved({ ...shifted, slot4: ['Shift', 'Shift'] }), saved({ ...shifted, slot1: ['Shift', 'Digit1'] })]) {
+    expect(parseBindings(broken), broken).toEqual(builtIn);
+  }
+  // 나중에 더한 동작처럼 저장한 값에 없는 동작은 기본값을 쓴다. 그 기본값의 키를 다른 동작에 이미 붙였으면 그 자리는 빈다.
+  const { map: _map, ...withoutMap } = assign(defaultBindings, 'slot4', 0, 'KeyM');
+  expect(parseBindings(saved(withoutMap)).map).toEqual(['', '']);
+  expect(parseBindings(saved(withoutMap)).slot4).toEqual(['KeyM', 'Digit4']);
+});
+
+test('keys that the browser or the system takes are refused with a reason, and the two Shift keys are one key', () => {
+  for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
+    ['AltRight', 'Alt'], ['MetaLeft', 'Windows 키'], ['CapsLock', '켜고 끄는'], ['NumLock', '켜고 끄는'], ['Lang1', '입력기'], ['HangulMode', '입력기'],
+    ['PrintScreen', '운영체제'], ['ContextMenu', '운영체제'], ['BrowserBack', '고를 수 없습니다'], ['MediaPlayPause', '고를 수 없습니다'], ['', '고를 수 없습니다']]) {
+    expect(refusal(keyInput(code)), code).toContain(reason);
+  }
+  for (const code of ['KeyQ', 'Digit0', 'Numpad5', 'NumpadEnter', 'ArrowLeft', 'Space', 'ShiftLeft', 'ShiftRight', 'Enter', 'Backspace', 'Insert', 'Home', 'End',
+    'PageUp', 'PageDown', 'Semicolon', 'IntlBackslash']) {
+    expect(refusal(keyInput(code)), code).toBeUndefined();
+  }
+  for (let button = 0; button < 5; button++) expect(refusal(`Mouse${button}`)).toBeUndefined();
+  expect(refusal('Mouse5')).toBeDefined();
+  expect(keyInput('ShiftLeft')).toBe('Shift');
+  expect(keyInput('ShiftRight')).toBe('Shift');
+  expect(codesOf('Shift')).toEqual(['ShiftLeft', 'ShiftRight']);
+});
+
+test('key names follow the keyboard layout where the browser tells it, and fall back to the key position elsewhere', () => {
+  // 브라우저가 자판의 글자를 알려 주지 않으면(Firefox·Safari) 미국 자판 자리의 이름이다.
+  expect(['KeyQ', 'KeyW', 'Digit1', 'Semicolon', 'Numpad1', 'NumpadEnter', 'Mouse1', 'Mouse3', 'Mouse4', 'PageDown', 'ArrowUp', 'Shift'].map(input => inputLabel(input)))
+    .toEqual(['Q', 'W', '1', ';', 'Num 1', 'Num Enter', '휠 클릭', '마우스4', '마우스5', 'PgDn', '↑', 'Shift']);
+  // AZERTY 자판이면 그 자판의 글자다(KeyQ는 A, KeyW는 Z, Digit1은 &). 글쇠가 아닌 키는 정해 둔 이름 그대로다.
+  const azerty = new Map([['KeyQ', 'a'], ['KeyW', 'z'], ['Digit1', '&'], ['Semicolon', 'm'], ['Space', ' ']]);
+  expect(['KeyQ', 'KeyW', 'Digit1', 'Semicolon', 'Space', 'Mouse0'].map(input => inputLabel(input, azerty))).toEqual(['A', 'Z', '&', 'M', 'Space', '좌클릭']);
+});
+
+// 아래는 화면과 서버로 보는 검사다.
+
+// 보낸 입력과 받은 스냅샷의 내 대원을 모은다.
+function watch(page: Page) {
+  const inputs: { held: number[]; pressed: number[]; moveX: number; moveY: number; at: number }[] = [];
+  let snapshot: Snapshot | undefined;
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('websocket', ws => {
+    ws.on('framesent', frame => {
+      try { const data = JSON.parse(frame.payload.toString()); if (data.type === 'input') inputs.push({ ...data, at: Date.now() }); } catch { }
+    });
+    ws.on('framereceived', frame => {
+      try { const data = JSON.parse(frame.payload.toString()); if (data.type === 'snapshot') snapshot = data; } catch { }
+    });
+  });
+  return {
+    inputs, errors,
+    get state() { return snapshot; },
+    get player(): Player | undefined { return snapshot?.players.find(p => p.id === snapshot?.you); },
+    pressedCount: (slot: number) => inputs.reduce((sum, input) => sum + input.pressed.filter(pressed => pressed === slot).length, 0),
+  };
+}
+
+const cell = (page: Page, action: Action, index: number) => page.locator(`.key-cell[data-action="${action}"][data-index="${index}"]`);
+// 설정 화면에서 그 자리를 누르고 키를 누른다(Playwright의 키 이름, 예: Shift, KeyE).
+async function rebind(page: Page, action: Action, index: number, key: string) {
+  await cell(page, action, index).click();
+  await expect(cell(page, action, index)).toHaveText('키를 누르세요');
+  await page.keyboard.press(key);
+  await expect(cell(page, action, index)).not.toHaveText('키를 누르세요');
+}
+async function openKeys(page: Page) {
+  await page.locator('#key-settings').click();
+  await expect(page.locator('#key-dialog')).toBeVisible();
+}
+async function closeKeys(page: Page) {
+  await page.locator('#key-close').click();
+  await expect(page.locator('#key-dialog')).toBeHidden();
+}
+// 조용한 방에 투입하고 캠프 옆 보급 상자에서 마나를 채운다. 마우스는 지도 위 왼쪽에 둔다.
+async function land(page: Page, player: () => Player | undefined, dash = false) {
+  if (dash) await page.locator('label:has(input[name="free-slot"][value="dash"])').click();
+  await page.getByRole('button', { name: '새 작전 시작' }).click();
+  await expect.poll(() => player()?.state).toBe('waiting');
+  await page.getByRole('button', { name: '캠프 선택' }).click();
+  await page.locator('#deploy').click();
+  await expect.poll(() => player()?.state, { timeout: 8000 }).toBe('alive');
+  await page.keyboard.down('KeyD'); await page.keyboard.down('KeyS');
+  await page.waitForTimeout(470);
+  await page.keyboard.up('KeyD'); await page.keyboard.up('KeyS');
+  await expect.poll(() => player()?.mana).toBe(24);
+  const canvas = (await page.locator('#canvas-host canvas').boundingBox())!;
+  await page.mouse.move(canvas.x + canvas.width * .05, canvas.y + canvas.height / 2);
+}
+
+test('a free slot moved to Shift dashes on Shift and not on Q, and walking with Shift held keeps walking and dashes once', async ({ page }) => {
+  const me = watch(page);
+  await page.goto(quietRoom);
+  // 장면 1: 넷째 칸(대시)을 Shift로 바꾼다. 로비의 장비 칸도 바뀐 키를 적는다.
+  await openKeys(page);
+  await rebind(page, 'slot4', 0, 'Shift');
+  await expect(cell(page, 'slot4', 0)).toHaveText('Shift');
+  await expect(page.locator('#key-message')).toHaveText('4번 칸: Shift');
+  await closeKeys(page);
+  await expect(page.locator('.slot-keys[data-slot="4"]')).toHaveText('Shift 또는 4');
+  await land(page, () => me.player, true);
+  expect(me.player!.slots[3]).toBe('dash');
+  await expect(page.locator('#skill-bar .skill-slot[data-slot="4"] kbd')).toHaveText('Shift / 4');
+  // 붙은 키(Shift)만 기본 동작을 막는다. 아무 동작에도 없는 Q는 브라우저에 그대로 둔다(예전에도 붙은 키만 막았다).
+  const prevented = (code: string) => page.evaluate(code => {
+    const event = new KeyboardEvent('keydown', { code, cancelable: true });
+    window.dispatchEvent(event);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code }));
+    return event.defaultPrevented;
+  }, code);
+  expect(await prevented('KeyQ')).toBe(false);
+  expect(await prevented('ShiftLeft')).toBe(true);
+  await expect.poll(() => me.player?.mana).toBe(23);
+  // Q는 아무 일도 하지 않는다.
+  await page.keyboard.press('KeyQ');
+  await page.waitForTimeout(400);
+  expect(me.pressedCount(4)).toBe(1);
+  expect(me.player!.mana).toBe(23);
+
+  // 장면 2: Shift를 누른 채 W로 걷는다. Shift를 누르는 순간 대시가 한 번 나가고, 그 뒤로도 걸음이 끊기지 않는다.
+  await page.keyboard.down('Shift');
+  await expect.poll(() => me.player?.mana).toBe(22);
+  await page.keyboard.down('KeyW');
+  // 걷는 입력이 처음 나간 뒤부터 센다. W를 누르기 전에 보낸 입력이 늦게 기록될 수 있다(느린 기계에서 한 번 실패한 뒤 고침).
+  await expect.poll(() => me.inputs.at(-1)?.moveY, { intervals: [20] }).toBe(-1);
+  const walking = me.inputs.length;
+  const startY = me.player!.y;
+  // 쥐고 있는 Shift는 자동 반복으로 거듭 들어온다(Playwright는 이미 눌린 키를 다시 누르면 repeat=true로 보낸다). 새 누름이 아니다.
+  for (let i = 0; i < 3; i++) { await page.waitForTimeout(150); await page.keyboard.down('Shift'); }
+  await page.waitForTimeout(150);
+  // 걷기 시작한 뒤 보낸 입력은 모두 위로 걷는다. 걷는 동안 Shift는 넷째 칸을 누르고 있는 것으로 실린다.
+  const sinceWalk = me.inputs.slice(walking);
+  expect(sinceWalk.length).toBeGreaterThan(10);
+  expect(sinceWalk.every(input => input.moveX === 0 && input.moveY === -1), JSON.stringify(sinceWalk.map(input => input.moveY))).toBe(true);
+  expect(sinceWalk.every(input => input.held.includes(4))).toBe(true);
+  await expect.poll(() => startY - me.player!.y).toBeGreaterThan(60);
+  await page.keyboard.up('KeyW');
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(300);
+  expect(me.pressedCount(4)).toBe(2);
+  expect(me.player!.mana).toBe(22);
+  // 두 Shift는 한 키다. 오른쪽 Shift로도 대시한다.
+  await page.keyboard.press('ShiftRight');
+  await expect.poll(() => me.player?.mana).toBe(21);
+  expect(me.pressedCount(4)).toBe(3);
+  expect(me.errors).toEqual([]);
+});
+
+test('a skill moved to another key keeps its aura while that key is held, and the key it replaced does nothing', async ({ page }) => {
+  const me = watch(page);
+  await page.goto(quietRoom);
+  // 장면 4: 1번 칸(타격)의 좌클릭 자리를 F로 바꾼다.
+  await openKeys(page);
+  await rebind(page, 'slot1', 0, 'KeyF');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  const action = () => me.player?.actions.at(-1);
+  await page.keyboard.down('KeyF');
+  await expect.poll(() => action()?.phase, { intervals: [50] }).toBe('aura');
+  const first = action()!.id;
+  // 스냅샷의 서버 시각이 시작 0.3초 뒤에 닿을 때까지 기다린다(browser-tests.md "서버 시각이 걸린 값"). 기운이 이어지는 중이다.
+  await expect.poll(() => (me.state?.now ?? 0) - action()!.startedAt, { intervals: [20] }).toBeGreaterThanOrEqual(.3);
+  expect(action()!.id).toBe(first);
+  expect(action()!.phase).toBe('aura');
+  expect(action()!.held).toBe(true);
+  expect(action()!.contactAt - action()!.startedAt).toBeGreaterThan(.25);
+  await page.keyboard.up('KeyF');
+  await expect.poll(() => me.player?.busy).toBe(0);
+  expect(me.player!.mana).toBe(23);
+  // 좌클릭은 이제 어느 동작에도 없다. 지도를 눌러도 타격이 나가지 않는다.
+  await page.mouse.down();
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  expect(me.pressedCount(1)).toBe(1);
+  expect(me.player!.mana).toBe(23);
+  expect(me.errors).toEqual([]);
+});
+
+// CDP로 누르는 옆 버튼(뒤로, event.button 3)이다. Playwright의 마우스는 좌·우·가운데만 누른다. 그래서 이 검사는 Chromium에서만 돈다(CI와 같다).
+async function backButton(page: Page, x: number, y: number) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'back', buttons: 8, clickCount: 1 });
+  await page.waitForTimeout(150);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'back', buttons: 0, clickCount: 1 });
+  await cdp.detach();
+}
+const centerOf = async (page: Page, selector: string) => {
+  const box = (await page.locator(selector).boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+test('moved movement keys walk, and mouse buttons moved onto the map cast and open the map, with the side button kept from leaving the page', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'CDP로 옆 버튼을 누른다');
+  const me = watch(page);
+  // 대조: 옆 버튼을 붙이지 않았으면 예전처럼 브라우저가 뒤로 간다(이 검사의 옆 버튼이 실제로 페이지를 떠나게 할 수 있다는 것을 본다).
+  await page.goto('/health');
+  await page.goto(quietRoom);
+  await expect(page.locator('#lobby')).toBeVisible();
+  await backButton(page, 200, 300);
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/health');
+  await page.goForward();
+  await expect(page.locator('#lobby')).toBeVisible();
+  // 위로 걷기를 I로, 2번 칸을 휠 클릭으로, 지도를 N과 우클릭으로, 1번 칸의 둘째 키(1)를 마우스4(옆 버튼)로 옮긴다.
+  await openKeys(page);
+  await rebind(page, 'up', 0, 'KeyI');
+  await cell(page, 'slot2', 0).click();
+  await cell(page, 'slot2', 0).click({ button: 'middle' });
+  await expect(cell(page, 'slot2', 0)).toHaveText('휠 클릭');
+  await rebind(page, 'map', 0, 'KeyN');
+  await cell(page, 'map', 1).click();
+  await cell(page, 'map', 1).click({ button: 'right' });
+  await expect(cell(page, 'map', 1)).toHaveText('우클릭');
+  await cell(page, 'slot1', 1).click();
+  const side = await centerOf(page, '.key-cell[data-action="slot1"][data-index="1"]');
+  await backButton(page, side.x, side.y);
+  await expect(cell(page, 'slot1', 1)).toHaveText('마우스4');
+  // 고르는 데 쓴 옆 버튼은 페이지를 떠나게 하지 않았다.
+  expect(new URL(page.url()).pathname).toBe('/');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  const map = await centerOf(page, '#canvas-host canvas');
+
+  // I로 위로 걷는다. W는 이제 아무 일도 하지 않는다.
+  const y = me.player!.y;
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(300);
+  await page.keyboard.up('KeyW');
+  expect(me.player!.y).toBeCloseTo(y, 0);
+  await page.keyboard.down('KeyI');
+  await expect.poll(() => y - me.player!.y).toBeGreaterThan(30);
+  await page.keyboard.up('KeyI');
+  // 지도에서 휠 클릭하면 2번 칸(받아치기)이 나간다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.mouse.click(map.x - 200, map.y, { button: 'middle' });
+  await expect.poll(() => me.pressedCount(2)).toBe(1);
+  await expect.poll(() => me.player?.mana).toBe(23);
+  // 우클릭과 N은 전체 지도를 켜고 끈다. M은 이제 아무 일도 하지 않는다.
+  await page.mouse.click(map.x - 200, map.y, { button: 'right' });
+  await expect(page.locator('#minimap')).toBeHidden();
+  await page.keyboard.press('KeyN');
+  await expect(page.locator('#minimap')).toBeVisible();
+  await page.keyboard.press('KeyM');
+  await page.waitForTimeout(300);
+  await expect(page.locator('#minimap')).toBeVisible();
+  expect(me.pressedCount(2)).toBe(1);
+  // 지도에서 옆 버튼을 누르면 1번 칸(타격)이 나가고, 페이지는 떠나지 않는다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await backButton(page, map.x - 200, map.y);
+  await expect.poll(() => me.pressedCount(1)).toBe(1);
+  await expect.poll(() => me.player?.mana).toBe(22);
+  await page.waitForTimeout(500);
+  expect(new URL(page.url()).pathname).toBe('/');
+  await expect(page.locator('#combat-hud')).toBeVisible();
+  // 1번 키는 옆 버튼에 자리를 내주어 아무 일도 하지 않는다.
+  await page.keyboard.press('Digit1');
+  await page.waitForTimeout(400);
+  expect(me.pressedCount(1)).toBe(1);
+  expect(me.errors).toEqual([]);
+});
+
+test('every place that shows keys shows the keys as moved, including the welcome screen and the training guide', async ({ page }) => {
+  const wire = await relay(page);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await openKeys(page);
+  await rebind(page, 'slot2', 0, 'KeyE');
+  await rebind(page, 'slot4', 0, 'Shift');
+  await rebind(page, 'up', 0, 'KeyI');
+  await closeKeys(page);
+  // 로비의 장비 칸이다. 칸마다 그 칸의 키를 적는다.
+  await expect(page.locator('.slot-keys')).toHaveText(['좌클릭 또는 1', 'E 또는 2', 'Space 또는 3', 'Shift 또는 4']);
+  // 첫 방문 화면이다. 훈련을 마치지 않은 다른 탭(같은 브라우저라 키 설정은 같다)에서 본다.
+  const fresh = await page.context().newPage();
+  await fresh.addInitScript(() => localStorage.removeItem('argus-tutorial'));
+  await fresh.goto('/');
+  await expect(fresh.locator('#welcome')).toBeVisible();
+  await expect(fresh.locator('#welcome')).toContainText('키보드(IASD)로 걷고, 좌클릭·E·Space로 받아칩니다.');
+  await fresh.close();
+
+  // 훈련장의 안내와 기술 막대, 지도 아래 조작 안내다.
+  await page.locator('#lobby-tutorial').click();
+  await expect.poll(() => wire.player?.state).toBe('waiting');
+  await page.getByRole('button', { name: '캠프 선택' }).click();
+  await page.locator('#deploy').click();
+  await expect.poll(() => wire.player?.state, { timeout: 8000 }).toBe('alive');
+  const guide = page.locator('#tutorial-guide');
+  await expect(guide).toContainText('IASD로 걷습니다');
+  await expect(page.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', 'E / 2', 'Space / 3', 'Shift / 4']);
+  await expect(page.locator('#controls')).toHaveText('IASD 이동 · 좌클릭 타격 · E 받아치기 · Space 잡기 · Shift 자유 슬롯 · M 지도');
+  // 받아치기 단계의 안내는 예고한 손을 이기는 내 칸과 그 키를 알린다. 화면이 받는 스냅샷에 마나와, 타격을 예고하는 병사를 곁에 넣는다.
+  wire.change = data => {
+    const me = data.players.find(p => p.id === data.you)!;
+    me.mana = 5;
+    const x = me.x + 60;
+    data.enemies = [{ id: 9000, kind: 'grunt', name: '병사', radius: 16, x, y: me.y, rawX: Math.round(x * 4096), rawY: me.rawY, hp: 1, maxHp: 1, tiers: [1, 0, 0],
+      action: { id: 9001, skill: 'strike', kind: 'strike', slot: 0, tier: 1, phase: 'telegraph', aim: Math.PI, startedAt: data.now, contactAt: data.now + 2,
+        activeUntil: data.now + 2.2, endsAt: data.now + 2.5, range: 60, halfWidth: 30, target: data.you } }];
+    return data;
+  };
+  await expect(guide).toContainText('타격 예고 → 받아치기 E / 2');
+  expect(errors).toEqual([]);
+});
+
+test('moved keys stay after a reload and in a new tab, go back to the defaults on reset, and a browser that never changed them keeps the built-in keys', async ({ page, browser }) => {
+  await page.goto('/');
+  await openKeys(page);
+  await rebind(page, 'slot4', 0, 'Shift');
+  await closeKeys(page);
+  // 장면 5: 새로 고쳐도, 새 탭에서도 바꾼 키다. 이 브라우저의 localStorage에 둔다.
+  await page.reload();
+  await expect(page.locator('.slot-keys[data-slot="4"]')).toHaveText('Shift 또는 4');
+  expect(JSON.parse((await page.evaluate(() => localStorage.getItem('argus-keys')))!).slot4).toEqual(['Shift', 'Digit4']);
+  const other = await page.context().newPage();
+  await other.goto('/');
+  await expect(other.locator('.slot-keys[data-slot="4"]')).toHaveText('Shift 또는 4');
+  // 장면 6: 기본값으로 되돌린다. 저장해 둔 값을 지워, 바꾸지 않은 사람과 같아진다. 열어 둔 다른 탭도 따라간다.
+  await openKeys(page);
+  await rebind(page, 'up', 1, 'KeyK');
+  await page.locator('#key-reset').click();
+  await expect(page.locator('#key-message')).toHaveText('기본값으로 되돌렸습니다.');
+  await expect(page.locator('.key-cell')).toHaveText(['좌클릭', '1', '우클릭', '2', 'Space', '3', 'Q', '4', 'W', '↑', 'S', '↓', 'A', '←', 'D', '→', 'M', '없음']);
+  await closeKeys(page);
+  expect(await page.evaluate(() => localStorage.getItem('argus-keys'))).toBeNull();
+  await expect(page.locator('.slot-keys[data-slot="4"]')).toHaveText('Q 또는 4');
+  await expect(other.locator('.slot-keys[data-slot="4"]')).toHaveText('Q 또는 4');
+  await other.close();
+
+  // 설정을 바꾸지 않은 브라우저는 예전과 같은 글을 보고 예전 키로 조작한다.
+  const context = await browser.newContext();
+  const fresh = await context.newPage();
+  try {
+    const me = watch(fresh);
+    await fresh.goto(quietRoom);
+    expect(await fresh.evaluate(() => localStorage.getItem('argus-keys'))).toBeNull();
+    await expect(fresh.locator('.slot-keys')).toHaveText(['좌클릭 또는 1', '우클릭 또는 2', 'Space 또는 3', 'Q 또는 4']);
+    await land(fresh, () => me.player);
+    await expect(fresh.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', '우클릭 / 2', 'Space / 3', 'Q / 4']);
+    await expect(fresh.locator('#controls')).toHaveText('WASD 이동 · 좌클릭 타격 · 우클릭 받아치기 · Space 잡기 · Q 자유 슬롯 · M 지도');
+    await fresh.keyboard.press('KeyQ');
+    await expect.poll(() => me.player?.mana).toBe(23);
+    expect(me.pressedCount(4)).toBe(1);
+    // 지도 보기(M)도 그대로다.
+    await fresh.keyboard.press('KeyM');
+    await expect(fresh.locator('#minimap')).toBeHidden();
+    await fresh.keyboard.press('KeyM');
+    await expect(fresh.locator('#minimap')).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test('the screen names keys by the keyboard layout the browser reports', async ({ page }) => {
+  // AZERTY 자판을 흉내 낸다(navigator.keyboard.getLayoutMap). 자리는 같고(KeyQ·KeyW…) 이름만 그 자판의 글자다.
+  await page.addInitScript(() => {
+    const layout = new Map([['KeyQ', 'a'], ['KeyW', 'z'], ['KeyA', 'q'], ['KeyS', 's'], ['KeyD', 'd'], ['Digit1', '&'], ['Digit4', "'"]]);
+    Object.defineProperty(Navigator.prototype, 'keyboard', { configurable: true, get: () => ({ getLayoutMap: async () => layout }) });
+    localStorage.removeItem('argus-tutorial');
+  });
+  await page.goto('/');
+  await expect(page.locator('#welcome')).toContainText('키보드(ZQSD)로 걷고');
+  await page.locator('#tutorial-skip').click();
+  await expect(page.locator('.slot-keys')).toHaveText(['좌클릭 또는 &', '우클릭 또는 2', 'Space 또는 3', "A 또는 '"]);
+  await openKeys(page);
+  await expect(cell(page, 'up', 0)).toHaveText('Z');
+  await expect(cell(page, 'left', 0)).toHaveText('Q');
+});
+
+test('the touch screen has no key settings', async ({ browser }) => {
+  // 장면 7: 터치 화면은 버튼으로 조작한다. 여는 버튼이 없고, 로비의 장비 칸에도 키를 적지 않는다.
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    await page.goto('/');
+    await expect(page.locator('body')).toHaveClass(/touch/);
+    await expect(page.locator('#lobby')).toBeVisible();
+    await expect(page.locator('#key-settings')).toHaveCount(0);
+    await expect(page.locator('.slot-keys')).toHaveCount(0);
+    await expect(page.locator('#key-dialog')).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});
+
+test('the settings screen swaps keys, refuses browser keys, clears with Delete, cancels with Esc and takes mouse buttons over the place', async ({ page }) => {
+  await page.goto('/');
+  await openKeys(page);
+  // 다른 동작의 키를 고르면 맞바꾸고 그렇다고 알린다.
+  await rebind(page, 'slot4', 0, 'KeyW');
+  await expect(page.locator('#key-message')).toHaveText('4번 칸: W · 위로 걷기: Q(맞바꿈)');
+  await expect(cell(page, 'up', 0)).toHaveText('Q');
+  // 고를 수 없는 키는 까닭을 알리고 계속 기다린다.
+  await cell(page, 'slot3', 1).click();
+  for (const [key, reason] of [['ControlLeft', 'Ctrl'], ['AltLeft', 'Alt'], ['F5', '기능 키'], ['CapsLock', '켜고 끄는']]) {
+    await page.keyboard.press(key);
+    await expect(page.locator('#key-message')).toContainText(reason);
+    await expect(page.locator('#key-message')).toHaveClass(/refused/);
+    await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
+  }
+  // Esc는 고르기만 그만둔다. 설정 화면은 열려 있고, 한 번 더 누르면 닫힌다.
+  await page.keyboard.press('Escape');
+  await expect(cell(page, 'slot3', 1)).toHaveText('3');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  // Tab도 고르기를 그만두고 다음 칸으로 간다.
+  await cell(page, 'slot3', 1).click();
+  await page.keyboard.press('Tab');
+  await expect(cell(page, 'slot3', 1)).toHaveText('3');
+  await expect(cell(page, 'slot4', 0)).toBeFocused();
+  // Delete는 그 칸을 비운다.
+  await cell(page, 'slot3', 1).click();
+  await page.keyboard.press('Delete');
+  await expect(cell(page, 'slot3', 1)).toHaveText('없음');
+  await expect(page.locator('#key-message')).toHaveText('3번 칸 둘째 키를 비웠습니다.');
+  // 마우스 버튼은 그 칸 위에서 누른다. 가운데 버튼은 휠 클릭이다. 우클릭은 메뉴 대신 우클릭이 된다.
+  await cell(page, 'slot3', 1).click();
+  await cell(page, 'slot3', 1).click({ button: 'middle' });
+  await expect(cell(page, 'slot3', 1)).toHaveText('휠 클릭');
+  await cell(page, 'map', 1).click();
+  await cell(page, 'map', 1).click({ button: 'right' });
+  await expect(cell(page, 'map', 1)).toHaveText('우클릭');
+  await expect(cell(page, 'slot2', 0)).toHaveText('없음');
+  // 다른 곳을 누르면 고르기를 그만두고 아무것도 바꾸지 않는다(그 누름을 좌클릭으로 고르지 않는다).
+  await cell(page, 'slot3', 0).click();
+  await page.locator('.key-help').click();
+  await expect(cell(page, 'slot3', 0)).toHaveText('Space');
+  await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
+  // 왼쪽 버튼도 그 칸 위에서 누르면 고른다. 고른 뒤의 클릭이 고르기를 다시 시작하지 않는다.
+  await cell(page, 'slot2', 0).click();
+  await cell(page, 'slot2', 0).click();
+  await expect(cell(page, 'slot2', 0)).toHaveText('좌클릭');
+  await expect(cell(page, 'slot1', 0)).toHaveText('없음');
+  // Enter로 칸을 열고 Space를 고른다. Space를 뗄 때 칸이 다시 눌리지 않는다.
+  await cell(page, 'map', 0).focus();
+  await page.keyboard.press('Enter');
+  await expect(cell(page, 'map', 0)).toHaveText('키를 누르세요');
+  await page.keyboard.press('Space');
+  await expect(cell(page, 'map', 0)).toHaveText('Space');
+  await page.waitForTimeout(200);
+  await expect(cell(page, 'map', 0)).toHaveText('Space');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#key-dialog')).toBeHidden();
+});
+
+test('opening the key settings in an operation stops the player, and keys pressed while it is open do not move or cast', async ({ page }) => {
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await land(page, () => me.player);
+  await page.keyboard.down('KeyD');
+  await expect.poll(() => me.inputs.at(-1)?.moveX).toBe(1);
+  // 걷는 중에 연다. 누르고 있던 키를 비우고 멈춤을 보낸다.
+  await openKeys(page);
+  await expect.poll(() => me.inputs.at(-1)?.moveX).toBe(0);
+  // 멈춤 입력이 서버에 닿을 때까지 조금 기다린 뒤의 자리다.
+  await page.waitForTimeout(300);
+  const x = me.player!.x, mana = me.player!.mana;
+  await page.keyboard.up('KeyD');
+  await page.keyboard.down('KeyA');
+  await page.keyboard.press('Digit1');
+  await page.waitForTimeout(400);
+  await page.keyboard.up('KeyA');
+  expect(me.player!.x).toBeCloseTo(x, 0);
+  expect(me.player!.mana).toBe(mana);
+  // 닫으면 다시 조작한다. 여는 버튼에 포커스가 남지 않아, Enter나 Space가 설정을 다시 열지 않는다.
+  await closeKeys(page);
+  await expect(page.locator('#key-settings')).not.toBeFocused();
+  await page.keyboard.press('Space');
+  await expect.poll(() => me.player?.mana).toBe(mana - 1);
+  await expect(page.locator('#key-dialog')).toBeHidden();
+  expect(me.errors).toEqual([]);
+});
+
+// 키 이름이 긴 설정에서 기술 막대와 설정 화면의 글이 상자 안에 들어가는지 본다. 이름 하나는 한 줄이고(.key-label), 칸이 좁으면 두 이름 사이에서만
+// 꺾인다. 한글 글꼴과 CI 실행기 글꼴로도 돌려 본다(FONTS=ko·ci, 검증 기록).
+const longest: Bindings = {
+  slot1: ['NumpadEnter', 'Backspace'], slot2: ['Mouse1', 'Mouse4'], slot3: ['PageDown', 'Insert'], slot4: ['Shift', 'Mouse3'],
+  up: ['NumpadMultiply', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], map: ['KeyM', 'NumpadSubtract'],
+};
+// 고른 요소마다 글자가 한 줄이고 상자(boxSelector로 찾는 가장 가까운 조상, 자기 자신일 수 있다) 안에 있는지 본다. 어긋난 것을 글로 돌려준다.
+const outside = (page: Page, selector: string, boxSelector: string) => page.evaluate(([selector, boxSelector]) => {
+  const bad: string[] = [];
+  for (const element of document.querySelectorAll<HTMLElement>(selector)) {
+    const box = element.closest(boxSelector)!.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = [...range.getClientRects()].filter(rect => rect.width > 0);
+    const lines = new Set(rects.map(rect => Math.round(rect.top))).size;
+    if (lines !== 1) bad.push(`${element.textContent} ${lines}줄`);
+    for (const rect of rects) {
+      if (rect.left < box.left - .5 || rect.right > box.right + .5) bad.push(`${element.textContent} 밖 ${rect.left}~${rect.right} / ${box.left}~${box.right}`);
+    }
+  }
+  return bad;
+}, [selector, boxSelector] as const);
+
+test('long key names stay inside the skill bar, the top bar and the settings screen, down to a 320px window', async ({ page }) => {
+  const me = watch(page);
+  await page.addInitScript(saved => localStorage.setItem('argus-keys', saved), JSON.stringify(longest));
+  await page.goto(quietRoom);
+  await land(page, () => me.player);
+  await expect(page.locator('#skill-bar kbd').first()).toHaveText('Num Enter / Backspace');
+  for (const width of [1440, 1100, 761, 760, 441, 440, 361, 360, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await outside(page, '#skill-bar .key-label', '.skill-slot'), `${width}px 기술 막대`).toEqual([]);
+    // 키 이름은 kbd의 글자 그대로다(전투 HUD의 설명 글 규칙인 블록·10px을 받지 않는다). 칸이 넓은 창에서는 두 이름이 한 줄에 든다.
+    expect(await page.evaluate(() => [...document.querySelectorAll('#skill-bar .key-label')].every(label => {
+      const style = getComputedStyle(label), kbd = getComputedStyle(label.closest('kbd')!);
+      return style.display === 'inline' && style.fontSize === kbd.fontSize;
+    })), `${width}px 키 이름의 글자`).toBe(true);
+    if (width >= 1100) expect(await outside(page, '#skill-bar .skill-slot[data-slot="4"] kbd', '.skill-slot'), `${width}px Shift / 마우스4`).toEqual([]);
+    // 위쪽 줄의 여는 버튼은 화면 안에 있고, 이름과 연결 상태와 겹치지 않는다. 연결 상태도 한 줄이다.
+    const top = await page.evaluate(() => {
+      const box = (id: string) => document.querySelector(id)!.getBoundingClientRect();
+      const open = box('#key-settings'), brand = box('.brand'), connection = box('#connection');
+      return { inside: open.left >= 0 && open.right <= innerWidth && connection.right <= innerWidth, apart: open.left >= brand.right && open.right <= connection.left,
+        oneLine: open.height < 30 && connection.height < 20, scroll: document.documentElement.scrollWidth <= innerWidth };
+    });
+    expect(top, `${width}px 위쪽 줄`).toEqual({ inside: true, apart: true, oneLine: true, scroll: true });
+  }
+  for (const [width, height] of [[1440, 960], [760, 700], [360, 640], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    await openKeys(page);
+    expect(await outside(page, '.key-cell', '.key-cell'), `${width}px 설정 화면`).toEqual([]);
+    // 고르는 중의 글("키를 누르세요")도 칸 안에 한 줄로 들어간다.
+    await cell(page, 'slot1', 0).click();
+    expect(await outside(page, '.key-cell.capturing', '.key-cell'), `${width}px 고르는 칸`).toEqual([]);
+    await page.keyboard.press('Escape');
+    const dialog = await page.evaluate(() => {
+      const box = document.querySelector('#key-dialog')!.getBoundingClientRect();
+      const names = [...document.querySelectorAll<HTMLElement>('.key-name')].every(name => name.scrollWidth <= name.clientWidth + 1);
+      return { inside: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight, names };
+    });
+    expect(dialog, `${width}px 설정 화면`).toEqual({ inside: true, names: true });
+    await closeKeys(page);
+  }
+  expect(me.errors).toEqual([]);
+});
