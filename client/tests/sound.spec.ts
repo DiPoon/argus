@@ -696,6 +696,8 @@ test.describe('on a real audio device', () => {
                 constructor() { super(2, 44100 * 2, 44100); }
                 get state() { return 'running'; }
                 resume() { return Promise.resolve(); }
+                // Firefox의 OfflineAudioContext에는 suspend가 없다. 끄기(setEnabled(false))가 부르므로 아무것도 하지 않는 것으로 둔다.
+                suspend() { return Promise.resolve(); }
               }
               // 여러 소리를 같은 순간에 내어 함께 그린다(한 스냅샷의 소리).
               window.renderCues = async cues => {
