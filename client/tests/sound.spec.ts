@@ -399,14 +399,44 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect((await audioLog(page)).sounds.slice(start).filter(sound => sound.frequency === 520)).toHaveLength(1);
   await settle();
 
-  // 앞 기술이 곧(1틱 뒤) 끝난다. 두 틱 안에 정해지는 누름은 같은 계산을 믿고 바로 낸다. 톡 눌러도 서버는 막 들어온 누름을 한 틱 넘기므로
-  // 시작한다(Fresh).
+  // 앞 기술이 곧(1틱 뒤) 끝난다. 입력이 닿은 첫 틱에 정해지는 누름은 같은 계산을 믿고 바로 낸다. 톡 눌러도 서버는 막 들어온 누름을 한 틱
+  // 넘기므로 시작한다(Fresh).
   scene(1 / 30, () => ({}));
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit3');
   await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
   expect((await heardSince(start)).blocked).toBe(false);
+  await settle();
+
+  // 앞 기술(1초 뒤에 끝남) 중에 2번을 톡 눌러 자리가 생겼다. 서버는 그 누름을 버렸지만 그 소식(스냅샷)이 아직 오지 않은 동안(스냅샷을
+  // 잡아 둠) 앞 기술이 끝났고, 2번을 다시 눌렀다. 뒤의 누름은 첫 틱에 정해져 바로 확인음이고, 서버에서 앞 누름을 대신하므로 앞 누름 자리의
+  // 소리는 더 나지 않는다. 자리를 남겨 두었을 때는 뒤의 누름이 시작하자(started) 확인음이 한 번 더 났다(PR #42 리뷰, dc88a8a).
+  let endsAt = -1;
+  let firstTap = -1;
+  wire.change = data => {
+    const me = data.players.find(player => player.id === data.you)!;
+    if (endsAt < 0) endsAt = data.now + 1;
+    me.mana = 1;
+    me.actions = data.now < endsAt ? [{ id: 777002, skill: me.slots[0], kind: 'strike', slot: 1, tier: 1, phase: 'aura', aim: 0, startedAt: data.now, contactAt: endsAt, activeUntil: endsAt, endsAt, held: false, holdUntil: endsAt }] : [];
+    const second = lastPress(2);
+    const started = firstTap >= 0 && second > firstTap ? second : -1;
+    return { ...data, waiting: [], waitingReleased: [], started: [-1, started, -1, -1] };
+  };
+  await page.waitForTimeout(300);
+  const before = lastPress(2);
+  start = (await audioLog(page)).sounds.length;
+  await page.keyboard.press('Digit2');
+  await expect.poll(() => lastPress(2)).toBeGreaterThan(before);
+  wire.holding = true;
+  firstTap = lastPress(2);
+  await page.waitForTimeout(1100);
+  await page.keyboard.press('Digit2');
+  await page.waitForTimeout(200);
+  wire.release();
+  await page.waitForTimeout(800);
+  const again = (await audioLog(page)).sounds.slice(start);
+  expect(again.filter(sound => sound.frequency === 520)).toHaveLength(1);
   await settle();
 
   // 스냅샷을 2.5초 잡아 두어 확인받지 못한 입력이 60개를 넘으면 예측이 꺼진다. 서버와 같은 계산으로 정할 수 없으므로 누름의 소리를 내지
