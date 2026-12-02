@@ -215,12 +215,24 @@ public sealed class Room
     public int Reports { get; set; }
     // 대원마다 내용을 덧붙인 마지막 제보의 틱이다. 제보 하나에 내용은 한 번만 덧붙인다.
     public Dictionary<string, long> NotedTicks { get; } = new Dictionary<string, long>();
+    // 이 방을 작전으로 시작한 분대의 값이다(SquadSecret.Key, 비밀이 아니다). 분대 주소 없이 만든 방(방 코드로 만든 방, 튜토리얼)은 null이다.
+    // 방이 사라질 때 분대 등록부에서 이 방을 지우는 데 쓴다. 클라이언트에 보내지 않는다.
+    public string? Squad { get; }
+    // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 다음 작전의 방 코드다. 이 방의 연결에 알린다(RoomHost.AnnounceNext).
+    // 방 잠금 안에서 읽고 쓴다.
+    public string? Next { get; set; }
 
     // RoomHost가 비밀 시드로 만든 Match를 받는다. 검사는 시드를 정해 만든 Match를 넘긴다.
     public Room(Match match, string? address)
+        : this(match, address, null)
+    {
+    }
+
+    public Room(Match match, string? address, string? squad)
     {
         Match = match;
         Address = address;
+        Squad = squad;
     }
 
     // 기록을 끝 줄과 함께 닫고 방에서 뗀다. 방 잠금 안에서 부른다. 이미 닫았으면 아무것도 하지 않는다.
@@ -240,9 +252,13 @@ public sealed class Room
     // 접속 없이 참가만 한 자리는 15초 뒤에 풀리므로 그런 방은 만든 지 15초 남짓이면 사라진다.
     private static readonly TimeSpan EmptyRoomGrace = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan IdleRoomGrace = TimeSpan.FromMinutes(15);
+    // 끝난 작전은 이어 할 것이 없으므로 마지막 연결이 끊긴 뒤 이만큼만 남긴다. 결과 화면에서 잠깐 끊긴 연결이 다시 붙을 만큼이다.
+    // 재접속 유예(120초)를 기다리면 짧은 작전을 연달아 할 때 끝난 방이 주소당 방 수(MaxRoomsPerAddress)를 채워
+    // 다음 작전을 만들지 못했다(이슈 #46, 분대가 결과 화면에서 바로 다음 작전으로 가는 길을 만들며 잼).
+    public static readonly TimeSpan EndedRoomGrace = TimeSpan.FromSeconds(30);
 
     // 연결이 모두 끊긴 방을 지울지 정한다. 기준은 마지막 참가·접속·연결 해제 시각이다.
-    // 복구를 기다리는 대원이 있으면 15분, 대원이 아무도 없으면 2초(EmptyRoomGrace) 뒤에 지운다.
+    // 끝난 작전이면 30초(EndedRoomGrace), 복구를 기다리는 대원이 있으면 15분, 대원이 아무도 없으면 2초(EmptyRoomGrace) 뒤에 지운다.
     // 끊긴 대원은 재접속 유예(120초)가 지나면 Match가 빼므로, 방은 보통 그 뒤 2초 규칙으로 지워진다.
     // 15분은 대원이 빠지지 않는 경우를 대비한 안전장치다.
     public bool Expired(DateTime now)
@@ -254,6 +270,10 @@ public sealed class Room
         if (Match.Players.Count == 0)
         {
             return now - LastVisit > EmptyRoomGrace;
+        }
+        if (Match.Phase == "ended")
+        {
+            return now - LastVisit > EndedRoomGrace;
         }
         return now - LastVisit > IdleRoomGrace;
     }
@@ -280,6 +300,9 @@ public sealed class EntryRequest
     // 손으로 만든 맵에 적이 처음부터 없고 증원도 오지 않는 조용한 방이다. 같은 서버 설정이 켜져 있어야 받는다.
     // 조작과 화면을 보는 브라우저 검사가 쓴다. 적이 다가와 대원을 치면 그런 검사의 결과가 흔들린다.
     public const string QuietLayout = "quiet";
+    // 같은 맵에 적도 시설도 없고 탈출 지점이 캠프인 짧은 방이다(이슈 #46). 캠프에 착지하고 1초면 작전이 끝난다. 같은 서버 설정이 켜져 있어야 받는다.
+    // 결과 화면과 분대의 다음 작전을 실제 서버로 보는 브라우저 검사가 쓴다.
+    public const string BriefLayout = "brief";
     // 튜토리얼 훈련장이다. 처음 온 사람이 로비에서 고른다(이슈 #36). 서버 설정 없이 받는다.
     public const string TutorialLayout = "tutorial";
     public string? Name { get; }
@@ -316,7 +339,11 @@ public enum EntryFailure
     // 방이 없거나, 가득 찼거나, 끝났다. 방을 만든 직후 참가에 실패한 경우도 여기에 든다.
     Unavailable,
     // 이 서버에서 고를 수 없는 맵을 골랐다. 손으로 만든 맵은 서버 설정이 허락할 때만 고를 수 있다.
-    LayoutUnavailable
+    LayoutUnavailable,
+    // 분대 주소의 비밀이 모양에 맞지 않는다(SquadSecret.Valid).
+    InvalidSquad,
+    // 분대의 지금 작전이 가득 찼다. 분대의 둘째 작전은 따로 만들지 않는다.
+    SquadFull
 }
 
 public sealed class RoomHost : BackgroundService
@@ -336,6 +363,8 @@ public sealed class RoomHost : BackgroundService
     private const int MaxRoomFailures = 30;
     // 튜토리얼 훈련장의 캠프 상자 횟수다. 병사 셋을 받아치는 동안 마나와 체력을 채우러 오갈 만큼이다.
     public const int TutorialSupplyUses = 20;
+    // 짧은 방(검사용)의 탈출 확보 시간(초)이다. 착지한 뒤 곧바로 작전이 끝나게 짧게 둔다.
+    public const double BriefExtractionSeconds = 1;
     // 서버 전체에 동시에 둘 수 있는 방 수다.
     public const int MaxRooms = 32;
     // 한 주소가 동시에 가질 수 있는 방 수다. 방을 만들고 접속을 붙잡아 두는 방법으로 몇 개 주소만으로
@@ -352,6 +381,14 @@ public sealed class RoomHost : BackgroundService
     private const double ReportIntervalSeconds = 5;
     private const int MaxReportsPerRoom = 20;
     private const int MaxReportLength = 200;
+    // 분대마다 지금 작전의 방이다(이슈 #46). 키는 분대 비밀에서 계산한 값(SquadSecret.Key)이고 비밀은 어디에도 두지 않는다.
+    // 끝난 작전의 방도 사라질 때까지 남는다. 분대가 다음 작전을 시작하면 그 방의 연결에 알리기 위해서다(AnnounceNext).
+    // 방이 사라지면 그 방을 가리키던 값도 지운다(ForgetSquad). 그래서 진행 중인 작전이 없는 분대에 대해서는 아무것도 쥐지 않는다.
+    private readonly ConcurrentDictionary<string, Room> _squads = new ConcurrentDictionary<string, Room>();
+    // 같은 분대의 작전 요청을 한 줄로 세우는 잠금이다. 둘이 거의 함께 눌러도 분대의 작전은 하나만 생긴다.
+    // 분대마다 잠금을 만들어 두면 쉬는 분대의 값이 남으므로, 정해 둔 수의 잠금을 분대의 값으로 나눠 쓴다.
+    // 잠금 차례: 분대 잠금 → (방 잠금 | 생성 잠금). 방 잠금이나 생성 잠금을 쥔 채 분대 잠금을 잡는 길은 없다.
+    private readonly object[] _squadGates = CreateSquadGates(64);
 
     public RoomHost(ILogger<RoomHost> logger, RecordingStore? recordings = null, bool allowHandmade = false, Func<byte[]>? seeds = null)
     {
@@ -398,6 +435,18 @@ public sealed class RoomHost : BackgroundService
     // 장비 검증은 여기서 한다. HTTP 처리는 따로 검증하지 않고 failure로 상태 코드를 고른다.
     public Guest? Create(EntryRequest request, string? address, out EntryFailure failure)
     {
+        Room? room = OpenRoom(request, address, null, out failure);
+        if (room == null)
+        {
+            return null;
+        }
+        return JoinOpened(room, request, out failure);
+    }
+
+    // 방을 만들어 등록하고 기록을 연다. 아직 아무도 참가하지 않은 방이다. 만들지 못하면 null을 돌려주고 failure에 이유를 담는다.
+    // squad는 분대 작전으로 만드는 방의 분대 값이다(EnterSquad). 아니면 null이다.
+    private Room? OpenRoom(EntryRequest request, string? address, string? squad, out EntryFailure failure)
+    {
         failure = EntryFailure.None;
         if (!request.Valid)
         {
@@ -409,13 +458,15 @@ public sealed class RoomHost : BackgroundService
         // 튜토리얼 훈련장(tutorial)은 운영에서도 쓰므로 설정 없이 고를 수 있다(이슈 #36).
         bool handmade = false;
         bool quiet = false;
+        bool brief = false;
         bool tutorial = false;
         if (request.Layout != null)
         {
             handmade = request.Layout == EntryRequest.HandmadeLayout;
             quiet = request.Layout == EntryRequest.QuietLayout;
+            brief = request.Layout == EntryRequest.BriefLayout;
             tutorial = request.Layout == EntryRequest.TutorialLayout;
-            bool known = handmade || quiet || tutorial;
+            bool known = handmade || quiet || brief || tutorial;
             if (!known || (!tutorial && !_allowHandmade))
             {
                 failure = EntryFailure.LayoutUnavailable;
@@ -464,19 +515,25 @@ public sealed class RoomHost : BackgroundService
                 rules = new Rules { MaxEnemies = 0 };
                 layout = MissionLayout.CreateQuiet();
             }
+            else if (brief)
+            {
+                // 짧은 방은 적이 없고(적 상한 0) 탈출 확보가 1초다. 캠프에 착지하면 곧바로 끝난다(CreateBrief).
+                rules = new Rules { MaxEnemies = 0, ExtractionSeconds = BriefExtractionSeconds };
+                layout = MissionLayout.CreateBrief();
+            }
             else
             {
                 rules = Rules.ForGeneratedMission();
                 layout = MissionGenerator.Generate(seed);
             }
             // 맵과 Match는 생성 잠금 밖에서 만든다. 잠금 안에서 만들면 모든 방 만들기가 다른 방의 맵 생성을 기다린다.
-            room = new Room(new Match(NewCode(), rules, seed, layout), address);
+            room = new Room(new Match(NewCode(), rules, seed, layout), address, squad);
             lock (_createGate)
             {
                 // 방 코드가 이미 쓰이고 있으면 코드만 새로 뽑아 Match를 다시 만든다. 맵은 다시 만들지 않는다.
                 while (!_rooms.TryAdd(room.Match.Code, room))
                 {
-                    room = new Room(new Match(NewCode(), rules, seed, layout), address);
+                    room = new Room(new Match(NewCode(), rules, seed, layout), address, squad);
                 }
                 // 등록한 방은 이제 등록된 방으로 센다. 같은 잠금 안에서 예약을 풀어야 한 방을 두 번 세는 틈이 없다.
                 Release(address);
@@ -506,12 +563,17 @@ public sealed class RoomHost : BackgroundService
                 room.Match.Recorder = recording;
             }
         }
+        return room;
+    }
 
-        Guest? guest = Join(room.Match.Code, request, out failure);
+    // 막 만든 방에 첫 대원을 넣는다.
+    private Guest? JoinOpened(Room room, EntryRequest request, out EntryFailure failure)
+    {
+        Guest? guest = JoinRoom(room, request, out failure);
         if (guest == null)
         {
             // 방을 만든 직후 참가에 실패하면 빈 방을 바로 지운다. 남겨 두면 빈 방이 2초 동안 자리를 차지한다.
-            // 방 삭제는 그 방의 잠금 안에서 한다.
+            // 방 삭제는 그 방의 잠금 안에서 한다. 분대 등록부에는 참가에 성공한 뒤에야 넣으므로 여기서 지울 것이 없다.
             lock (room.Gate)
             {
                 room.CloseRecording("unused");
@@ -607,6 +669,18 @@ public sealed class RoomHost : BackgroundService
             failure = EntryFailure.Unavailable;
             return null;
         }
+        return JoinRoom(room, request, out failure);
+    }
+
+    // 찾은 방에 참가한다. 방이 지워졌거나, 가득 찼거나, 끝났으면 Unavailable이다.
+    private Guest? JoinRoom(Room room, EntryRequest request, out EntryFailure failure)
+    {
+        failure = EntryFailure.None;
+        if (!request.Valid)
+        {
+            failure = EntryFailure.InvalidRequest;
+            return null;
+        }
 
         // 같은 방의 접속 처리와 게임 진행이 동시에 상태를 바꾸지 않도록 잠근다.
         lock (room.Gate)
@@ -686,6 +760,240 @@ public sealed class RoomHost : BackgroundService
         return result.ToString();
     }
 
+    private static object[] CreateSquadGates(int count)
+    {
+        object[] gates = new object[count];
+        for (int i = 0; i < gates.Length; i++)
+        {
+            gates[i] = new object();
+        }
+        return gates;
+    }
+
+    // 분대 값의 해시로 잠금을 고른다. 다른 분대가 같은 잠금을 나눠 써도 순서만 기다릴 뿐 결과는 같다.
+    // 문자열 해시는 프로세스마다 달라지지만 잠금은 이 프로세스 안에서만 쓰므로 상관없다.
+    private object SquadGate(string squad)
+    {
+        uint hash = (uint)StringComparer.Ordinal.GetHashCode(squad);
+        return _squadGates[hash % (uint)_squadGates.Length];
+    }
+
+    // 분대 주소로 분대의 작전에 들어간다(이슈 #46). 분대의 작전이 있으면 참가하고, 없으면 새로 시작한다. 끝난 작전은 없는 것으로 친다.
+    // 분대의 작전이 가득 찼으면 SquadFull이다. 둘째 작전을 따로 만들지 않는다.
+    // replace는 로비가 본, 아무도 없는 작전의 코드다(SquadEntry.Replace). 그 작전이 아직 분대의 작전이고 여전히 아무도 없으면
+    // 분대를 그 작전에서 떼고 새 작전을 시작한다. 그 밖에는 보통과 같다.
+    // 방을 새로 만들면 방 만들기와 같은 상한(주소당 방 수, 서버의 방 수)을 받는다. 참가 제한(분당 횟수)은 HTTP 처리가 건다.
+    public Guest? EnterSquad(string? secret, EntryRequest request, string? replace, string? address, out EntryFailure failure)
+    {
+        failure = EntryFailure.None;
+        if (!SquadSecret.Valid(secret))
+        {
+            failure = EntryFailure.InvalidSquad;
+            return null;
+        }
+        if (!request.Valid)
+        {
+            failure = EntryFailure.InvalidRequest;
+            return null;
+        }
+        // 튜토리얼 훈련장은 혼자 익히는 방이라 분대의 작전으로 만들지 않는다. 로비의 훈련 버튼은 방 만들기로 연다.
+        if (request.Layout == EntryRequest.TutorialLayout)
+        {
+            failure = EntryFailure.LayoutUnavailable;
+            return null;
+        }
+        string squad = SquadSecret.Key(secret!);
+        lock (SquadGate(squad))
+        {
+            // 보고 참가하는 사이에 작전이 끝나거나 방이 지워지면 한 번 더 본다. 그때는 작전이 없는 것이라 새로 시작한다.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                Room? previous;
+                Room? current = SquadRoom(squad, out previous);
+                if (current != null && replace != null && current.Match.Code == replace.ToUpperInvariant() && Present(current) == 0)
+                {
+                    // 모두 떠난 작전을 두고 새 작전을 시작한다. 떠난 대원의 몸은 재접속 유예 동안 그 방에 남지만 분대의 작전은 아니다.
+                    // 그 방에는 연결이 없으므로 다음 작전을 알릴 곳도 없다.
+                    _squads.TryRemove(new KeyValuePair<string, Room>(squad, current));
+                    current = null;
+                }
+                if (current != null)
+                {
+                    Guest? joined = JoinRoom(current, request, out failure);
+                    if (joined != null)
+                    {
+                        return joined;
+                    }
+                    if (failure != EntryFailure.Unavailable)
+                    {
+                        return null;
+                    }
+                    if (Full(current))
+                    {
+                        failure = EntryFailure.SquadFull;
+                        return null;
+                    }
+                    continue;
+                }
+                Room? room = OpenRoom(request, address, squad, out failure);
+                if (room == null)
+                {
+                    return null;
+                }
+                Guest? guest = JoinOpened(room, request, out failure);
+                if (guest == null)
+                {
+                    return null;
+                }
+                // 첫 대원이 든 뒤에 분대의 작전으로 올린다. 그 전에 올리면 상태를 묻는 로비가 아무도 없는 작전을 볼 수 있다.
+                _squads[squad] = room;
+                if (previous != null)
+                {
+                    AnnounceNext(previous, room.Match.Code);
+                }
+                return guest;
+            }
+            failure = EntryFailure.Unavailable;
+            return null;
+        }
+    }
+
+    // 분대의 지금 작전을 묻는다. 모양이 틀린 비밀이면 null이다. 모르는 분대와 쉬는 분대는 똑같이 작전이 없다고 답한다.
+    // 분대 잠금을 잡지 않는다. 만드는 중인 작전은 첫 대원이 든 뒤에 보인다.
+    public SquadStatus? DescribeSquad(string? secret)
+    {
+        if (!SquadSecret.Valid(secret))
+        {
+            return null;
+        }
+        Room? previous;
+        Room? room = SquadRoom(SquadSecret.Key(secret!), out previous);
+        if (room == null)
+        {
+            return new SquadStatus(null);
+        }
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room) || room.Match.Phase == "ended")
+            {
+                return new SquadStatus(null);
+            }
+            int present = 0;
+            int fighting = 0;
+            for (int i = 0; i < room.Match.Players.Count; i++)
+            {
+                Player player = room.Match.Players[i];
+                if (player.Connected || player.AwaitingFirstConnection)
+                {
+                    present++;
+                }
+                if (player.Connected && (player.State == "alive" || player.State == "deploying"))
+                {
+                    fighting++;
+                }
+            }
+            double elapsed = Snapshot.Seconds(room.Match.ElapsedTicks);
+            SquadOperation operation = new SquadOperation(room.Match.Code, room.Match.Players.Count, present, fighting,
+                Rules.MaxPlayers, room.Match.Phase, elapsed);
+            return new SquadStatus(operation);
+        }
+    }
+
+    // 분대의 지금 작전(등록되어 있고 끝나지 않은 방)을 돌려준다. 없으면 null이고, 분대의 마지막 작전이 끝난 채 남아 있으면 previous에 담는다.
+    private Room? SquadRoom(string squad, out Room? previous)
+    {
+        previous = null;
+        if (!_squads.TryGetValue(squad, out Room? room))
+        {
+            return null;
+        }
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room))
+            {
+                // 방이 지워지는 길은 모두 ForgetSquad를 부르지만, 혹시 남은 값이 있으면 여기서 치운다. 쉬는 분대의 값을 쥐지 않기 위해서다.
+                _squads.TryRemove(new KeyValuePair<string, Room>(squad, room));
+                return null;
+            }
+            if (room.Match.Phase == "ended")
+            {
+                previous = room;
+                return null;
+            }
+            return room;
+        }
+    }
+
+    // 지금 방에 있는 대원 수다. 접속해 있거나, 막 참가해 접속을 기다리는 대원이다. 연결이 끊겨 복구를 기다리는 대원은 세지 않는다.
+    private int Present(Room room)
+    {
+        lock (room.Gate)
+        {
+            int present = 0;
+            for (int i = 0; i < room.Match.Players.Count; i++)
+            {
+                Player player = room.Match.Players[i];
+                if (player.Connected || player.AwaitingFirstConnection)
+                {
+                    present++;
+                }
+            }
+            return present;
+        }
+    }
+
+    // 아직 진행 중인 방이 인원 상한에 찼는지다. 참가가 Unavailable로 실패한 까닭을 가린다.
+    private bool Full(Room room)
+    {
+        lock (room.Gate)
+        {
+            return IsRegistered(room) && room.Match.Phase != "ended" && room.Match.Players.Count >= Rules.MaxPlayers;
+        }
+    }
+
+    // 끝난 분대 작전의 연결들에 분대가 시작한 다음 작전의 방 코드를 알린다. 결과 화면에서 한 번 눌러 따라가게 한다.
+    // 방 코드로 들어온 사람도 받는다. 분대 주소(비밀)는 보내지 않는다. 나중에 다시 접속한 연결에는 Attach가 알린다.
+    private void AnnounceNext(Room previous, string code)
+    {
+        lock (previous.Gate)
+        {
+            if (!IsRegistered(previous))
+            {
+                return;
+            }
+            previous.Next = code;
+            byte[] message = NextMessage(code);
+            foreach (KeyValuePair<string, Peer> entry in previous.Peers)
+            {
+                entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+            }
+        }
+    }
+
+    private static byte[] NextMessage(string code)
+    {
+        return JsonSerializer.SerializeToUtf8Bytes(new { type = "next", room = code }, Json);
+    }
+
+    // 방이 사라질 때 분대 등록부가 그 방을 가리키고 있으면 지운다. 다른 방을 가리키면(분대가 이미 다음 작전으로 갔으면) 그대로 둔다.
+    private void ForgetSquad(Room room)
+    {
+        if (room.Squad == null)
+        {
+            return;
+        }
+        _squads.TryRemove(new KeyValuePair<string, Room>(room.Squad, room));
+    }
+
+    // 분대 등록부의 분대 수다. 진행 중인 작전이 없는 분대를 쥐고 있지 않은지 검사가 본다.
+    public int SquadCount
+    {
+        get
+        {
+            return _squads.Count;
+        }
+    }
+
     // 성공하면 방, 대원, 연결 정보를 묶어 반환한다. 실패하면 null을 반환한다.
     public (Room Room, Player Player, Peer Peer)? Attach(string code, string token)
     {
@@ -717,6 +1025,11 @@ public sealed class RoomHost : BackgroundService
             room.LastVisit = DateTime.UtcNow;
             byte[] snapshot = Snapshot.Create(room.Match, player, Json);
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));
+            // 결과 화면에서 끊겼다 다시 붙은 연결도 분대의 다음 작전을 알게 한다.
+            if (room.Next != null)
+            {
+                peer.Control.Writer.TryWrite(new OutgoingMessage(NextMessage(room.Next), -1, false));
+            }
             return (room, player, peer);
         }
     }
@@ -820,6 +1133,7 @@ public sealed class RoomHost : BackgroundService
             {
                 room.CloseRecording("expired");
                 _rooms.TryRemove(code, out _);
+                ForgetSquad(room);
             }
         }
     }
@@ -939,6 +1253,7 @@ public sealed class RoomHost : BackgroundService
     {
         room.CloseRecording("failed");
         _rooms.TryRemove(code, out _);
+        ForgetSquad(room);
         foreach (KeyValuePair<string, Peer> entry in room.Peers)
         {
             entry.Value.Outgoing.Writer.TryComplete();

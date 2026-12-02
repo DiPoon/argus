@@ -34,6 +34,9 @@ internal static class Program
         app.MapGet("/health", Health);
         app.MapPost("/api/rooms", CreateRoom).RequireRateLimiting("entry");
         app.MapPost("/api/rooms/{code}/join", JoinRoom).RequireRateLimiting("entry");
+        // 분대 주소(이슈 #46). 들어가기는 방 만들기·참가와 같은 제한을 받고, 로비가 되풀이해 묻는 상태는 따로 센다.
+        app.MapPost("/api/squads/status", GetSquadStatus).RequireRateLimiting("squad");
+        app.MapPost("/api/squads/enter", EnterSquad).RequireRateLimiting("entry");
         app.Map("/ws", HandleWebSocket);
         app.Run();
     }
@@ -79,7 +82,14 @@ internal static class Program
     {
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy("entry", context => GetEntryPartition(context, entriesPerMinute));
+        options.AddPolicy("squad", context => GetSquadPartition(context, entriesPerMinute * SquadChecksPerEntry));
     }
+
+    // 분대 상태 조회는 참가 제한의 이 배수만큼 1분에 받는다(기본 120번). 로비는 보이는 동안 5초마다 묻는다(분에 12번).
+    // 조회는 방을 만들거나 자리를 차지하지 않아 참가 제한을 먹지 않게 따로 센다(이슈 #46 "로비가 분대 상태를 다시 묻는 일이 참가 제한을 먹지 않게").
+    // 한 집의 여러 사람이 한 주소로 나가도 넉넉하고, 되풀이 요청으로 서버를 붙잡지 못할 만큼은 둔다. 같은 설정(EntriesPerMinute)에서
+    // 구해, 그 값을 올린 브라우저 검사의 서버에서는 함께 오른다.
+    private const int SquadChecksPerEntry = 4;
 
     // 방 만들기와 참가를 합쳐 한 주소에서 1분에 받는 횟수다. 같은 기계(127.0.0.1)와 사설망도 센다. 같은 기계의 역방향 프록시
     // 뒤에서 전달 헤더를 켜지 않으면 모든 요청이 127.0.0.1로 들어오므로, 그 주소를 빼면 제한이 통째로 꺼진다.
@@ -110,6 +120,13 @@ internal static class Program
         // 역방향 프록시 뒤에서는 전달 헤더를 처리하도록 설정해야 사용자마다 따로 센다(CLAUDE.md).
         return RateLimitPartition.GetFixedWindowLimiter(AddressKeys.ForRateLimit(context.Connection.RemoteIpAddress),
             address => CreateEntryLimiterOptions(entriesPerMinute));
+    }
+
+    // 참가 제한과 같은 주소 단위로 따로 센다.
+    private static RateLimitPartition<string> GetSquadPartition(HttpContext context, int checksPerMinute)
+    {
+        return RateLimitPartition.GetFixedWindowLimiter(AddressKeys.ForRateLimit(context.Connection.RemoteIpAddress),
+            address => CreateEntryLimiterOptions(checksPerMinute));
     }
 
     private static FixedWindowRateLimiterOptions CreateEntryLimiterOptions(int limit)
@@ -153,12 +170,49 @@ internal static class Program
         return EntryError(failure);
     }
 
+    // 분대 주소로 분대의 지금 작전을 묻는다. 비밀은 답에 담지 않는다. 진행 중인 작전이 없으면 {"operation":null}이다.
+    private static IResult GetSquadStatus(SquadQuery query, RoomHost host)
+    {
+        SquadStatus? status = host.DescribeSquad(query.Squad);
+        if (status == null)
+        {
+            return Results.Json(new { error = "분대 주소가 올바르지 않습니다." }, statusCode: 400);
+        }
+        return Results.Json(status);
+    }
+
+    // 분대 주소로 분대의 작전에 들어간다. 있으면 참가하고 없으면 새로 시작한다. 답은 방 만들기·참가와 같다(방 코드, 대원 id, 복구 토큰).
+    private static IResult EnterSquad(SquadEntry entry, RoomHost host, HttpContext context)
+    {
+        EntryRequest request = new EntryRequest(entry.Name, entry.Slots, entry.Layout);
+        EntryFailure failure;
+        Guest? guest = host.EnterSquad(entry.Squad, request, entry.Replace, AddressKeys.ForRoomLimit(context.Connection.RemoteIpAddress),
+            out failure);
+        if (guest != null)
+        {
+            return Results.Json(guest);
+        }
+        if (failure == EntryFailure.Unavailable)
+        {
+            return Results.Json(new { error = "작전을 만들지 못했습니다. 잠시 뒤 다시 시도하세요." }, statusCode: 500);
+        }
+        return EntryError(failure);
+    }
+
     // 방 만들기와 참가가 실패한 이유를 HTTP 응답으로 바꾼다. 장비 검증은 RoomHost가 한 곳에서 한다.
     private static IResult EntryError(EntryFailure failure)
     {
         if (failure == EntryFailure.InvalidRequest)
         {
             return Results.Json(new { error = "선택할 수 없는 장비입니다." }, statusCode: 400);
+        }
+        if (failure == EntryFailure.InvalidSquad)
+        {
+            return Results.Json(new { error = "분대 주소가 올바르지 않습니다." }, statusCode: 400);
+        }
+        if (failure == EntryFailure.SquadFull)
+        {
+            return Results.Json(new { error = "분대의 작전이 가득 찼습니다. 자리가 나면 다시 참가하세요." }, statusCode: 409);
         }
         if (failure == EntryFailure.AddressFull)
         {
