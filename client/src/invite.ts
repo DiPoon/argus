@@ -73,3 +73,11 @@ export const copiedNotices: Record<LinkReach, string> = {
   network: '초대 링크를 복사했습니다. 단, 같은 망에서만 열립니다.',
   anywhere: '초대 링크를 복사했습니다. 친구에게 보내세요.',
 };
+
+// 분대의 작전에서 초대 링크를 복사한 뒤의 알림이다(이슈 #46). 링크가 분대 주소라 다음 작전에도 그대로 쓴다고 알린다.
+// 어디까지 열리는지가 더 급한 주소(device·network)는 위와 같은 문구다. 위의 가장 긴 문구보다 넓지 않게 쓴다(touch.spec.ts가 견준다).
+export const squadCopiedNotices: Record<LinkReach, string> = {
+  device: copiedNotices.device,
+  network: copiedNotices.network,
+  anywhere: '분대 링크를 복사했습니다. 다음 작전에도 그대로 씁니다.',
+};

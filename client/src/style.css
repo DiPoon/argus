@@ -424,6 +424,22 @@ input::placeholder {
   gap:20px
 }
 
+/* 로비의 분대 줄(이슈 #46)이다. 이 브라우저가 기억하는 분대의 지금 작전(경과 시간, 인원, 싸우는 대원)이나 잠깐의 안내를 한 줄로 보인다.
+   분대를 기억하지 않으면 PC에서는 숨고, 터치 로비에서는 원래의 머리글(ARGUS · 협동 전투)이다. 아무도 없는 작전이면 그 작전에 그대로 들어가는
+   글 버튼이 붙는다(main.ts의 renderSquad). PC는 작전 버튼 위의 문단(p)이고, 터치 로비는 머리글(.eyebrow)을 그대로 쓴다(아래 터치 절). */
+p.squad-status {
+  margin:0 0 12px;
+  font-size:11px;
+  line-height:1.6;
+  color:#b9c8ad
+}
+
+.squad-status .text-button {
+  padding:0 0 0 8px;
+  font-size:inherit;
+  color:var(--lime)
+}
+
 /* 새 작전 시작, 구분선, 참가 줄의 묶음이다. 세로로 늘어놓아 버튼이 폭을 다 쓴다. 초대받은 로비에서는 main.ts(showInvite)가 DOM 차례를 바꾼다. */
 .entry-actions {
   display:flex;
@@ -1136,6 +1152,18 @@ kbd {
   width:100%
 }
 
+/* 분대원이 다음 작전을 시작했다는 줄과, 곧바로 들어가는 대신 로비에서 장비를 바꾸는 글 버튼이다(이슈 #46). */
+.result-card .result-next {
+  color:var(--lime);
+  margin:0 0 10px
+}
+
+.result-card>.text-button {
+  display:block;
+  margin:2px auto 0;
+  padding:8px 0 0
+}
+
 #result-stats {
   display:flex;
   justify-content:space-between;
@@ -1481,10 +1509,15 @@ body.stick-on-minimap .minimap { opacity:.3 }
 body.touch .result-overlay { display:flex; padding:calc(var(--top-stack,43px) + 3px) 8px 8px; overflow:auto }
 /* 작전이 끝날 때의 알림은 카드에 같은 말이 있으므로 보이지 않는다. 낮은 화면에서는 3.5초 동안 카드 머리를 가리거나 다음 작전 버튼을 화면 밖으로 밀어낸다. */
 body.touch.ended:not(.menu-open) .toast { display:none }
-body.touch .result-card { margin:auto; padding:16px 24px }
-body.touch .result-card h2 { font-size:22px; margin:8px 0 4px }
+/* 분대의 작전이 끝나면 카드에 분대원이 시작한 다음 작전의 줄과 로비로 가는 글 버튼이 더 붙는다(이슈 #46). 예전 여백으로는 높이 320px 가로 화면에서
+   카드 아래가 10px쯤 화면 밖이라, 여백과 다음 작전 버튼의 높이를 줄였다. */
+body.touch .result-card { margin:auto; padding:14px 24px }
+body.touch .result-card h2 { font-size:22px; margin:6px 0 2px }
 body.touch .result-card p { margin:0 }
-body.touch #result-stats { margin:12px 0; padding:10px 0 }
+body.touch .result-card .result-next { margin:0 0 4px; line-height:1.5 }
+body.touch .result-card>.primary { padding:10px 14px }
+body.touch .result-card>.text-button { padding:4px 0 0 }
+body.touch #result-stats { margin:10px 0; padding:8px 0 }
 body.touch #result-stats b { font-size:18px }
 body.touch #result-stats span { margin-top:3px }
 .touch-controls { position:absolute; inset:0; z-index:5; pointer-events:none }
@@ -1515,6 +1548,10 @@ body { --touch-skills-edge-w:104px }
 .touch-lobby .loadout-panel { height:100%; padding:10px 12px; display:grid; grid-template-columns:minmax(190px,30%) 1fr; gap:14px; overflow:auto }
 .touch-entry { display:flex; flex-direction:column; gap:7px; min-width:0 }
 .touch-entry .field-label { margin:4px 0 0 }
+/* 터치 로비의 분대 줄은 머리글 자리를 쓴다. 한 줄 높이를 넘지 않게 두어 로비가 가장 낮은 가로 화면(533×320) 한 장에 그대로 들어간다.
+   분대를 기억하지 않으면 원래 머리글(ARGUS · 협동 전투) 모양 그대로다. 분대 줄일 때(known)만 자간을 빼고(머리글의 자간 2px로는 분대 작전 줄이
+   좁은 왼쪽 칸에서 꺾인다) 남은 작전에 참가 글 버튼이 붙을 자리를 둔다. */
+.touch-entry .squad-status.known { letter-spacing:0; flex-wrap:wrap; gap:0 }
 .touch-entry input { padding:9px 10px }
 .touch-entry .primary { width:100%; padding:11px 14px; margin-top:4px }
 .touch-entry .join-row button { padding:9px 14px }
