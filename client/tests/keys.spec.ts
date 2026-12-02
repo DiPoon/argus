@@ -58,12 +58,12 @@ test('saved keys that are malformed, refused or used twice fall back to the defa
 });
 
 test('keys that the browser or the system takes are refused with a reason, and the two Shift keys are one key', () => {
-  for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
+  for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Backspace', 'Backspace'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
     ['AltRight', 'Alt'], ['MetaLeft', 'Windows 키'], ['CapsLock', '켜고 끄는'], ['NumLock', '켜고 끄는'], ['Lang1', '입력기'], ['HangulMode', '입력기'],
     ['PrintScreen', '운영체제'], ['ContextMenu', '운영체제'], ['BrowserBack', '고를 수 없습니다'], ['MediaPlayPause', '고를 수 없습니다'], ['', '고를 수 없습니다']]) {
     expect(refusal(keyInput(code)), code).toContain(reason);
   }
-  for (const code of ['KeyQ', 'Digit0', 'Numpad5', 'NumpadEnter', 'ArrowLeft', 'Space', 'ShiftLeft', 'ShiftRight', 'Enter', 'Backspace', 'Insert', 'Home', 'End',
+  for (const code of ['KeyQ', 'Digit0', 'Numpad5', 'NumpadEnter', 'ArrowLeft', 'Space', 'ShiftLeft', 'ShiftRight', 'Enter', 'Insert', 'Home', 'End',
     'PageUp', 'PageDown', 'Semicolon', 'IntlBackslash']) {
     expect(refusal(keyInput(code)), code).toBeUndefined();
   }
@@ -78,6 +78,8 @@ test('key names follow the keyboard layout where the browser tells it, and fall 
   // 브라우저가 자판의 글자를 알려 주지 않으면(Firefox·Safari) 미국 자판 자리의 이름이다.
   expect(['KeyQ', 'KeyW', 'Digit1', 'Semicolon', 'Numpad1', 'NumpadEnter', 'Mouse1', 'Mouse3', 'Mouse4', 'PageDown', 'ArrowUp', 'Shift'].map(input => inputLabel(input)))
     .toEqual(['Q', 'W', '1', ';', 'Num 1', 'Num Enter', '휠 클릭', '마우스4', '마우스5', 'PgDn', '↑', 'Shift']);
+  // ISO 자판(유럽)의 왼쪽 Shift 옆 키(IntlBackslash)는 Backslash와 다른 이름이다. 둘 다 \로 보이면 가릴 수 없었다(PR #45 리뷰 6).
+  expect(['IntlBackslash', 'Backslash'].map(input => inputLabel(input))).toEqual(['<>', '\\']);
   // AZERTY 자판이면 그 자판의 글자다(KeyQ는 A, KeyW는 Z, Digit1은 &). 글쇠가 아닌 키는 정해 둔 이름 그대로다.
   const azerty = new Map([['KeyQ', 'a'], ['KeyW', 'z'], ['Digit1', '&'], ['Semicolon', 'm'], ['Space', ' ']]);
   expect(['KeyQ', 'KeyW', 'Digit1', 'Semicolon', 'Space', 'Mouse0'].map(input => inputLabel(input, azerty))).toEqual(['A', 'Z', '&', 'M', 'Space', '좌클릭']);
@@ -313,6 +315,14 @@ test('moved movement keys walk, and mouse buttons moved onto the map cast and op
   await cell(page, 'map', 1).click();
   await cell(page, 'map', 1).click({ button: 'right' });
   await expect(cell(page, 'map', 1)).toHaveText('우클릭');
+  // 고르는 중에 상자 밖에서 옆 버튼을 눌러도 페이지를 떠나지 않는다. 그 누름은 고르기를 그만두게 할 뿐이다. 이때 마우스4는 아직 어느 동작에도
+  // 없으므로, 막는 까닭은 "고르는 중에 누르기 시작했다"뿐이다(PR #45 리뷰 2).
+  await cell(page, 'slot3', 1).click();
+  const help = await centerOf(page, '.key-help');
+  await backButton(page, help.x, help.y);
+  await page.waitForTimeout(300);
+  expect(new URL(page.url()).pathname).toBe('/');
+  await expect(cell(page, 'slot3', 1)).toHaveText('3');
   await cell(page, 'slot1', 1).click();
   const side = await centerOf(page, '.key-cell[data-action="slot1"][data-index="1"]');
   await backButton(page, side.x, side.y);
@@ -441,6 +451,9 @@ test('moved keys stay after a reload and in a new tab, go back to the defaults o
     await fresh.goto(quietRoom);
     expect(await fresh.evaluate(() => localStorage.getItem('argus-keys'))).toBeNull();
     await expect(fresh.locator('.slot-keys')).toHaveText(['좌클릭 또는 1', '우클릭 또는 2', 'Space 또는 3', 'Q 또는 4']);
+    // 종류 칸 이름표의 번호는 칸 번호라 키 모양(kbd)이 아니라 글이다. 1번 키를 옮겨도 누를 키처럼 보이지 않는다(PR #45 리뷰 5).
+    await expect(fresh.locator('.kind-slot legend strong')).toHaveText(['1번 타격 칸', '2번 방어 칸', '3번 잡기 칸']);
+    await expect(fresh.locator('#lobby kbd')).toHaveCount(0);
     await land(fresh, () => me.player);
     await expect(fresh.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', '우클릭 / 2', 'Space / 3', 'Q / 4']);
     await expect(fresh.locator('#controls')).toHaveText('WASD 이동 · 좌클릭 타격 · 우클릭 받아치기 · Space 잡기 · Q 자유 슬롯 · M 지도');
@@ -489,7 +502,7 @@ test('the touch screen has no key settings', async ({ browser }) => {
   }
 });
 
-test('the settings screen swaps keys, refuses browser keys, clears with Delete, cancels with Esc and takes mouse buttons over the place', async ({ page }) => {
+test('the settings screen swaps keys, refuses browser keys, clears with Delete or Backspace, cancels with Esc and takes mouse buttons over the place', async ({ page }) => {
   await page.goto('/');
   await openKeys(page);
   // 다른 동작의 키를 고르면 맞바꾸고 그렇다고 알린다.
@@ -508,17 +521,17 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete, 
   await page.keyboard.press('Escape');
   await expect(cell(page, 'slot3', 1)).toHaveText('3');
   await expect(page.locator('#key-dialog')).toBeVisible();
-  // Tab도 고르기를 그만두고 다음 칸으로 간다.
+  // Tab도 고르기를 그만두고 다음 키 상자로 간다.
   await cell(page, 'slot3', 1).click();
   await page.keyboard.press('Tab');
   await expect(cell(page, 'slot3', 1)).toHaveText('3');
   await expect(cell(page, 'slot4', 0)).toBeFocused();
-  // Delete는 그 칸을 비운다.
+  // Delete는 그 키 상자를 비운다.
   await cell(page, 'slot3', 1).click();
   await page.keyboard.press('Delete');
   await expect(cell(page, 'slot3', 1)).toHaveText('없음');
   await expect(page.locator('#key-message')).toHaveText('3번 칸 둘째 키를 비웠습니다.');
-  // 마우스 버튼은 그 칸 위에서 누른다. 가운데 버튼은 휠 클릭이다. 우클릭은 메뉴 대신 우클릭이 된다.
+  // 마우스 버튼은 그 키 상자 위에서 누른다. 가운데 버튼은 휠 클릭이다. 우클릭은 메뉴 대신 우클릭이 된다.
   await cell(page, 'slot3', 1).click();
   await cell(page, 'slot3', 1).click({ button: 'middle' });
   await expect(cell(page, 'slot3', 1)).toHaveText('휠 클릭');
@@ -531,12 +544,12 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete, 
   await page.locator('.key-help').click();
   await expect(cell(page, 'slot3', 0)).toHaveText('Space');
   await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
-  // 왼쪽 버튼도 그 칸 위에서 누르면 고른다. 고른 뒤의 클릭이 고르기를 다시 시작하지 않는다.
+  // 왼쪽 버튼도 그 키 상자 위에서 누르면 고른다. 고른 뒤의 클릭이 고르기를 다시 시작하지 않는다.
   await cell(page, 'slot2', 0).click();
   await cell(page, 'slot2', 0).click();
   await expect(cell(page, 'slot2', 0)).toHaveText('좌클릭');
   await expect(cell(page, 'slot1', 0)).toHaveText('없음');
-  // Enter로 칸을 열고 Space를 고른다. Space를 뗄 때 칸이 다시 눌리지 않는다.
+  // Enter로 키 상자를 열고 Space를 고른다. Space를 뗄 때 상자가 다시 눌리지 않는다.
   await cell(page, 'map', 0).focus();
   await page.keyboard.press('Enter');
   await expect(cell(page, 'map', 0)).toHaveText('키를 누르세요');
@@ -544,8 +557,60 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete, 
   await expect(cell(page, 'map', 0)).toHaveText('Space');
   await page.waitForTimeout(200);
   await expect(cell(page, 'map', 0)).toHaveText('Space');
+  // macOS 자판의 delete(⌫)는 code가 Backspace다. Backspace도 그 키 상자를 비운다(PR #45 리뷰 3).
+  await cell(page, 'up', 1).click();
+  await page.keyboard.press('Backspace');
+  await expect(cell(page, 'up', 1)).toHaveText('없음');
+  // 고르는 중의 Shift+Tab은 앞 상자로 돌아갈 뿐 Shift를 붙이지 않는다. Shift+E는 E다. Shift만 눌렀다 떼면 Shift다(rebind, PR #45 리뷰 8).
+  await cell(page, 'slot2', 1).click();
+  await page.keyboard.press('Shift+Tab');
+  await expect(cell(page, 'slot2', 1)).toHaveText('2');
+  await expect(cell(page, 'slot2', 0)).toBeFocused();
+  await cell(page, 'slot2', 1).click();
+  await page.keyboard.press('Shift+KeyE');
+  await expect(cell(page, 'slot2', 1)).toHaveText('E');
+  // 포커스가 고르는 상자에 없어도 키를 받는다. macOS Safari는 누른 버튼에 포커스를 주지 않고 포커스를 body로 비운다(PR #45 리뷰 1).
+  // 고르기를 시작하면 그 상자에 포커스를 주고, 포커스를 빼도 키는 창에서 받는다. Chromium의 클릭은 버튼에 포커스를 주므로, 포커스를 바꾸지 않는
+  // mousedown과 click 이벤트로 Safari의 누름을 흉내 낸다.
+  await cell(page, 'slot1', 1).focus();
+  await cell(page, 'down', 1).dispatchEvent('mousedown');
+  await cell(page, 'down', 1).dispatchEvent('click');
+  await expect(cell(page, 'down', 1)).toHaveText('키를 누르세요');
+  await expect(cell(page, 'down', 1)).toBeFocused();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press('KeyJ');
+  await expect(cell(page, 'down', 1)).toHaveText('J');
+  // 포커스가 다른 상자에 남은 채 키를 붙이면, 그 키를 누른 동작의 click이 다른 상자에서 날 수 있다. 그 click도 고르기를 새로 시작하지 않는다.
+  await cell(page, 'left', 1).click();
+  await cell(page, 'right', 1).focus();
+  await page.keyboard.press('KeyK');
+  await expect(cell(page, 'left', 1)).toHaveText('K');
+  await cell(page, 'right', 1).dispatchEvent('click');
+  await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('#key-dialog')).toBeHidden();
+});
+
+test('a Firefox player who puts Shift and the right button together is told that Firefox shows its menu on Shift+right click', async ({ browser }) => {
+  // Firefox는 Shift를 누른 채 우클릭하면 페이지에 contextmenu를 보내지 않고 메뉴를 띄워 막을 수 없다(2026-12-02 잼, PR #45 리뷰 4).
+  // 둘이 함께 붙어 있을 때 설정 화면이 알린다. Firefox의 브라우저 표시(userAgent)로 흉내 낸다. 다른 브라우저에서는 알리지 않는다.
+  for (const [userAgent, shown] of [['Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', true], [undefined, false]] as const) {
+    const context = await browser.newContext(userAgent ? { userAgent } : {});
+    const page = await context.newPage();
+    try {
+      await page.goto('/');
+      await openKeys(page);
+      await expect(page.locator('#key-note')).toBeHidden();
+      await rebind(page, 'slot4', 0, 'Shift');
+      if (shown) await expect(page.locator('#key-note')).toBeVisible();
+      else await expect(page.locator('#key-note')).toBeHidden();
+      // 우클릭을 다른 키로 바꾸면 알림이 사라진다.
+      await rebind(page, 'slot2', 0, 'KeyR');
+      await expect(page.locator('#key-note')).toBeHidden();
+    } finally {
+      await context.close();
+    }
+  }
 });
 
 test('opening the key settings in an operation stops the player, and keys pressed while it is open do not move or cast', async ({ page }) => {
@@ -580,7 +645,7 @@ test('opening the key settings in an operation stops the player, and keys presse
 // 키 이름이 긴 설정에서 기술 막대와 설정 화면의 글이 상자 안에 들어가는지 본다. 이름 하나는 한 줄이고(.key-label), 칸이 좁으면 두 이름 사이에서만
 // 꺾인다. 한글 글꼴과 CI 실행기 글꼴로도 돌려 본다(FONTS=ko·ci, 검증 기록).
 const longest: Bindings = {
-  slot1: ['NumpadEnter', 'Backspace'], slot2: ['Mouse1', 'Mouse4'], slot3: ['PageDown', 'Insert'], slot4: ['Shift', 'Mouse3'],
+  slot1: ['NumpadEnter', 'NumpadDecimal'], slot2: ['Mouse1', 'Mouse4'], slot3: ['PageDown', 'Insert'], slot4: ['Shift', 'Mouse3'],
   up: ['NumpadMultiply', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], map: ['KeyM', 'NumpadSubtract'],
 };
 // 고른 요소마다 글자가 한 줄이고 상자(boxSelector로 찾는 가장 가까운 조상, 자기 자신일 수 있다) 안에 있는지 본다. 어긋난 것을 글로 돌려준다.
@@ -605,7 +670,7 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
   await page.addInitScript(saved => localStorage.setItem('argus-keys', saved), JSON.stringify(longest));
   await page.goto(quietRoom);
   await land(page, () => me.player);
-  await expect(page.locator('#skill-bar kbd').first()).toHaveText('Num Enter / Backspace');
+  await expect(page.locator('#skill-bar kbd').first()).toHaveText('Num Enter / Num .');
   for (const width of [1440, 1100, 761, 760, 441, 440, 361, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     expect(await outside(page, '#skill-bar .key-label', '.skill-slot'), `${width}px 기술 막대`).toEqual([]);
@@ -628,7 +693,7 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
     await page.setViewportSize({ width, height });
     await openKeys(page);
     expect(await outside(page, '.key-cell', '.key-cell'), `${width}px 설정 화면`).toEqual([]);
-    // 고르는 중의 글("키를 누르세요")도 칸 안에 한 줄로 들어간다.
+    // 고르는 중의 글("키를 누르세요")도 키 상자 안에 한 줄로 들어간다.
     await cell(page, 'slot1', 0).click();
     expect(await outside(page, '.key-cell.capturing', '.key-cell'), `${width}px 고르는 칸`).toEqual([]);
     await page.keyboard.press('Escape');
