@@ -1405,6 +1405,29 @@ internal static class LifecycleTests
         MissionLayout restored = LayoutRecord.From(quietRoom.Match.Layout).ToLayout();
         Equal(restored.InitialEnemySpots.Count, 0);
         allowing.Detach(quietRoom, quietPlayer, quietPeer);
+
+        // 짧은 방도 서버 설정이 허락할 때만 고를 수 있다. 같은 맵에 적도 시설도 없고 탈출 지점이 캠프라, 캠프에 착지하고 1초면
+        // 작전이 끝난다. 결과 화면과 분대의 다음 작전을 실제 서버로 보는 브라우저 검사가 쓴다(이슈 #46).
+        Check(host.Create(new EntryRequest("pilot", null, EntryRequest.BriefLayout), null, out failure) == null);
+        Equal(failure, EntryFailure.LayoutUnavailable);
+        Guest shortRun = allowing.Create(new EntryRequest("pilot", null, EntryRequest.BriefLayout))!;
+        (Room briefRoom, Player briefPlayer, Peer briefPeer) = allowing.Attach(shortRun.Room, shortRun.Token)!.Value;
+        Equal(briefRoom.Match.Layout.Columns, reference.Columns);
+        Equal(briefRoom.Match.Layout.Facilities.Count, 0);
+        Equal(briefRoom.Match.Layout.Extraction, reference.Camp);
+        Equal(briefRoom.Match.Enemies.Count, 0);
+        Check(briefRoom.Match.Deploy(briefPlayer, reference.Camp.X.ToDouble(), reference.Camp.Y.ToDouble()));
+        // 착지(5초) 전에는 작전이 시작하지도 끝나지도 않는다. 착지하고 확보 1초가 지나면 성공으로 끝난다.
+        Advance(briefRoom.Match, briefRoom.Match.Rules.DeploySeconds - 0.5);
+        Equal(briefRoom.Match.Phase, "staging");
+        Advance(briefRoom.Match, 2);
+        Equal(briefRoom.Match.Phase, "ended");
+        Equal(briefRoom.Match.Result, "success");
+        Equal(briefRoom.Match.Enemies.Count, 0);
+        MissionLayout briefRestored = LayoutRecord.From(briefRoom.Match.Layout).ToLayout();
+        Equal(briefRestored.Facilities.Count, 0);
+        Equal(briefRestored.Extraction, reference.Camp);
+        allowing.Detach(briefRoom, briefPlayer, briefPeer);
     }
 
     private static void EntryFailures()

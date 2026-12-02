@@ -1,0 +1,603 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Argus.Server.Game;
+using Argus.Server.Networking;
+using Argus.Server.Recording;
+using Microsoft.Extensions.Logging.Abstractions;
+using static TestTools;
+
+// 분대 주소의 장면이다(이슈 #46, 2026-12-02 사용자 결정 "초대 링크 복사가 분대 주소로").
+// 분대 주소에 든 긴 비밀이 분대의 정체이고, 서버는 그 비밀에서 계산한 값과 분대의 지금 작전만 쥔다.
+// 방은 모두 조용한 방(적 없음)으로 만든다. 적이 대원을 쳐 결과가 흔들리지 않게 하려는 것이다.
+internal static class SquadTests
+{
+    public static void Register(List<TestCase> tests)
+    {
+        tests.Add(new TestCase("A member who opens the squad address sees the squad's operation and joins it while the first member presses nothing", Following));
+        tests.Add(new TestCase("After an operation ends, the first member to go on starts the squad's next operation and the others are told and join it with one press", NextOperation));
+        tests.Add(new TestCase("Members who press at the same moment all land in one operation and only one map is made", SimultaneousPress));
+        tests.Add(new TestCase("Two members who both replace a deserted operation at the same moment end up in the same new one", SimultaneousReplace));
+        tests.Add(new TestCase("A full squad operation is refused without starting a second one", FullOperation));
+        tests.Add(new TestCase("A deserted operation is joined unless the lobby asks to replace it, and a stale replace joins the squad's newer one", DesertedOperation));
+        tests.Add(new TestCase("Someone who joined by room code follows to the next operation by its code and never receives the squad address", CodeEntrant));
+        tests.Add(new TestCase("An idle or unknown squad leaves nothing on the server and gets the same answer, and after a restart the same address starts anew", IdleSquad));
+        tests.Add(new TestCase("A new squad address has its own operations and cannot join the old squad's", NewSquad));
+        tests.Add(new TestCase("The squad address never appears in recordings, entry answers, status answers or messages", SecretStaysOut));
+        tests.Add(new TestCase("Squad requests check the address shape, the loadout and the map before touching any room", SquadRequestChecks));
+        tests.Add(new TestCase("An ended operation that everyone has left frees its address slot soon so short operations can follow one another", EndedRoomRelease));
+    }
+
+    // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
+    private const string Alpha = "Alpha1squad2secret3abcd";
+    private const string Bravo = "Bravo1squad2secret3wxyz";
+
+    private static EntryRequest Quiet(string name)
+    {
+        return new EntryRequest(name, null, EntryRequest.QuietLayout);
+    }
+
+    private static Guest Enter(RoomHost host, string secret, string name)
+    {
+        return Enter(host, secret, name, null);
+    }
+
+    private static Guest Enter(RoomHost host, string secret, string name, string? replace)
+    {
+        EntryFailure failure;
+        Guest? guest = host.EnterSquad(secret, Quiet(name), replace, null, out failure);
+        Check(guest != null, $"분대의 작전에 들어가지 못했습니다: {failure}");
+        Equal(failure, EntryFailure.None);
+        return guest!;
+    }
+
+    private static SquadOperation? Operation(RoomHost host, string secret)
+    {
+        SquadStatus? status = host.DescribeSquad(secret);
+        Check(status != null, "모양이 맞는 분대 주소의 상태를 답하지 않았습니다");
+        return status!.Operation;
+    }
+
+    // 대원을 캠프에 투입해 착지시킨다.
+    private static void Land(RoomHost host, Room room, Player player)
+    {
+        lock (room.Gate)
+        {
+            Check(room.Match.Deploy(player, room.Match.Layout.Camp.X.ToDouble(), room.Match.Layout.Camp.Y.ToDouble()));
+        }
+        host.StepRoom(room.Match.Code, room, (int)Rules.ToTicks(room.Match.Rules.DeploySeconds) + 2, false);
+        lock (room.Gate)
+        {
+            Equal(player.State, "alive");
+        }
+    }
+
+    // 착지한 대원 하나만 있는 작전을 전멸로 끝낸다.
+    private static void Wipe(RoomHost host, Room room, Player player)
+    {
+        lock (room.Gate)
+        {
+            room.Match.Hurt(player, 1000);
+        }
+        host.StepRoom(room.Match.Code, room, 3, false);
+        lock (room.Gate)
+        {
+            Equal(room.Match.Phase, "ended");
+        }
+    }
+
+    // 제어 통로에 쌓인 메시지를 모두 꺼낸다(오류 안내, pong, 다음 작전 알림).
+    private static List<string> ControlMessages(Peer peer)
+    {
+        List<string> messages = new List<string>();
+        while (peer.Control.Reader.TryRead(out OutgoingMessage? message))
+        {
+            messages.Add(Encoding.UTF8.GetString(message.Bytes));
+        }
+        return messages;
+    }
+
+    // 다음 작전 알림이 하나 왔고, 그 안에 type과 room만 있는지 본다.
+    private static void ExpectNext(Peer peer, string room)
+    {
+        List<string> messages = ControlMessages(peer);
+        Equal(messages.Count, 1);
+        using JsonDocument json = JsonDocument.Parse(messages[0]);
+        Equal(json.RootElement.GetProperty("type").GetString(), "next");
+        Equal(json.RootElement.GetProperty("room").GetString(), room);
+        int properties = 0;
+        foreach (JsonProperty property in json.RootElement.EnumerateObject())
+        {
+            properties++;
+        }
+        Equal(properties, 2);
+    }
+
+    private static void Following()
+    {
+        using RoomHost host = NewHost(null, true);
+        // A가 혼자 싸운다.
+        Guest first = Enter(host, Alpha, "A");
+        (Room room, Player a, Peer aPeer) = host.Attach(first.Room, first.Token)!.Value;
+        Land(host, room, a);
+        host.StepRoom(room.Match.Code, room, 90, false);
+        FixedVector before;
+        lock (room.Gate)
+        {
+            before = a.Position;
+        }
+
+        // B가 예전에 받은 분대 주소를 연다. 로비가 분대의 작전과 인원, 경과 시간을 본다.
+        SquadOperation? seen = Operation(host, Alpha);
+        Check(seen != null, "싸우는 분대의 작전이 보이지 않습니다");
+        Equal(seen!.Room, first.Room);
+        Equal(seen.Players, 1);
+        Equal(seen.Present, 1);
+        Equal(seen.Fighting, 1);
+        Equal(seen.MaxPlayers, Rules.MaxPlayers);
+        Equal(seen.Phase, "active");
+        Check(seen.Elapsed >= 3, $"경과 시간이 진행을 따르지 않습니다: {seen.Elapsed}");
+
+        // B가 들어가면 같은 작전이고, 투입할 자리를 고르기만 하면 된다. A는 아무것도 누르지 않았다.
+        Guest second = Enter(host, Alpha, "B");
+        Equal(second.Room, first.Room);
+        (Room joined, Player b, Peer bPeer) = host.Attach(second.Room, second.Token)!.Value;
+        Check(ReferenceEquals(joined, room), "다른 방에 들어갔습니다");
+        lock (room.Gate)
+        {
+            Equal(b.State, "waiting");
+            Equal(a.State, "alive");
+            Check(a.Position == before, "B가 들어온 것이 A를 움직였습니다");
+        }
+        SquadOperation? after = Operation(host, Alpha);
+        Equal(after!.Players, 2);
+        Equal(after.Present, 2);
+        // B는 아직 투입하지 않아 싸우는 대원이 아니다.
+        Equal(after.Fighting, 1);
+        host.Detach(room, a, aPeer);
+        host.Detach(room, b, bPeer);
+    }
+
+    private static void NextOperation()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest first = Enter(host, Alpha, "A");
+        (Room room, Player a, Peer aPeer) = host.Attach(first.Room, first.Token)!.Value;
+        Guest second = Enter(host, Alpha, "B");
+        (Room same, Player b, Peer bPeer) = host.Attach(second.Room, second.Token)!.Value;
+        Guest third = Enter(host, Alpha, "C");
+        (Room also, Player c, Peer cPeer) = host.Attach(third.Room, third.Token)!.Value;
+        Land(host, room, a);
+        Wipe(host, room, a);
+        // 끝난 작전은 분대의 작전으로 치지 않는다.
+        Check(Operation(host, Alpha) == null, "끝난 작전이 분대의 작전으로 보입니다");
+        // C는 결과 화면에서 잠깐 끊겼다.
+        host.Detach(room, c, cPeer);
+        ControlMessages(aPeer);
+        ControlMessages(bPeer);
+
+        // A가 결과 화면에서 다음 작전으로 간다. 분대의 새 작전이 생긴다.
+        host.Detach(room, a, aPeer);
+        Guest next = Enter(host, Alpha, "A");
+        Check(next.Room != first.Room, "끝난 작전에 다시 들어갔습니다");
+        Equal(seeds.Issued, 2);
+        // 결과 화면에 남은 B는 다음 작전의 방 코드를 받는다. 다시 나눌 것이 없다.
+        ExpectNext(bPeer, next.Room);
+        // 결과 화면에서 끊겼다 다시 붙은 C도 받는다.
+        (Room again, Player cAgain, Peer cPeerAgain) = host.Attach(third.Room, third.Token)!.Value;
+        ExpectNext(cPeerAgain, next.Room);
+
+        // B와 C는 한 번씩 눌러 들어간다. 호출명과 장비는 다시 보낸 그대로다.
+        host.Detach(room, b, bPeer);
+        EntryFailure failure;
+        Guest? bNext = host.EnterSquad(Alpha, new EntryRequest("B", new string[] { "strike", "parry", "grab", "dash" }, EntryRequest.QuietLayout),
+            null, null, out failure);
+        Check(bNext != null, $"B가 다음 작전에 들어가지 못했습니다: {failure}");
+        Equal(bNext!.Room, next.Room);
+        Guest cNext = Enter(host, Alpha, "C");
+        Equal(cNext.Room, next.Room);
+        // 맵은 다음 작전의 것 하나만 더 만들었다.
+        Equal(seeds.Issued, 2);
+        (Room nextRoom, Player bPlayer, Peer bNextPeer) = host.Attach(bNext.Room, bNext.Token)!.Value;
+        lock (nextRoom.Gate)
+        {
+            Equal(bPlayer.Name, "B");
+            Equal(bPlayer.Slots[3], "dash");
+            Equal(nextRoom.Match.Players.Count, 3);
+        }
+        host.Detach(nextRoom, bPlayer, bNextPeer);
+        host.Detach(room, cAgain, cPeerAgain);
+    }
+
+    private static void SimultaneousPress()
+    {
+        // 거의 함께 누르는 장면을 여러 번 되풀이한다. 분대 잠금이 없으면 둘 다 작전이 없다고 보고 각자 맵을 만든다.
+        for (int round = 0; round < 12; round++)
+        {
+            TestSeeds seeds = new TestSeeds();
+            using RoomHost host = NewHost(null, true, seeds.Next);
+            string secret = "Simultaneous-press-" + round.ToString("D4");
+            Guest?[] guests = PressTogether(host, secret, null, Rules.MaxPlayers);
+            for (int i = 0; i < guests.Length; i++)
+            {
+                Check(guests[i] != null, $"{round}번째 되풀이에서 {i}번 대원이 들어가지 못했습니다");
+                Equal(guests[i]!.Room, guests[0]!.Room);
+            }
+            Equal(seeds.Issued, 1);
+            Equal(Operation(host, secret)!.Players, Rules.MaxPlayers);
+        }
+    }
+
+    private static void SimultaneousReplace()
+    {
+        for (int round = 0; round < 12; round++)
+        {
+            TestSeeds seeds = new TestSeeds();
+            using RoomHost host = NewHost(null, true, seeds.Next);
+            string secret = "Simultaneous-replace-" + round.ToString("D4");
+            Guest stale = Enter(host, secret, "gone");
+            (Room room, Player player, Peer peer) = host.Attach(stale.Room, stale.Token)!.Value;
+            host.Detach(room, player, peer);
+            Equal(Operation(host, secret)!.Present, 0);
+            // 둘이 같은 로비 화면(아무도 없는 작전)을 보고 함께 새 작전을 고른다.
+            Guest?[] guests = PressTogether(host, secret, stale.Room, 2);
+            Check(guests[0] != null && guests[1] != null, $"{round}번째 되풀이에서 새 작전에 들어가지 못했습니다");
+            Check(guests[0]!.Room != stale.Room, "아무도 없는 작전을 바꾸지 않았습니다");
+            Equal(guests[1]!.Room, guests[0]!.Room);
+            Equal(seeds.Issued, 2);
+        }
+    }
+
+    // count명이 함께 분대의 작전에 들어간다. 모두 준비된 뒤 한꺼번에 출발한다.
+    private static Guest?[] PressTogether(RoomHost host, string secret, string? replace, int count)
+    {
+        Guest?[] guests = new Guest?[count];
+        Exception?[] errors = new Exception?[count];
+        using Barrier start = new Barrier(count);
+        Thread[] threads = new Thread[count];
+        for (int i = 0; i < count; i++)
+        {
+            int index = i;
+            threads[i] = new Thread(() =>
+            {
+                // 스레드에서 난 예외는 검사 프로그램 전체를 끝내므로 모았다가 검사의 실패로 낸다.
+                try
+                {
+                    start.SignalAndWait();
+                    EntryFailure failure;
+                    guests[index] = host.EnterSquad(secret, Quiet("p" + index), replace, null, out failure);
+                }
+                catch (Exception error)
+                {
+                    errors[index] = error;
+                }
+            });
+            threads[i].Start();
+        }
+        for (int i = 0; i < count; i++)
+        {
+            threads[i].Join();
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (errors[i] != null)
+            {
+                throw new Exception($"{i}번 대원의 요청이 예외로 끝났습니다", errors[i]);
+            }
+        }
+        return guests;
+    }
+
+    private static void FullOperation()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        string room = "";
+        for (int i = 0; i < Rules.MaxPlayers; i++)
+        {
+            room = Enter(host, Alpha, "p" + i).Room;
+        }
+        EntryFailure failure;
+        Guest? fifth = host.EnterSquad(Alpha, Quiet("fifth"), null, null, out failure);
+        Check(fifth == null, "가득 찬 작전에 다섯째가 들어갔습니다");
+        Equal(failure, EntryFailure.SquadFull);
+        // 둘째 작전을 만들지 않았다. 분대의 작전은 그대로다.
+        Equal(seeds.Issued, 1);
+        Equal(Operation(host, Alpha)!.Room, room);
+        Equal(Operation(host, Alpha)!.Players, Rules.MaxPlayers);
+        // 가득 찬 작전을 아무도 없는 작전으로 보고 바꾸려 해도 바꾸지 않는다(모두 접속을 기다리는 중이라 있는 대원이다).
+        Guest? replaced = host.EnterSquad(Alpha, Quiet("fifth"), room, null, out failure);
+        Check(replaced == null, "사람이 있는 작전을 바꿨습니다");
+        Equal(failure, EntryFailure.SquadFull);
+        Equal(seeds.Issued, 1);
+    }
+
+    private static void DesertedOperation()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest gone = Enter(host, Alpha, "gone");
+        (Room room, Player player, Peer peer) = host.Attach(gone.Room, gone.Token)!.Value;
+        Land(host, room, player);
+        host.Detach(room, player, peer);
+        // 모두 떠난 작전이다. 몸은 재접속 유예 동안 남아 인원에 들지만 지금 있는 대원과 싸우는 대원은 없다.
+        SquadOperation? deserted = Operation(host, Alpha);
+        Equal(deserted!.Room, gone.Room);
+        Equal(deserted.Players, 1);
+        Equal(deserted.Present, 0);
+        Equal(deserted.Fighting, 0);
+
+        // 바꾸지 않고 들어가면 그 작전에 참가한다.
+        Guest joined = Enter(host, Alpha, "late");
+        Equal(joined.Room, gone.Room);
+        Equal(seeds.Issued, 1);
+        // 들어간 사람이 있는 작전은 바꾸지 않는다. 로비가 본 뒤에 누가 들어간 경우다.
+        Guest kept = Enter(host, Alpha, "kept", gone.Room);
+        Equal(kept.Room, gone.Room);
+        Equal(seeds.Issued, 1);
+        (Room again, Player late, Peer latePeer) = host.Attach(joined.Room, joined.Token)!.Value;
+        (Room still, Player keptPlayer, Peer keptPeer) = host.Attach(kept.Room, kept.Token)!.Value;
+        host.Detach(room, late, latePeer);
+        host.Detach(room, keptPlayer, keptPeer);
+
+        // 다시 모두 떠난 작전을 로비가 바꾸면 분대의 새 작전이 된다. 방 코드는 대소문자를 가리지 않는다.
+        Equal(Operation(host, Alpha)!.Present, 0);
+        Guest fresh = Enter(host, Alpha, "fresh", gone.Room.ToLowerInvariant());
+        Check(fresh.Room != gone.Room, "아무도 없는 작전을 바꾸지 않았습니다");
+        Equal(seeds.Issued, 2);
+        Equal(Operation(host, Alpha)!.Room, fresh.Room);
+        // 같은 옛 화면을 본 다른 사람이 늦게 바꾸기를 눌러도 이미 바뀐 새 작전에 들어간다.
+        Guest follower = Enter(host, Alpha, "follower", gone.Room);
+        Equal(follower.Room, fresh.Room);
+        Equal(seeds.Issued, 2);
+    }
+
+    private static void CodeEntrant()
+    {
+        using RoomHost host = NewHost(null, true);
+        Guest first = Enter(host, Alpha, "A");
+        (Room room, Player a, Peer aPeer) = host.Attach(first.Room, first.Token)!.Value;
+        // 방 코드를 받아 들어온 사람이다. 분대 주소를 모른다.
+        EntryFailure failure;
+        Guest? byCode = host.Join(first.Room, new EntryRequest("code"), out failure);
+        Check(byCode != null, $"방 코드로 들어가지 못했습니다: {failure}");
+        (Room same, Player coder, Peer coderPeer) = host.Attach(byCode!.Room, byCode.Token)!.Value;
+        Land(host, room, a);
+        Wipe(host, room, a);
+        ControlMessages(coderPeer);
+        host.Detach(room, a, aPeer);
+        Guest next = Enter(host, Alpha, "A");
+        // 끝난 방의 연결로 다음 작전의 방 코드만 받는다. 그 코드로 참가해 따라간다.
+        ExpectNext(coderPeer, next.Room);
+        Guest? followed = host.Join(next.Room, new EntryRequest("code"), out failure);
+        Check(followed != null, $"알린 코드로 따라가지 못했습니다: {failure}");
+        host.Detach(room, coder, coderPeer);
+    }
+
+    private static void IdleSquad()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using (RoomHost host = NewHost(null, true, seeds.Next))
+        {
+            // 작전을 한 번도 하지 않은 분대와 처음 보는 분대는 같은 답이다.
+            string unknown = Serialize(host.DescribeSquad(Bravo));
+            Check(Operation(host, Alpha) == null, "작전이 없는 분대에 작전이 보입니다");
+            Equal(host.SquadCount, 0);
+
+            Guest guest = Enter(host, Alpha, "A");
+            Equal(host.SquadCount, 1);
+            (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+            Land(host, room, player);
+            Wipe(host, room, player);
+            host.Detach(room, player, peer);
+            // 작전이 끝나 방이 사라지면 서버는 분대에 대해 아무것도 쥐지 않는다.
+            room.LastVisit = DateTime.UtcNow - Room.EndedRoomGrace - TimeSpan.FromSeconds(1);
+            host.StepRoom(room.Match.Code, room, 1, false);
+            Check(host.Attach(guest.Room, guest.Token) == null, "끝난 방이 지워지지 않았습니다");
+            Equal(host.SquadCount, 0);
+            // 쉬는 분대와 모르는 분대의 답이 같다.
+            Equal(Serialize(host.DescribeSquad(Alpha)), unknown);
+            Equal(unknown, "{\"operation\":null}");
+        }
+
+        // 서버를 다시 켰다. 같은 주소로 새로 시작한다.
+        using (RoomHost restarted = NewHost(null, true, seeds.Next))
+        {
+            Check(Operation(restarted, Alpha) == null, "다시 켠 서버가 분대의 작전을 압니다");
+            Guest again = Enter(restarted, Alpha, "A");
+            Equal(Operation(restarted, Alpha)!.Room, again.Room);
+        }
+    }
+
+    private static void NewSquad()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest old = Enter(host, Alpha, "A");
+        // 로비에서 새 분대를 만들면 새 주소다. 새 분대에는 아직 작전이 없다.
+        Check(Operation(host, Bravo) == null, "새 분대에 옛 분대의 작전이 보입니다");
+        Guest fresh = Enter(host, Bravo, "A");
+        Check(fresh.Room != old.Room, "새 분대가 옛 분대의 작전에 들어갔습니다");
+        Equal(seeds.Issued, 2);
+        // 옛 주소를 가진 사람은 옛 분대의 작전에 들어가고, 새 분대의 작전에는 들어가지 못한다.
+        Guest oldMember = Enter(host, Alpha, "B");
+        Equal(oldMember.Room, old.Room);
+        Equal(Operation(host, Bravo)!.Room, fresh.Room);
+        Equal(Operation(host, Bravo)!.Players, 1);
+    }
+
+    private static void SecretStaysOut()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "argus-squad-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string key = SquadSecret.Key(Alpha);
+            List<string> sent = new List<string>();
+            RecordingStore store = new RecordingStore(folder, 200, NullLogger<RecordingStore>.Instance);
+            using RoomHost host = NewHost(store, true);
+            Guest first = Enter(host, Alpha, "A");
+            sent.Add(Serialize(first));
+            sent.Add(Serialize(host.DescribeSquad(Alpha)));
+            (Room room, Player a, Peer aPeer) = host.Attach(first.Room, first.Token)!.Value;
+            // 서버가 쥐는 것은 비밀에서 계산한 값(SHA-256 16진수 64글자)뿐이다.
+            Equal(room.Squad, key);
+            Equal(key.Length, 64);
+            Check(!key.Contains(Alpha), "분대의 값에 비밀이 들어 있습니다");
+            Guest second = Enter(host, Alpha, "B");
+            (Room same, Player b, Peer bPeer) = host.Attach(second.Room, second.Token)!.Value;
+            Land(host, room, a);
+            Wipe(host, room, a);
+            host.Detach(room, a, aPeer);
+            Guest next = Enter(host, Alpha, "A");
+            // 한 번도 접속하지 않은 방의 기록은 지워지므로 다음 작전에도 접속한다.
+            (Room nextRoom, Player nextPlayer, Peer nextPeer) = host.Attach(next.Room, next.Token)!.Value;
+            sent.Add(Serialize(next));
+            sent.Add(Serialize(host.DescribeSquad(Alpha)));
+            sent.AddRange(ControlMessages(bPeer));
+            while (nextPeer.Outgoing.Reader.TryRead(out OutgoingMessage? opening))
+            {
+                sent.Add(Encoding.UTF8.GetString(opening.Bytes));
+            }
+            while (bPeer.Outgoing.Reader.TryRead(out OutgoingMessage? snapshot))
+            {
+                sent.Add(Encoding.UTF8.GetString(snapshot.Bytes));
+            }
+            host.Detach(room, b, bPeer);
+            host.Detach(nextRoom, nextPlayer, nextPeer);
+            host.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+            Check(sent.Count >= 6, "확인할 응답과 메시지가 모이지 않았습니다");
+            for (int i = 0; i < sent.Count; i++)
+            {
+                Check(!sent[i].Contains(Alpha), $"보낸 것에 분대 주소가 있습니다: {sent[i]}");
+                Check(!sent[i].Contains(key), $"보낸 것에 분대의 값이 있습니다: {sent[i]}");
+            }
+            string[] files = Directory.GetFiles(folder, "*" + RecordingFormat.Extension);
+            Equal(files.Length, 2);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string text = ReadRecording(files[i]);
+                Check(text.Contains(first.Room) || text.Contains(next.Room), "기록을 읽지 못했습니다");
+                Check(!text.Contains(Alpha), "기록에 분대 주소가 있습니다");
+                Check(!text.Contains(key), "기록에 분대의 값이 있습니다");
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private static string ReadRecording(string path)
+    {
+        using FileStream file = File.OpenRead(path);
+        using GZipStream gzip = new GZipStream(file, CompressionMode.Decompress);
+        using StreamReader reader = new StreamReader(gzip, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    private static string Serialize(object? value)
+    {
+        return JsonSerializer.Serialize(value, RoomHost.Json);
+    }
+
+    private static void SquadRequestChecks()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        // 짧거나(추측할 수 있음), 길거나, base64url 밖의 글자가 든 주소는 받지 않는다.
+        string[] bad = new string[]
+        {
+            "",
+            "short-secret",
+            new string('a', SquadSecret.MinLength - 1),
+            new string('a', SquadSecret.MaxLength + 1),
+            "Alpha1squad2secret3ab=d",
+            "Alpha1squad2secret3ab/d",
+            "Alpha1squad2secret3ab d",
+            "Alpha1squad2secret3ab#d",
+            "Alpha1squad2secret3한글",
+        };
+        for (int i = 0; i < bad.Length; i++)
+        {
+            EntryFailure failure;
+            Check(host.EnterSquad(bad[i], Quiet("a"), null, null, out failure) == null, $"모양이 틀린 주소를 받았습니다: {bad[i]}");
+            Equal(failure, EntryFailure.InvalidSquad);
+            Check(host.DescribeSquad(bad[i]) == null, $"모양이 틀린 주소의 상태를 답했습니다: {bad[i]}");
+        }
+        EntryFailure missing;
+        Check(host.EnterSquad(null, Quiet("a"), null, null, out missing) == null, "주소 없이 들어갔습니다");
+        Equal(missing, EntryFailure.InvalidSquad);
+        Check(host.DescribeSquad(null) == null, "주소 없는 상태 요청에 답했습니다");
+        Check(SquadSecret.Valid(new string('a', SquadSecret.MinLength)), "가장 짧은 주소를 받지 않습니다");
+        Check(SquadSecret.Valid(new string('_', SquadSecret.MaxLength)), "가장 긴 주소를 받지 않습니다");
+
+        // 장비가 틀리면 방을 만들기 전에 거절한다.
+        EntryFailure loadout;
+        Check(host.EnterSquad(Alpha, new EntryRequest("a", new string[] { "grab", "grab", "grab", "grab" }), null, null, out loadout) == null,
+            "틀린 장비로 들어갔습니다");
+        Equal(loadout, EntryFailure.InvalidRequest);
+        // 튜토리얼 훈련장은 분대의 작전이 아니다.
+        EntryFailure tutorial;
+        Check(host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.TutorialLayout), null, null, out tutorial) == null,
+            "튜토리얼 훈련장을 분대의 작전으로 열었습니다");
+        Equal(tutorial, EntryFailure.LayoutUnavailable);
+        // 검사용 맵은 서버 설정이 허락할 때만 고른다. 방 만들기와 같다.
+        using RoomHost strict = NewHost();
+        EntryFailure handmade;
+        Check(strict.EnterSquad(Alpha, Quiet("a"), null, null, out handmade) == null, "허락하지 않은 맵으로 열었습니다");
+        Equal(handmade, EntryFailure.LayoutUnavailable);
+        Equal(seeds.Issued, 0);
+        Equal(host.SquadCount, 0);
+        Equal(strict.SquadCount, 0);
+    }
+
+    private static void EndedRoomRelease()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        string address = "203.0.113.7";
+        // 한 사람이 짧은 작전을 연달아 한다. 착지하자마자 쓰러지고 결과 화면에서 나간다.
+        List<Room> ended = new List<Room>();
+        for (int i = 0; i < RoomHost.MaxRoomsPerAddress; i++)
+        {
+            EntryFailure failure;
+            Guest? guest = host.EnterSquad(Alpha, Quiet("a"), null, address, out failure);
+            Check(guest != null, $"{i}번째 작전을 만들지 못했습니다: {failure}");
+            (Room room, Player player, Peer peer) = host.Attach(guest!.Room, guest.Token)!.Value;
+            Land(host, room, player);
+            Wipe(host, room, player);
+            host.Detach(room, player, peer);
+            ended.Add(room);
+        }
+        // 막 나간 끝난 작전은 잠깐 남는다. 결과 화면에서 끊겼다 다시 붙는 연결을 위해서다.
+        EntryFailure capped;
+        Check(host.EnterSquad(Alpha, Quiet("a"), null, address, out capped) == null, "주소당 방 수 상한이 듣지 않습니다");
+        Equal(capped, EntryFailure.AddressFull);
+        for (int i = 0; i < ended.Count; i++)
+        {
+            Check(!ended[i].Expired(DateTime.UtcNow + Room.EndedRoomGrace - TimeSpan.FromSeconds(2)), "끝난 작전이 너무 일찍 지워집니다");
+            // 끊긴 대원은 재접속 유예(120초) 동안 방에 남지만, 끝난 작전은 이어 할 것이 없어 그보다 일찍 자리를 내준다.
+            Check(ended[i].Expired(DateTime.UtcNow + Room.EndedRoomGrace + TimeSpan.FromSeconds(1)),
+                "끝난 작전이 재접속 유예 동안 주소당 방 수를 차지합니다");
+        }
+        Check(Room.EndedRoomGrace < TimeSpan.FromSeconds(new Rules().ReconnectSeconds), "끝난 작전의 유예가 재접속 유예보다 깁니다");
+        // 진행 중인 작전에서 나간 대원의 방은 그대로 재접속 유예 동안 남는다.
+        Guest live = Enter(host, Bravo, "b");
+        (Room liveRoom, Player livePlayer, Peer livePeer) = host.Attach(live.Room, live.Token)!.Value;
+        host.Detach(liveRoom, livePlayer, livePeer);
+        Check(!liveRoom.Expired(DateTime.UtcNow + Room.EndedRoomGrace + TimeSpan.FromSeconds(1)), "진행 중인 작전이 재접속 유예 전에 지워집니다");
+
+        // 그만큼 지나면 끝난 방이 지워지고 다음 작전을 만들 수 있다.
+        for (int i = 0; i < ended.Count; i++)
+        {
+            ended[i].LastVisit = DateTime.UtcNow - Room.EndedRoomGrace - TimeSpan.FromSeconds(1);
+            host.StepRoom(ended[i].Match.Code, ended[i], 1, false);
+        }
+        EntryFailure freed;
+        Guest? after = host.EnterSquad(Alpha, Quiet("a"), null, address, out freed);
+        Check(after != null, $"끝난 방이 지워진 뒤에도 작전을 만들지 못했습니다: {freed}");
+    }
+}
