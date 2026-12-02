@@ -6,7 +6,7 @@
 // 이동 키도 옮겨야 한다. 키는 기술이 아니라 칸에 붙는다. 대시는 넷째 칸에만 들어가므로 넷째 칸의 키가 곧 대시의 키다.
 export type Action = 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'up' | 'down' | 'left' | 'right' | 'map';
 export const actions: Action[] = ['slot1', 'slot2', 'slot3', 'slot4', 'up', 'down', 'left', 'right', 'map'];
-// 한 동작에 붙일 수 있는 입력의 수다(예전처럼 둘). 자리마다 값이 있고, 빈 자리는 ''다. 설정 화면이 자리마다 칸 하나를 보인다.
+// 한 동작에 붙일 수 있는 입력의 수다(예전처럼 둘). 자리마다 값이 있고, 빈 자리는 ''다. 설정 화면이 자리마다 키 상자 하나를 보인다.
 export const inputsPerAction = 2;
 export type Bindings = Record<Action, string[]>;
 
@@ -36,15 +36,15 @@ export function actionOf(bindings: Bindings, input: string): Action | undefined 
   return actions.find(action => bindings[action].includes(input));
 }
 
-// 고를 수 있는 입력이다. 글쇠(글자·숫자·기호), 숫자판, 방향키, Space·Shift·Enter·Backspace, 편집 키 여섯(Insert·Home·End·PageUp·PageDown과
-// Delete. Delete는 설정 화면에서 칸을 비우는 키라 아래에서 따로 막는다), 마우스 버튼 다섯이다. 나머지는 브라우저나 운영체제가 쓰는 키라
+// 고를 수 있는 입력이다. 글쇠(글자·숫자·기호), 숫자판, 방향키, Space·Shift·Enter, 편집 키 다섯(Insert·Home·End·PageUp·PageDown), 마우스 버튼
+// 다섯이다. Delete와 Backspace는 설정 화면에서 키 상자를 비우는 키라 막는다(macOS 자판의 delete가 Backspace다, PR #45 리뷰 3). 나머지는 브라우저나 운영체제가 쓰는 키라
 // 막는다(refusal). 막는 키를 목록으로 정하면 처음 보는 키(미디어 키, 브라우저 키 BrowserBack 등)가 빠지므로 고를 수 있는 쪽을 적는다.
-const selectable = /^(Key[A-Z]|Digit[0-9]|Numpad([0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal|Comma)|Arrow(Up|Down|Left|Right)|Space|Shift|Enter|Backspace|Insert|Home|End|PageUp|PageDown|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|Mouse[0-4])$/;
+const selectable = /^(Key[A-Z]|Digit[0-9]|Numpad([0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal|Comma)|Arrow(Up|Down|Left|Right)|Space|Shift|Enter|Insert|Home|End|PageUp|PageDown|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|Mouse[0-4])$/;
 // 고를 수 없는 입력이면 그 까닭(설정 화면에 보이는 글), 고를 수 있으면 undefined다.
 export function refusal(input: string): string | undefined {
   if (selectable.test(input)) return undefined;
   if (input === 'Escape') return 'Esc는 키 고르기를 그만두는 키라 고를 수 없습니다.';
-  if (input === 'Delete') return 'Delete는 키 고르기에서 칸을 비우는 키라 고를 수 없습니다.';
+  if (input === 'Delete' || input === 'Backspace') return 'Delete와 Backspace는 키 고르기에서 키 상자를 비우는 키라 고를 수 없습니다.';
   if (input === 'Tab') return 'Tab은 화면의 버튼 사이를 옮겨 다니는 키라 고를 수 없습니다.';
   if (/^F\d+$/.test(input)) return '기능 키(F1~F12)는 브라우저가 씁니다. F5 새로 고침, F11 전체 화면, F12 개발자 도구 등입니다.';
   if (/^Control/.test(input)) return 'Ctrl은 고를 수 없습니다. Ctrl을 누른 채 W를 누르면 브라우저가 탭을 닫고, 페이지가 막을 수 없습니다.';
@@ -109,14 +109,16 @@ export function parseBindings(saved: string | null): Bindings {
 export type LayoutMap = { get(code: string): string | undefined };
 const named: Record<string, string> = {
   Mouse0: '좌클릭', Mouse1: '휠 클릭', Mouse2: '우클릭', Mouse3: '마우스4', Mouse4: '마우스5',
-  Space: 'Space', Shift: 'Shift', Enter: 'Enter', Backspace: 'Backspace', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End',
+  Space: 'Space', Shift: 'Shift', Enter: 'Enter', Insert: 'Insert', Home: 'Home', End: 'End',
   PageUp: 'PgUp', PageDown: 'PgDn', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
   NumpadAdd: 'Num +', NumpadSubtract: 'Num -', NumpadMultiply: 'Num *', NumpadDivide: 'Num /', NumpadDecimal: 'Num .', NumpadEnter: 'Num Enter',
   NumpadEqual: 'Num =', NumpadComma: 'Num ,',
 };
+// IntlBackslash는 ISO 자판(유럽)에서 왼쪽 Shift 옆의 키다. 미국 자판에는 없고 독일·프랑스 자판의 글자가 <>라 그렇게 보인다. \로 보이면 Backslash와
+// 가릴 수 없었다(PR #45 리뷰 6).
 const positions: Record<string, string> = {
   Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Backquote: '`',
-  Comma: ',', Period: '.', Slash: '/', IntlBackslash: '\\', IntlRo: 'Ro', IntlYen: '¥',
+  Comma: ',', Period: '.', Slash: '/', IntlBackslash: '<>', IntlRo: 'Ro', IntlYen: '¥',
 };
 export function inputLabel(input: string, layout?: LayoutMap): string {
   if (named[input]) return named[input];

@@ -68,10 +68,11 @@ const loadoutText = (slots: Skill[]) => [
 ].join(' · ');
 
 // 장비 칸 고르기다. PC 로비와 터치 로비가 같은 입력(이름 slot-1~3, free-slot)을 쓴다.
-// 터치 로비의 종류 칸은 고를 기술이 하나뿐이라 처음부터 골라 둔다. 칸 이름표의 숫자는 칸 번호다.
+// 터치 로비의 종류 칸은 고를 기술이 하나뿐이라 처음부터 골라 둔다. 칸 이름표의 "1번"은 칸 번호다. 예전에는 키 모양(kbd)으로 1을 적었는데,
+// 1번 키를 다른 칸으로 옮기면 그 키캡이 누를 키처럼 보였다(PR #45 리뷰 5). 자유 칸("4번 자유 칸")처럼 글로 쓴다.
 // PC 로비는 칸마다 그 칸의 키를 적는다(.slot-keys, 바꾼 키가 보이도록 showKeys가 쓴다). 터치 화면은 버튼으로 조작하므로 적지 않는다.
 const slotKeysMark = (slot: number) => touchMode ? '' : ` · <span class="slot-keys" data-slot="${slot}"></span>`;
-const loadoutFields = `${kindSlots.map((slot, index) => `<fieldset class="equipment-options kind-slot skill-${slot.kind}"><legend class="field-label"><strong><kbd>${index + 1}</kbd>${handIcon(slot.kind)}${slot.title}</strong><span>${slot.beats}${slotKeysMark(index + 1)}</span></legend>
+const loadoutFields = `${kindSlots.map((slot, index) => `<fieldset class="equipment-options kind-slot skill-${slot.kind}"><legend class="field-label"><strong>${index + 1}번 ${handIcon(slot.kind)}${slot.title}</strong><span>${slot.beats}${slotKeysMark(index + 1)}</span></legend>
         ${offered(slot.skills).map((skill, choice) => skillChoice(`slot-${index + 1}`, skill, choice === 0)).join('')}
       </fieldset>`).join('')}
       <fieldset class="equipment-options primary-weapons"><legend class="field-label">4번 자유 칸 <span>${touchMode ? '둘레 기술 하나 더나 대시' : `아무 기술이나 하나 더${slotKeysMark(4)}`}</span></legend>

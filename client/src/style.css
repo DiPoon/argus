@@ -1302,7 +1302,6 @@ kbd {
 /* 종류 칸: 그 종류의 기술 가운데 하나를 고른다. 칸의 상성 색을 왼쪽 줄과 이름에 쓴다. */
 .kind-slot { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:14px; border-left:2px solid currentColor; padding-left:8px }
 .kind-slot legend strong { font-weight:600 }
-.kind-slot legend kbd { margin:0 7px 0 0 }
 .kind-slot label>span { padding:9px }
 .kind-slot.skill-strike legend strong { color:var(--strike) }
 .kind-slot.skill-block legend strong { color:var(--block) }
