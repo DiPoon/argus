@@ -221,6 +221,9 @@ public sealed class Room
     // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 다음 작전의 방 코드다. 이 방의 연결에 알린다(RoomHost.AnnounceNext).
     // 방 잠금 안에서 읽고 쓴다.
     public string? Next { get; set; }
+    // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
+    // 늦은 때부터 센다. 방 잠금 안에서 읽고 쓴다.
+    public DateTime? EndedAt { get; set; }
 
     // RoomHost가 비밀 시드로 만든 Match를 받는다. 검사는 시드를 정해 만든 Match를 넘긴다.
     public Room(Match match, string? address)
@@ -252,7 +255,7 @@ public sealed class Room
     // 접속 없이 참가만 한 자리는 15초 뒤에 풀리므로 그런 방은 만든 지 15초 남짓이면 사라진다.
     private static readonly TimeSpan EmptyRoomGrace = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan IdleRoomGrace = TimeSpan.FromMinutes(15);
-    // 끝난 작전은 이어 할 것이 없으므로 마지막 연결이 끊긴 뒤 이만큼만 남긴다. 결과 화면에서 잠깐 끊긴 연결이 다시 붙을 만큼이다.
+    // 끝난 작전은 이어 할 것이 없으므로 끝난 뒤(또는 그 뒤 마지막 연결이 끊긴 뒤) 이만큼만 남긴다. 결과 화면에서 잠깐 끊긴 연결이 다시 붙을 만큼이다.
     // 재접속 유예(120초)를 기다리면 짧은 작전을 연달아 할 때 끝난 방이 주소당 방 수(MaxRoomsPerAddress)를 채워
     // 다음 작전을 만들지 못했다(이슈 #46, 분대가 결과 화면에서 바로 다음 작전으로 가는 길을 만들며 잼).
     public static readonly TimeSpan EndedRoomGrace = TimeSpan.FromSeconds(30);
@@ -273,7 +276,15 @@ public sealed class Room
         }
         if (Match.Phase == "ended")
         {
-            return now - LastVisit > EndedRoomGrace;
+            // 끝난 때와 마지막 연결 해제 가운데 늦은 때부터 센다. 마지막 연결 해제만 보면, 모두 끊긴 채 30초 넘게 흐른 뒤 작전이 끝났을 때
+            // (끊긴 몸이 쓰러져 실패) 끝나는 그 틱에 방이 지워져, 재접속 유예 안에 돌아온 대원이 결과 대신 만료(1008)를 받았다(PR #48 리뷰 2).
+            // 진행 루프를 거치지 않고 끝난 방(검사가 직접 진행한 방)은 끝난 때를 모르므로 마지막 연결 해제부터 센다.
+            DateTime since = LastVisit;
+            if (EndedAt.HasValue && EndedAt.Value > since)
+            {
+                since = EndedAt.Value;
+            }
+            return now - since > EndedRoomGrace;
         }
         return now - LastVisit > IdleRoomGrace;
     }
@@ -1025,7 +1036,8 @@ public sealed class RoomHost : BackgroundService
             room.LastVisit = DateTime.UtcNow;
             byte[] snapshot = Snapshot.Create(room.Match, player, Json);
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));
-            // 결과 화면에서 끊겼다 다시 붙은 연결도 분대의 다음 작전을 알게 한다.
+            // 결과 화면에서 끊겼다 다시 붙은 연결도 분대의 다음 작전을 알게 한다. 제어 통로라 위의 첫 스냅샷보다 먼저 간다(Peer.Send가 제어 통로를
+            // 먼저 비운다). 스냅샷 통로는 오래된 것을 버리므로 거기에 넣지 않는다. 받는 쪽은 스냅샷 없이도 방 코드를 쓸 수 있다(PR #48 리뷰 7).
             if (room.Next != null)
             {
                 peer.Control.Writer.TryWrite(new OutgoingMessage(NextMessage(room.Next), -1, false));
@@ -1034,11 +1046,18 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
+    // 연결을 대원에게서 뗀다. 같은 연결로 두 번 불러도 한 번만 뗀다. 클라이언트가 닫으면 닫기를 마치기 전에 한 번,
+    // 연결을 정리할 때 다시 한 번 부른다(Program.HandleWebSocket). 두 번째가 끊긴 시각을 늦춰 적으면 재접속 유예가 그만큼 늘고 기록에 줄이 하나 더 남는다.
     public void Detach(Room room, Player player, Peer peer)
     {
         lock (room.Gate)
         {
             if (player.Connection != peer.Connection)
+            {
+                return;
+            }
+            Peer? current;
+            if (!room.Peers.TryGetValue(player.Id, out current) || current != peer)
             {
                 return;
             }
@@ -1099,6 +1118,11 @@ public sealed class RoomHost : BackgroundService
                 for (int i = 0; i < ticks; i++)
                 {
                     room.Match.Step();
+                }
+                // 작전이 끝난 것을 처음 본 때를 적는다. 끝난 방의 유예를 이때부터 센다(Room.Expired).
+                if (room.Match.Phase == "ended" && !room.EndedAt.HasValue)
+                {
+                    room.EndedAt = DateTime.UtcNow;
                 }
                 // 대원이 실제로 빠졌을 때만 토큰을 정리한다. 매 틱 모든 방을 훑을 필요가 없다.
                 if (room.Match.Departures != room.SeenDepartures)

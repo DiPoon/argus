@@ -82,14 +82,8 @@ internal static class Program
     {
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy("entry", context => GetEntryPartition(context, entriesPerMinute));
-        options.AddPolicy("squad", context => GetSquadPartition(context, entriesPerMinute * SquadChecksPerEntry));
+        options.AddPolicy("squad", context => GetSquadPartition(context, SquadLimits.ChecksPerMinute(entriesPerMinute)));
     }
-
-    // 분대 상태 조회는 참가 제한의 이 배수만큼 1분에 받는다(기본 120번). 로비는 보이는 동안 5초마다 묻는다(분에 12번).
-    // 조회는 방을 만들거나 자리를 차지하지 않아 참가 제한을 먹지 않게 따로 센다(이슈 #46 "로비가 분대 상태를 다시 묻는 일이 참가 제한을 먹지 않게").
-    // 한 집의 여러 사람이 한 주소로 나가도 넉넉하고, 되풀이 요청으로 서버를 붙잡지 못할 만큼은 둔다. 같은 설정(EntriesPerMinute)에서
-    // 구해, 그 값을 올린 브라우저 검사의 서버에서는 함께 오른다.
-    private const int SquadChecksPerEntry = 4;
 
     // 방 만들기와 참가를 합쳐 한 주소에서 1분에 받는 횟수다. 같은 기계(127.0.0.1)와 사설망도 센다. 같은 기계의 역방향 프록시
     // 뒤에서 전달 헤더를 켜지 않으면 모든 요청이 127.0.0.1로 들어오므로, 그 주소를 빼면 제한이 통째로 꺼진다.
@@ -301,6 +295,9 @@ internal static class Program
                 {
                     // 수신이 먼저 끝났다. 클라이언트가 먼저 닫았거나(CloseReceived), 소켓이 열린 채 끝났다(교체된 뒤 다음 메시지를
                     // 받음, 잘못된 메시지). 어느 쪽이든 아래 finally에서 송신을 취소하기 전에 닫기를 마친다.
+                    // 대원은 닫기를 마치기 전에 뗀다. 이 연결로는 더 받을 입력이 없다. 닫기는 남은 송신을 마치느라 느린 망에서 1초까지 걸리는데,
+                    // 그동안 대원이 접속한 것으로 보이면 방에서 막 나온 로비가 분대 상태를 물을 때 자기가 아직 그 작전에 있는 것으로 보인다(PR #48 리뷰 4).
+                    host.Detach(room, player, peer);
                     WebSocketCloseStatus status = WebSocketCloseStatus.NormalClosure;
                     string reason = "연결 종료";
                     if (peer.Replaced)
@@ -428,7 +425,7 @@ internal static class Program
         using CancellationTokenSource closeTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         closeTimeout.CancelAfter(TimeSpan.FromSeconds(1));
         // 통로를 닫으면 송신 작업은 이미 들어온 오류 안내와 pong까지 보낸 뒤 끝난다(Peer.Send). 방송이 이 연결에 더 넣는
-        // 스냅샷은 버려진다. Detach가 같은 통로를 다시 닫아도 아무 일이 없다.
+        // 스냅샷은 버려진다. 대원은 이 함수 앞에서 이미 뗐으므로(Detach가 같은 통로를 닫았다) 여기서 다시 닫아도 아무 일이 없다.
         peer.Outgoing.Writer.TryComplete();
         try
         {

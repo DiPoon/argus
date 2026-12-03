@@ -42,6 +42,27 @@ public static class SquadSecret
     }
 }
 
+// 분대 상태 조회의 1분 한도다(정책 squad, Program.ConfigureRateLimiter).
+public static class SquadLimits
+{
+    // 분대 상태 조회는 참가 제한의 이 배수만큼 1분에 받는다(기본 120번). 로비는 보이는 동안 5초마다 묻는다(분에 12번).
+    // 조회는 방을 만들거나 자리를 차지하지 않아 참가 제한을 먹지 않게 따로 센다(이슈 #46 "로비가 분대 상태를 다시 묻는 일이 참가 제한을 먹지 않게").
+    // 한 집의 여러 사람이 한 주소로 나가도 넉넉하고, 되풀이 요청으로 서버를 붙잡지 못할 만큼은 둔다. 같은 설정(EntriesPerMinute)에서
+    // 구해, 그 값을 올린 브라우저 검사의 서버에서는 함께 오른다.
+    public const int ChecksPerEntry = 4;
+
+    // 참가 제한이 아주 크면(536870912 이상) 곱이 int를 넘어 음수가 되고, 첫 조회에서 제한기를 만들다 예외가 나
+    // 모든 조회가 500이 된다(PR #48 리뷰 9). 그때는 int의 최댓값으로 둔다.
+    public static int ChecksPerMinute(int entriesPerMinute)
+    {
+        if (entriesPerMinute > int.MaxValue / ChecksPerEntry)
+        {
+            return int.MaxValue;
+        }
+        return entriesPerMinute * ChecksPerEntry;
+    }
+}
+
 // 분대 주소로 상태를 묻는 요청이다(POST /api/squads/status). 비밀이 주소창이나 서버 로그에 남지 않도록 본문으로 받는다.
 public sealed class SquadQuery
 {
