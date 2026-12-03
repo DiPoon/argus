@@ -483,9 +483,11 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
       const op = await askSquad(squad!);
       if (op && op.present === 0) replace = op.room;
     }
+    // 방 코드로 들어갈 때도 방이 달라도 보낸다. 분대가 떠난 방의 코드면 서버가 분대의 지금 작전으로 옮기는데, 그 작전에 이 대원이 있을 수 있다(5차 리뷰 3).
+    // 서버는 그 방의 토큰일 때만 쓴다. 훈련 방을 만들 때는 보내지 않는다.
     const left = leftEntry();
     const mine = left?.guest ?? savedGuest();
-    const token = mine && (squadEntry || mine.room === inputCode) ? mine.token : undefined;
+    const token = mine && !tutorial ? mine.token : undefined;
     const response = await fetch(inputCode ? `/api/rooms/${inputCode}/join` : squadEntry ? '/api/squads/enter' : '/api/rooms', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -523,7 +525,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     guest = await response.json() as Guest;
     sessionStorage.setItem('argus-guest', JSON.stringify(guest));
     // 서버가 남겨 둔 그 대원을 돌려줬다. 방금 나온 작전의 몸이면 로비에서 고친 호출명과 장비는 쓰지 않는다. 그렇다고 알린다.
-    const back = mine !== undefined && guest.token === mine.token;
+    // 서버는 돌려줄 때 토큰을 새로 내므로(옛 토큰의 늦은 HTTP 나가기가 다시 싸우는 대원을 떠난 것으로 적지 않게, 5차 리뷰 1) 대원 id로 가린다.
+    const back = mine !== undefined && guest.room === mine.room && guest.id === mine.id;
     if (back && left !== undefined) toast('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
     // 방 코드로 들어가려던 분대의 방을 분대가 이미 떠났으면 서버가 분대의 지금 작전에 넣는다(4차 리뷰 1). 다른 방에 든 것을 알린다.
     if (inputCode !== undefined && guest.room !== inputCode) toast(`분대가 옮겨 간 작전 ${guest.room}에 들어왔습니다`);
@@ -1220,7 +1223,15 @@ $('again').addEventListener('click', () => {
   if (squad !== undefined) void enter(undefined, false, undefined, squad, true);
   else if (next !== undefined) void enter(next);
 });
-$('result-lobby').addEventListener('click', leave);
+// 로비에서 장비를 바꾼 뒤 다음 작전으로 간다. 분대 주소로 들어간 방이면 로비의 주된 버튼이 그 분대의 작전이다. 방 코드로 들어와 분대원이
+// 시작한 다음 작전을 받았으면 그 방의 참가를 로비에 앞세운다(showInvite). 남기지 않았을 때는 leave()가 받은 방 코드를 비워, 로비의 주된 버튼이
+// 따라가던 분대가 아니라 이 사람 자신의 분대를 가리켰고 그 방으로 갈 길이 없었다(PR #48 5차 리뷰 2).
+$('result-lobby').addEventListener('click', () => {
+  const room = snapshot?.room, next = nextRoom;
+  const squadded = room !== undefined && squadRoom?.room === room;
+  leave();
+  if (!squadded && next !== undefined) showInvite(next);
+});
 // 캔버스 밖에서 떼거나 움직여도 놓은 버튼은 반영한다. 새로 누르는 것은 캔버스 위에서만 받는다.
 // PC 화면의 손가락을 끌면 브라우저가 화면 밀기로 받아 pointerup 대신 pointercancel을 보낸다. 받지 않으면 기술이 눌린 채로 남는다.
 for (const type of ['pointerup', 'pointercancel'] as const) {
