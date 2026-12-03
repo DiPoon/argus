@@ -26,6 +26,14 @@ public sealed class SnapshotMessage
     public List<NoticeSnapshot> Notices { get; set; } = new List<NoticeSnapshot>();
 }
 
+// 누름 하나의 결과다(PressOutcome). seq는 그 누름을 실은 입력의 순번, result는 started·dropped·replaced다.
+public sealed class PressOutcomeMessage
+{
+    public long Seq { get; set; }
+    public int Slot { get; set; }
+    public string Result { get; set; } = "";
+}
+
 // 수신자마다 다른 값만 담는다. 공통 부분과 따로 직렬화해 앞에 이어 붙인다.
 // 수신자별 값을 새로 추가하면 여기에 둔다. 공통 부분(SnapshotMessage)에 두면 모든 수신자에게 같은 값이 간다.
 public sealed class PersonalSnapshot
@@ -50,9 +58,10 @@ public sealed class PersonalSnapshot
     // 짐작하면, 겹쳐 선 동료가 맞거나 같은 0.1초에 보급을 받거나 내 피격이 시야 밖일 때 틀렸다(PR #42 리뷰 1·ee96b62·c1d5077·572ee03·be47593).
     // 수신자 자신의 체력 변화 말고는 알리지 않는다.
     public int HurtCount { get; set; }
-    // 슬롯마다, 기술을 시작한 마지막 누름을 실은 입력의 순번이다(Player.StartedSequences, 없으면 -1). 화면은 앞 기술 뒤에서 기다리던 누름이
-    // 시작했는지를 이것으로 안다. 그 누름을 실은 입력의 순번 이상이면 시작한 것이다. 수신자 자신의 누름 말고는 알리지 않는다.
-    public long[] Started { get; set; } = new long[] { -1, -1, -1, -1 };
+    // 지난 1초 동안 서버가 처리를 끝낸 수신자의 누름과 그 결과다(Player.PressOutcomes, 난 차례). 없으면 빠진다. 화면은 앞 기술 뒤에서
+    // 기다리던 누름이 시작했는지, 버려졌는지, 같은 슬롯의 다른 누름이 대신했는지를 이것으로 안다. 수신자 자신의 누름 말고는 알리지 않는다.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PressOutcomeMessage[]? Presses { get; set; }
     // 지금 보이는 효과 가운데 수신자에게 난 피격 효과의 id다. 없으면 빠진다. 화면이 내 피격 효과를 동료가 맞은 소리로 한 번 더 내지 않게
     // 거르는 데 쓴다. 공통 효과 목록(effects)에 이미 실린 것만 담는다(같은 시야 검사).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
