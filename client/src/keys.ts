@@ -123,10 +123,37 @@ const positions: Record<string, string> = {
 export function inputLabel(input: string, layout?: LayoutMap): string {
   if (named[input]) return named[input];
   if (/^Numpad[0-9]$/.test(input)) return `Num ${input.slice(6)}`;
-  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다.
+  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다. 대문자는 로케일을 타지 않게 바꾸고(터키어 환경의 i가 İ가 되지
+  // 않게), 바꾼 것이 한 글자가 아니면 원래 글자를 쓴다(독일 자판의 ß가 SS가 되지 않게, PR #45 재리뷰 5).
   const typed = layout?.get(input);
-  if (typed && [...typed].length === 1 && typed.trim()) return typed.toLocaleUpperCase();
+  if (typed && [...typed].length === 1 && typed.trim()) {
+    const upper = typed.toUpperCase();
+    return [...upper].length === 1 ? upper : typed;
+  }
   if (/^Key[A-Z]$/.test(input)) return input.slice(3);
   if (/^Digit[0-9]$/.test(input)) return input.slice(5);
   return positions[input] ?? input;
 }
+
+// 키 이름 뒤에 붙는 조사 "로/으로"다. 이름을 읽은 소리의 끝 받침으로 고른다. 받침이 없거나 ㄹ이면 "로", 그 밖의 받침이면 "으로"다
+// (좌클릭으로, 키 없음으로, Space로, M으로, 3으로). "로"로 박아 두었을 때 "우클릭로", "키 없음로"가 됐다(PR #45 재리뷰 4).
+// 글자로 끝나지 않는 이름(기호, 화살표)은 "로"로 둔다.
+// 여러 이름을 이은 글("좌클릭·E·N")도 받으므로 마지막 낱말을 본다.
+const roWords: Record<string, string> = { Home: '으로', PgUp: '으로', PgDn: '으로', '.': '으로' };
+export function ro(text: string): string {
+  const label = text.split(/[·\s/]/).filter(Boolean).at(-1) ?? text;
+  if (roWords[label]) return roWords[label];
+  const last = [...label].at(-1) ?? '';
+  const code = last.charCodeAt(0);
+  // 한글 음절은 받침 번호로 고른다(0은 받침 없음, 8은 ㄹ).
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const final = (code - 0xac00) % 28;
+    return final === 0 || final === 8 ? '로' : '으로';
+  }
+  // 숫자는 영·삼·육만 받침이 ㄹ이 아니다(일·칠·팔은 ㄹ).
+  if (/[036]/.test(last)) return '으로';
+  // 로마자 한 글자는 엠·엔만 받침이 ㄹ이 아니다(엘·알은 ㄹ). 여러 글자로 된 이름(Space, Shift, Enter, End, Insert)은 모두 "로"다.
+  if (label.length === 1 && /[MN]/i.test(label)) return '으로';
+  return '로';
+}
+export const withRo = (label: string) => label + ro(label);

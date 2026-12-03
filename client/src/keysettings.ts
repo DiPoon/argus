@@ -213,6 +213,9 @@ export class KeySettings {
     // 고르는 중에는 키의 기본 동작(버튼 누르기, 스크롤, F5 새로 고침 등)을 막는다. Tab만은 그대로 두어 포커스가 옮겨 가고 고르기를 그만둔다.
     // Esc의 keydown을 막으면 설정 화면도 닫히지 않는다(Chromium·Firefox·WebKit에서 잼, 2026-12-02. Esc를 거듭 눌러도 같다).
     if (event.code === 'Tab') { this.stopCapture(); return; }
+    // Ctrl·Alt·Cmd와 함께 누른 키는 브라우저 단축키다. 붙이지도 막지도 않고 계속 기다린다. Ctrl+R의 R이 그 자리에 붙어, R을 쓰던 동작과 말없이
+    // 맞바뀌었다(PR #45 재리뷰 6). Ctrl·Alt·Cmd 자체를 누르면 아래에서 고를 수 없는 까닭을 알린다.
+    if (!/^(Control|Alt|Meta|OS)/.test(event.code) && (event.ctrlKey || event.altKey || event.metaKey)) { this.pendingShift = false; return; }
     event.preventDefault();
     if (event.repeat) return;
     // Shift는 뗄 때 붙인다(keyup). 그 사이에 다른 키가 오면 Shift는 붙이지 않는다(Shift+Tab, Shift+E는 Tab·E).

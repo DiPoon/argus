@@ -5,7 +5,7 @@ import { Minimap } from './minimap';
 import { handIcon } from './rps';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
-import { codesOf, keyInput, mouseButtonOf, mouseInput, slotAction, slotOf, type Action } from './keys';
+import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
 import { KeySettings } from './keysettings';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill } from './types';
 
@@ -140,7 +140,7 @@ const welcome = `<main id="welcome" class="welcome" hidden>
       <h2>훈련부터 해 보세요</h2>
       <p>적이 가위바위보처럼 손을 예고합니다. 예고 안에서 이기는 손을 누르면 그 순간 쓰러집니다.</p>
       <p class="welcome-rps">${(['strike', 'block', 'channel'] as const).map(kind => `<span class="skill-${kind}">${handIcon(kind)}${affinityNames[kind]}</span>`).join(' &lt; ')} &lt; <span class="skill-strike">${handIcon('strike')}타격</span></p>
-      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '키보드(<span id="welcome-move"></span>)로 걷고, <span id="welcome-skills"></span>로 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
+      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '키보드(<span id="welcome-move"></span>)로 걷고, <span id="welcome-skills"></span> 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
       <div class="welcome-actions"><button id="tutorial-start" class="primary">훈련 시작 <span>↗</span></button><button id="tutorial-skip" class="secondary">건너뛰고 로비로</button></div>
       <p id="welcome-error" class="error" role="alert"></p>
     </section>
@@ -216,7 +216,8 @@ function showKeys() {
   for (const element of document.querySelectorAll<HTMLElement>('.slot-keys')) element.innerHTML = slotKeys(Number(element.dataset.slot), ' 또는 ');
   if (!touchMode) {
     $('welcome-move').textContent = moveText();
-    $('welcome-skills').textContent = [1, 2, 3].map(slot => firstKey(slotAction(slot))).join('·');
+    // 받아치는 키 셋 뒤의 조사는 마지막 키 이름의 받침으로 고른다(withRo, PR #45 재리뷰 4). "키보드(…)로"의 "로"는 키보드에 붙어 늘 "로"다.
+    $('welcome-skills').textContent = withRo([1, 2, 3].map(slot => firstKey(slotAction(slot))).join('·'));
   }
   if (snapshot) updateUi();
 }
@@ -756,7 +757,9 @@ function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
     const goal = ext ? `탈출 지점 안에서 ${ext.duration}초 버티면 훈련이 끝납니다` : '오른쪽 끝으로 가면 탈출 지점이 보입니다.';
     return step(4, '탈출', [ext ? `${goal} · <em>${extractSeconds(ext.progress)}초</em>` : goal, ...(touchMode ? [] : ['실전에서는 적 시설 셋을 부숴야 탈출이 열립니다.'])], [goal]);
   }
-  const walk = touchMode ? '화면 왼쪽 아래를 누른 채 끌면 걷습니다.' : `${moveActions.map(action => `<kbd>${escape(firstKey(action))}</kbd>`).join('')}로 걷습니다.`;
+  // 걷는 키 뒤의 조사는 마지막(오른쪽으로 걷기) 키 이름의 받침으로 고른다(withRo, PR #45 재리뷰 4).
+  const walk = touchMode ? '화면 왼쪽 아래를 누른 채 끌면 걷습니다.'
+    : `${moveActions.map(action => `<kbd>${escape(firstKey(action))}</kbd>`).join('')}${ro(firstKey('right'))} 걷습니다.`;
   if (p.mana < 1) {
     // 기술마다 드는 마나는 터치 화면에서 빼고 알린다. 기술 버튼마다 적혀 있고, 가장 작은 세로 화면(320×568)에서 한 줄 길면 대원을 덮었다.
     // 다시 채울 때는 캠프 상자의 대기(같은 대원은 18초)와 남은 횟수를 알린다. 상자가 비었는데 "다시 채우세요"만 되풀이하지 않는다(PR #41 리뷰 2).
@@ -1027,30 +1030,62 @@ for (const type of ['pointerup', 'pointercancel'] as const) {
 window.addEventListener('pointermove', event => { if (!fingerLike(event) && event.target !== world?.app.canvas) syncButtons(event.buttons, false); });
 window.addEventListener('blur', clearInput);
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
+// 두 Shift는 한 키다(keys.ts의 codesOf). 키 이벤트의 shiftKey가 거짓이면 어느 Shift도 쥐고 있지 않으므로 둘 다 뗀 것으로 친다. Windows는 두 Shift를
+// 함께 쥐었다 떼면 먼저 뗀 쪽의 keyup을 보내지 않는 것으로 알려져 있어, code마다 따로 지우면 그 Shift가 눌린 채 남아 Shift에 붙은 동작이 계속
+// 눌려 있었다(PR #45 재리뷰 1). 실제 Windows에서는 확인하지 못했다(검증 기록).
+const shiftCodes = codesOf('Shift');
+function forgetShiftUnlessHeld(event: KeyboardEvent) {
+  if (event.shiftKey) return;
+  for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
+}
+// NumLock을 켠 Windows에서 Shift를 쥔 채 숫자판 키를 누르면, Windows가 그 키 앞뒤로 Shift를 뗐다 누른 것처럼 끼워 넣는다. 숫자판 키는 숫자 대신
+// 방향(ArrowUp 등)으로 오고 그때 shiftKey는 거짓이다. 그 숫자판 키를 뗀 직후에 오는 Shift keydown은 새 누름이 아니라 쥐고 있던 Shift다(재리뷰 1).
+// 다른 운영체제(리눅스)는 Shift를 뗐다 누른 것처럼 보내지 않고 숫자판 키의 shiftKey가 참이라 여기에 걸리지 않는다.
+let numpadShift = false;
+let numpadShiftAt = -Infinity;
+const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
 window.addEventListener('keydown', event => {
+  forgetShiftUnlessHeld(event);
+  // 숫자판 키가 방향으로 왔다(NumLock이 켜져 있는데 Shift 때문에 뒤집힘). Windows가 Shift를 뗀 것처럼 끼워 넣은 뒤다.
+  if (numpadDigit(event.code) && event.getModifierState('NumLock') && !event.shiftKey && event.key.length > 1) numpadShift = true;
+  else if (!shiftCodes.includes(event.code)) numpadShift = false;
   // 키 설정 화면이 열린 동안의 키는 그 화면이 받는다(키 고르기, Tab, Esc). 열 때 누르고 있던 입력은 비웠다(onOpen).
   if (!guest || keySettings.isOpen || event.target instanceof HTMLInputElement) return;
+  // Ctrl·Cmd·Alt와 함께 누른 키는 게임 키로 치지 않고 막지도 않는다. 브라우저 단축키(Ctrl+R 새로 고침, Ctrl+F 찾기)다. 막고 누름으로 치면
+  // 1번 칸을 R에 붙인 사람이 Ctrl+R로 새로 고치려다 타격이 나갔다(PR #45 재리뷰 2. 예전에도 Ctrl+S·Ctrl+D가 그랬다).
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  // 포커스가 버튼·링크에 있으면 Enter는 그 버튼을 누르는 키다. Enter를 동작에 붙여도 막지 않는다. 막으면 Space(기본값)와 함께 키보드로
+  // 버튼을 누를 길이 없었다(PR #45 재리뷰 3).
+  if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, a[href]')) return;
   // 동작에 붙은 키의 기본 동작(Space의 스크롤과 버튼 누르기, 방향키의 스크롤 등)을 막는다. 붙지 않은 키는 그대로 둔다.
   const action = keySettings.actionOf(keyInput(event.code));
   if (action) event.preventDefault();
   const pressed = slotOf(action);
-  // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다.
-  const revived = !keys.has(event.code) && event.repeat;
+  // 숫자판 키 때문에 Windows가 끼워 넣은 Shift keydown이다. 쥐고 있던 Shift라 새 누름이 아니다.
+  const fakeShift = shiftCodes.includes(event.code) && numpadShift && event.timeStamp - numpadShiftAt < 100;
+  if (shiftCodes.includes(event.code)) numpadShift = false;
+  // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다. 끼워 넣은 Shift도 같게 본다.
+  const revived = (!keys.has(event.code) && event.repeat) || fakeShift;
   // 살아 있을 때 새로 누른 기술 키만 누름이다. 자동 반복은 새로 누른 것이 아니다. 기술은 누를 때 한 번 시작하므로, 자동 반복으로
   // 들어온 기술 키는 누름으로 치지 않는다. 창이 포커스를 잃어 입력이 비워진 뒤에도 계속 누르고 있던 키는 자동 반복으로만 들어온다.
   // 그 키는 떼었다 다시 눌러야 기술이 나간다. 마우스 버튼도 같다(pointerBaseline). 누름으로 치면 창으로 돌아온 순간 기술이 한 번 나간다.
   // 이 키를 keys에 넣기 전에 부른다. 그 슬롯을 이미 누르고 있던 다른 입력과 겹쳐 누른 것인지를 pressSlot이 가린다.
-  if (pressed > 0 && !event.repeat && me()?.state === 'alive') pressSlot(pressed);
+  if (pressed > 0 && !event.repeat && !fakeShift && me()?.state === 'alive') pressSlot(pressed);
   keys.add(event.code);
   // 살아 있지 않을 때 누른 기술 키는 다시 눌러야 한다. 살아 있을 때 새로 누르면(자동 반복이 아니면) 다시 쓸 수 있다.
   // 자동 반복으로 되살아난 기술 키도 다시 눌러야 한다. 누르고 있는 것으로 치면, 같은 슬롯의 다른 입력(마우스)으로 짧게 낸
   // 기술의 기운을 그 키가 최대 시간까지 이어 준다(PR #28 리뷰 4번).
   if (pressed > 0 && (me()?.state !== 'alive' || revived)) staleKeys.add(event.code);
   else if (pressed > 0 && !event.repeat) staleKeys.delete(event.code);
-  if (event.repeat) return;
+  if (event.repeat || fakeShift) return;
   if (action === 'map' && world) world.overview = !world.overview;
 });
-window.addEventListener('keyup', event => { keys.delete(event.code); staleKeys.delete(event.code); });
+window.addEventListener('keyup', event => {
+  keys.delete(event.code);
+  staleKeys.delete(event.code);
+  forgetShiftUnlessHeld(event);
+  if (numpadShift && numpadDigit(event.code)) numpadShiftAt = event.timeStamp;
+});
 // 이동 조이스틱: 왼쪽 아래를 누르면 그 자리가 가운데가 되고, 끄는 방향으로 걷는다. 가운데의 작은 흔들림은 멈춤으로 본다.
 // 이동은 키보드처럼 늘 같은 빠르기로 한다. 서버는 길이 1보다 짧은 이동을 그만큼 느리게 걷게 하므로 길이를 1로 맞춘다.
 const stickRadius = 56, stickDeadZone = 10;
