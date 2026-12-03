@@ -34,6 +34,8 @@ internal static class Program
         app.MapGet("/health", Health);
         app.MapPost("/api/rooms", CreateRoom).RequireRateLimiting("entry");
         app.MapPost("/api/rooms/{code}/join", JoinRoom).RequireRateLimiting("entry");
+        // 연결 없이 나가기를 알린다. 방을 만들거나 자리를 차지하지 않으므로 분대 상태 조회와 같은 한도를 쓴다.
+        app.MapPost("/api/rooms/{code}/leave", LeaveRoom).RequireRateLimiting("squad");
         // 분대 주소(이슈 #46). 들어가기는 방 만들기·참가와 같은 제한을 받고, 로비가 되풀이해 묻는 상태는 따로 센다.
         app.MapPost("/api/squads/status", GetSquadStatus).RequireRateLimiting("squad");
         app.MapPost("/api/squads/enter", EnterSquad).RequireRateLimiting("entry");
@@ -162,6 +164,13 @@ internal static class Program
             return Results.Json(guest);
         }
         return EntryError(failure);
+    }
+
+    // 연결 없이 작전에서 나간다고 알린다(재접속을 기다리는 동안 누른 나가기). 답은 늘 204다. 토큰이 맞는지는 알려 주지 않는다.
+    private static IResult LeaveRoom(string code, LeaveRequest request, RoomHost host)
+    {
+        host.MarkLeft(code, request.Token);
+        return Results.NoContent();
     }
 
     // 분대 주소로 분대의 지금 작전을 묻는다. 비밀은 답에 담지 않는다. 진행 중인 작전이 없으면 {"operation":null}이다.

@@ -347,6 +347,17 @@ public sealed class EntryRequest
     }
 }
 
+// 연결 없이 작전에서 나간다는 알림이다(POST /api/rooms/{code}/leave). 그 방에 남긴 대원의 복구 토큰을 본문으로 받는다(주소에 남기지 않는다).
+public sealed class LeaveRequest
+{
+    public string? Token { get; }
+
+    public LeaveRequest(string? token)
+    {
+        Token = token;
+    }
+}
+
 // 방 만들기와 참가가 실패한 이유다. HTTP 처리가 이 값으로 상태 코드와 안내를 고른다.
 public enum EntryFailure
 {
@@ -690,13 +701,49 @@ public sealed class RoomHost : BackgroundService
             failure = EntryFailure.Unavailable;
             return null;
         }
-        // 그 방에 남겨 둔 대원이 있으면 그 대원으로 돌아간다. 가득 찬 방이어도 그렇다. 한 사람이 두 자리를 차지하지 않는다.
-        Guest? back = Rejoin(room, request.Token);
-        if (back != null)
+        if (room.Squad == null)
         {
-            return back;
+            // 그 방에 남겨 둔 대원이 있으면 그 대원으로 돌아간다. 가득 찬 방이어도 그렇다. 한 사람이 두 자리를 차지하지 않는다.
+            Guest? back = Rejoin(room, request.Token);
+            if (back != null)
+            {
+                return back;
+            }
+            return JoinRoom(room, request, out failure);
         }
-        return JoinRoom(room, request, out failure);
+        // 분대의 방이다. 분대의 작전에 들어가는 길(EnterSquad)과 같은 분대 잠금 안에서 정한다. 잠그지 않으면 모두 떠난 작전을 바꾸는(replace) 요청이
+        // 그 작전에 아무도 없는 것을 본 뒤 새 방을 만드는 사이에 방 코드로 그 방에 들어온 사람이, 분대가 새 작전으로 옮겨 간 뒤 떠난 몸만 선 방에
+        // 혼자 남았다(PR #48 4차 리뷰 1). 차례는 분대 잠금 → 방 잠금 그대로다.
+        lock (SquadGate(room.Squad))
+        {
+            Guest? back = Rejoin(room, request.Token);
+            if (back != null)
+            {
+                return back;
+            }
+            return JoinRoom(SquadFollow(room), request, out failure);
+        }
+    }
+
+    // 방 코드로 새로 들어오는 분대의 방이 이미 분대가 떠난 방이면(분대가 다른 작전으로 옮겼고, 그 방은 끝났거나 모두 나가기로 떠남) 분대의 지금 작전을 돌려준다.
+    // 그 밖에는 그 방이다. 분대 잠금 안에서 부른다. 잠금만으로는 차례가 정해질 뿐이라, 바꾸기가 먼저 끝나면 뒤에 온 사람(끝난 작전의 next를
+    // 따라온 방 코드 참가자)은 여전히 떠난 방에 혼자 들어갔다. 분대의 다음 작전까지 따라오는 것은 방 코드를 아는 사람에게 허락한 범위다(authority.md).
+    // 자기 몸으로 돌아가는 길(Rejoin)은 이보다 먼저 본다. 사람이 고른 그 방의 자기 몸이다.
+    private Room SquadFollow(Room room)
+    {
+        Room? current = SquadRoom(room.Squad!);
+        if (current == null || current == room)
+        {
+            return room;
+        }
+        lock (room.Gate)
+        {
+            if (IsRegistered(room) && room.Match.Phase != "ended" && CountPresent(room) > 0)
+            {
+                return room;
+            }
+        }
+        return current;
     }
 
     // 찾은 방에 참가한다. 방이 지워졌거나, 가득 찼거나, 끝났으면 Unavailable이다.
@@ -980,6 +1027,28 @@ public sealed class RoomHost : BackgroundService
             }
         }
         return present;
+    }
+
+    // 연결 없이 나가기를 알린다(POST /api/rooms/{code}/leave). 연결이 끊겨 재접속을 기다리는 동안 "작전에서 나가기"를 누르면 leave 메시지를 보낼
+    // 연결이 없어, 그 작전이 재접속 유예 동안 있는 대원 하나로 남았다(PR #48 4차 리뷰 3). 그 방의 토큰이 아니면 아무 일도 하지 않는다.
+    public void MarkLeft(string code, string? token)
+    {
+        if (token == null || !_rooms.TryGetValue(code.ToUpperInvariant(), out Room? room))
+        {
+            return;
+        }
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room))
+            {
+                return;
+            }
+            if (!room.Tokens.TryGetValue(token, out Player? player) || !room.Match.Players.Contains(player))
+            {
+                return;
+            }
+            room.LeftPlayers.Add(player.Id);
+        }
     }
 
     // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림은 버린다.
