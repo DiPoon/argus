@@ -455,6 +455,44 @@ test('the next operation on the result screen starts a new one instead of joinin
   } finally { await first.close(); await second.close(); }
 });
 
+test('a member by room code keeps the next operation when going to the lobby from the result screen, and an old code brings them back to the same member', async ({ browser, baseURL }) => {
+  // 브라우저 둘이 작전 둘을 지나므로 오래 걸린다.
+  test.slow();
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    // 방 코드로 들어오는 사람은 자기 분대가 따로 있다. 로비의 주된 버튼은 그 분대를 가리킨다.
+    const charlie = await second.newPage();
+    await charlie.goto(linkOf(baseURL, newSquadSecret()));
+    await expect(charlie.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await joinByCode(charlie, room, 'Charlie');
+    await deployAtCamp(alpha);
+    for (const page of [alpha, charlie]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).not.toHaveText('------');
+    const next = await alpha.locator('#room-code').innerText();
+    await expect(charlie.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+    // 장비를 바꾸려고 로비로 간다. 로비는 받은 다음 작전의 참가를 앞세운다. 남기지 않았을 때는 그 방으로 갈 길이 없었다(PR #48 5차 리뷰 2).
+    await charlie.locator('#result-lobby').click();
+    await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(charlie.locator('#join')).toHaveText(`${next} 방에 참가 ↗`);
+    await charlie.locator('#join').click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+    // 그 작전에서 나가기로 나온 뒤, 끝난 작전의 옛 코드로 다시 참가한다. 서버가 분대의 지금 작전으로 옮기고, 거기 남긴 자기 대원으로 돌아간다.
+    // 새 대원이 되면 한 사람이 두 자리를 차지했다(5차 리뷰 3).
+    await charlie.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await charlie.getByLabel('방 코드').fill(room);
+    await charlie.getByRole('button', { name: '참가', exact: true }).click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    await expect(charlie.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(charlie.locator('#toast div').filter({ hasText: '옮겨 간' })).toHaveText(`분대가 옮겨 간 작전 ${next}에 들어왔습니다`);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+  } finally { await first.close(); await second.close(); }
+});
+
 test('leaving while the connection is down still tells the server, so the operation counts as everyone left', async ({ page }) => {
   // 페이지와 서버 사이의 WebSocket을 가운데서 잇다가 끊는다. 끊은 뒤의 재접속은 받지 않는다.
   let down = false;
