@@ -454,7 +454,8 @@ const testLayout = new URLSearchParams(location.search).get('layout');
 // code가 있으면 그 방에 참가하고, tutorial이면 튜토리얼 방을 만든다(코드는 받지 않는다). 둘 다 아니면 분대의 작전에 들어간다(이슈 #46).
 // 분대의 작전이 있으면 참가하고 없으면 새로 시작한다. replace는 로비가 본, 아무도 없는 분대의 작전이다. 그 작전을 두고 새로 시작한다.
 // squadSecret을 주면 브라우저가 기억하는 분대 대신 그 분대로 들어간다(결과 화면의 다음 작전. 이 탭이 그 방에 들어갈 때 쓴 분대다).
-async function enter(code?: string, tutorial = false, replace?: string, squadSecret?: string) {
+// fromResult면 결과 화면의 다음 작전이다. 로비처럼 분대의 지금 작전을 먼저 묻고, 모두 떠난 작전이면 그 작전을 두고 새로 시작한다(replace).
+async function enter(code?: string, tutorial = false, replace?: string, squadSecret?: string, fromResult = false) {
   if (connecting) return;
   // 입력란에 친 코드도 초대 링크로 받은 코드와 같은 함수로 맞춘다(invite.ts). 서버가 쓰지 않는 글자(I·O·0·1)가 있으면 보내지 않는다.
   const inputCode = code === undefined ? undefined : normalizeRoomCode(code);
@@ -476,6 +477,12 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     // 분대의 작전은 분대 잠금 안에서 정하므로, 로비가 본 몇 초 묵은 작전(squadOp)으로 클라이언트가 정하면 분대가 옮겨 간 뒤에도 옛 작전의
     // 몸으로 돌아갔다(PR #48 재리뷰 3). 방 코드로 돌아갈 때도 서버를 거친다. 서버가 그 대원의 나간 표시를 곧바로 지워, 접속하기 전에도
     // 그 작전이 모두 떠난 작전으로 보이지 않는다. 클라이언트가 곧바로 접속하면 그 사이에 다른 분대원의 바꾸기가 통과했다(PR #48 3차 리뷰 1).
+    // 결과 화면의 다음 작전은 분대 상태를 보지 않고 들어가, 분대의 지금 작전이 모두 떠난 작전이면 떠난 몸만 선 지도에 혼자 들어갔고,
+    // 떠난 몸으로 가득 찼으면 409였다. 로비라면 같은 상태에서 새 작전을 시작한다(PR #48 4차 리뷰 2). 답을 받지 못하면 예전처럼 그냥 들어간다.
+    if (fromResult && squadEntry && replace === undefined) {
+      const op = await askSquad(squad!);
+      if (op && op.present === 0) replace = op.room;
+    }
     const left = leftEntry();
     const mine = left?.guest ?? savedGuest();
     const token = mine && (squadEntry || mine.room === inputCode) ? mine.token : undefined;
@@ -518,6 +525,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     // 서버가 남겨 둔 그 대원을 돌려줬다. 방금 나온 작전의 몸이면 로비에서 고친 호출명과 장비는 쓰지 않는다. 그렇다고 알린다.
     const back = mine !== undefined && guest.token === mine.token;
     if (back && left !== undefined) toast('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    // 방 코드로 들어가려던 분대의 방을 분대가 이미 떠났으면 서버가 분대의 지금 작전에 넣는다(4차 리뷰 1). 다른 방에 든 것을 알린다.
+    if (inputCode !== undefined && guest.room !== inputCode) toast(`분대가 옮겨 간 작전 ${guest.room}에 들어왔습니다`);
     // 들어갔다. 방금 나온 방의 대원으로 돌아갈 일은 이제 없다(돌아갔거나 다른 방이다).
     sessionStorage.removeItem(leftKey);
     // 훈련을 시작하면 마친 것으로 적는다. 중간에 나가거나 창을 닫아도 다음 방문은 로비다(로비의 훈련 버튼으로 다시 할 수 있다).
@@ -575,6 +584,16 @@ function renderSquad() {
   const armed = performance.now() < newSquadArmedUntil;
   $('new-squad').hidden = secret === undefined;
   $('new-squad').textContent = armed ? (touchMode ? '다시 눌러 확인' : '한 번 더 누르면 새 분대를 만듭니다') : touchMode ? '새 분대' : '새 분대 만들기';
+}
+
+// 그 분대의 지금 작전을 한 번 묻는다. 답을 받지 못하면(제한, 서버 오류, 시간 제한) undefined다. 결과 화면의 다음 작전이 쓴다.
+async function askSquad(secret: string): Promise<SquadOperation | null | undefined> {
+  const abort = new AbortController();
+  const limit = window.setTimeout(() => abort.abort(), squadAskMilliseconds);
+  try {
+    const response = await fetch('/api/squads/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ squad: secret }), signal: abort.signal });
+    return response.ok ? (await response.json() as SquadStatus).operation : undefined;
+  } catch { return undefined; } finally { window.clearTimeout(limit); }
 }
 
 // 분대 상태를 묻는다. 로비가 보이는 동안 5초마다 다시 묻는다. 묻는 것은 참가가 아니라 서버의 참가 제한을 먹지 않는다.
@@ -1160,7 +1179,11 @@ $('deploy').addEventListener('click', () => {
 $('leave').addEventListener('click', () => {
   const left = guest && tutorialRoom !== guest.room && !(snapshot?.room === guest.room && snapshot.phase === 'ended') ? guest : undefined;
   const squad = left && squadRoom?.room === left.room ? squadRoom.squad : undefined;
+  // 연결이 끊겨 재접속을 기다리는 동안이면 leave() 안의 leave 메시지가 가지 않는다. HTTP로 알린다. 알리지 않으면 그 작전이 재접속 유예 동안
+  // 있는 대원 하나로 남아, 다른 분대원이 아무도 없는 작전에 들어갔다(PR #48 4차 리뷰 3). 창을 닫은 것과 달리 사람이 나가겠다고 누른 경우다.
+  const quiet = guest && socket?.readyState !== WebSocket.OPEN ? guest : undefined;
   leave();
+  if (quiet) void fetch(`/api/rooms/${quiet.room}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: quiet.token }), keepalive: true }).catch(() => { /* 알리지 못하면 재접속 유예가 끝날 때 빠진다. */ });
   if (left) sessionStorage.setItem(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at: Date.now() }));
 });
 // 버그 제보는 누른 순간의 틱을 서버 기록에 찍는다. 내용은 그 뒤에 화면 안 입력란으로 받아 그 제보에 덧붙인다.
@@ -1194,7 +1217,7 @@ $('again').addEventListener('click', () => {
   const training = room !== undefined && tutorialRoom === room;
   leave();
   if (training) return;
-  if (squad !== undefined) void enter(undefined, false, undefined, squad);
+  if (squad !== undefined) void enter(undefined, false, undefined, squad, true);
   else if (next !== undefined) void enter(next);
 });
 $('result-lobby').addEventListener('click', leave);

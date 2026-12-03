@@ -50,5 +50,9 @@ export function rememberedSquad(): string | undefined {
 
 export function rememberSquad(secret: string) {
   remembered = secret;
-  try { localStorage.setItem(squadKey, secret); } catch { /* 이 페이지에서만 기억한다. */ }
+  try { localStorage.setItem(squadKey, secret); } catch {
+    // 이 페이지에서만 기억한다. 쓰지 못했으면(저장 용량 초과 등) 저장소의 옛 분대를 지운다. 남겨 두면 rememberedSquad가 그것을 먼저 돌려줘,
+    // 새 분대를 만들거나 받은 링크를 열어도 옛 분대에 남았다(PR #48 4차 리뷰 4).
+    try { localStorage.removeItem(squadKey); } catch { /* 저장소를 아예 쓸 수 없는 창이면 읽기도 실패해 이 페이지 값을 쓴다. */ }
+  }
 }
