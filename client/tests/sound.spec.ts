@@ -475,6 +475,27 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect(await count(start, 520)).toBe(1);
   await settle();
 
+  // 한 입력 간격에 2번, 3번 일곱 번, 다시 2번을 눌렀다(합성 키). 넘친 맨 앞의 2번은 버려지지만 뒤의 2번이 같은 입력에 실려, 서버의 2번 누름은
+  // 하나이고 확인음도 하나다. 넘친 누름을 버린 뒤에 같은 간격의 거듭 누름인지 보았을 때는 뒤의 2번이 자리를 하나 더 만들어 확인음이 둘 났다
+  // (PR #42 리뷰, fc340bd).
+  scene(2.5, pressed => ({
+    done: pressed(2).length > 0,
+    presses: [...pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })), ...pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const }))],
+  }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await page.evaluate(() => {
+    const tap = (code: string) => { for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code, key: code.slice(-1) })); };
+    tap('Digit2');
+    for (let i = 0; i < 7; i++) tap('Digit3');
+    tap('Digit2');
+  });
+  await expect.poll(() => wire.inputs.some(input => input.pressed.length === 8 && input.pressed.at(-1) === 2 && input.pressed.indexOf(2) === 7)).toBe(true);
+  await expect.poll(() => count(start, 520)).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await count(start, 520)).toBe(1);
+  await settle();
+
   // 2번을 쥐고 기다리다가 시작했는데, 그 소식이 오기 전에 2번을 떼었다 다시 눌렀다. 뒤의 누름은 방금 시작한 2번 뒤에서 기다렸다가 시작한다.
   // 서버의 누름이 둘이라 확인음도 둘이다. 슬롯마다 자리 하나만 두었을 때는 뒤의 누름이 자리를 받지 못해 소리를 잃었다(PR #42 리뷰, 5dd28f0).
   let first = -1;
@@ -523,6 +544,61 @@ test('a skill pressed behind another one sounds by what the server says happened
   await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
   expect((await heardSince(start)).blocked).toBe(false);
   wire.release();
+  await settle();
+
+  // 쉬는 중에 3번을 톡 눌러 바로 확인음이 났고, 다음 입력에 3번을 또 톡 눌렀다. 두 입력이 서버의 한 틱 전에 함께 닿아(휴대폰에서 입력이 몰려 옴)
+  // 서버는 앞 누름을 뒤 누름이 대신했다고(replaced) 알리고 뒤 누름으로 기술을 한 번 시작한다. 확인음은 바로 낸 하나뿐이다. 바로 낸 누름의 자리를
+  // 두지 않았을 때는 뒤 누름의 started로 확인음이 하나 더 났다(PR #42 리뷰, fc340bd). 두 결과를 알린 스냅샷을 몇 번 보낸 뒤에 센다.
+  let told = 0;
+  scene(2.5, pressed => {
+    const seqs = pressed(3);
+    if (seqs.length < 2) return { done: true, waiting: seqs.length > 0 ? [3] : [] };
+    told++;
+    return { done: true, presses: [{ seq: seqs[0], slot: 3, result: 'replaced' }, { seq: seqs[1], slot: 3, result: 'started' }] };
+  });
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentThrees = pressesOf(3).length;
+  await page.keyboard.press('Digit3');
+  await expect.poll(() => pressesOf(3).length).toBe(sentThrees + 1);
+  expect(await count(start, 700)).toBe(1);
+  await page.keyboard.press('Digit3');
+  await expect.poll(() => pressesOf(3).length).toBe(sentThrees + 2);
+  await expect.poll(() => told).toBeGreaterThan(3);
+  await page.waitForTimeout(200);
+  expect(await count(start, 700)).toBe(1);
+  expect((await heardSince(start)).blocked).toBe(false);
+  await settle();
+
+  // 새 연결이 막 열리는 사이에(연결이 아직 CONNECTING) 3번을 눌렀고, 다음 입력을 보낼 때는 열려 있어 그 누름이 서버에 닿았다. 소리는 보낼 때와
+  // 서버의 결과로 정하므로 확인음이고 막힌 소리는 없다. 누른 순간에 연결을 보고 막힌 소리를 냈을 때는 막힌 소리 뒤에 기술이 나갔다
+  // (PR #42 리뷰, fc340bd). 연결 상태는 누르는 동안만 CONNECTING으로 보이게 한다. Playwright의 routeWebSocket이 넣는 대역은 readyState를
+  // 연결마다 자기 속성으로 두므로, 입력을 보내는 연결을 send에서 잡아 그 연결의 값만 바꾼다.
+  scene(2.5, pressed => ({ done: true, presses: pressed(3).map(seq => ({ seq, slot: 3, result: 'started' as const })) }));
+  await page.evaluate(() => {
+    const live = window as unknown as { liveSocket?: WebSocket };
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (this: WebSocket, ...data: Parameters<WebSocket['send']>) { live.liveSocket = this; send.apply(this, data); };
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { liveSocket?: WebSocket }).liveSocket !== undefined)).toBe(true);
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentOpening = pressesOf(3).length;
+  await page.evaluate(() => {
+    const socket = (window as unknown as { liveSocket: WebSocket }).liveSocket;
+    const own = Object.getOwnPropertyDescriptor(socket, 'readyState');
+    Object.defineProperty(socket, 'readyState', { configurable: true, get: () => WebSocket.CONNECTING });
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3', key: '3' }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit3', key: '3' }));
+    } finally {
+      if (own) Object.defineProperty(socket, 'readyState', own);
+      else delete (socket as unknown as { readyState?: number }).readyState;
+    }
+  });
+  await expect.poll(() => pressesOf(3).length).toBe(sentOpening + 1);
+  await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
+  expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
   // 2번을 쥐고 기다리는 동안 작전이 끝났다. 기다리던 누름은 소리 없이 버린다(작전 종료 뒤에는 서버가 누름을 받지 않는다, PR #42 리뷰 f6aa71e).
