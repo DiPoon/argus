@@ -365,8 +365,8 @@ test('a skill pressed behind another one sounds by what the server says happened
   await page.waitForTimeout(400);
   let start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit2');
-  await page.waitForTimeout(800);
-  expect(await heardSince(start)).toEqual({ blocked: true, confirmed: [] });
+  await expect.poll(async () => (await heardSince(start)).blocked).toBe(true);
+  expect((await heardSince(start)).confirmed).toEqual([]);
   await settle();
 
   // 앞 기술 중에 2번을 톡 눌렀는데, 서버에서는 앞 기술이 완벽 대응으로 일찍 끝나 2번이 바로 시작했다. 확인음이다. 누른 순간의 예측으로 시각을
@@ -375,8 +375,8 @@ test('a skill pressed behind another one sounds by what the server says happened
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit2');
-  await page.waitForTimeout(800);
-  expect(await heardSince(start)).toEqual({ blocked: false, confirmed: [520] });
+  await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([520]);
+  expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
   // 3번을 쥐고 기다린다. 서버가 기다리는 누름으로 알리는 동안은 소리가 없고, 시작했다고 알리면 확인음이다. 알리는 때는 검사가 정한다(시각으로
@@ -407,10 +407,14 @@ test('a skill pressed behind another one sounds by what the server says happened
   });
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
+  const sentTwice = pressesOf(2).length;
+  // 두 누름이 다른 입력에 실렸는지 먼저 본다. 느린 기계에서 시간만 기다리면 같은 입력에 실려 다른 장면이 된다.
   await page.keyboard.press('Digit2');
-  await page.waitForTimeout(150);
+  await expect.poll(() => pressesOf(2).length).toBe(sentTwice + 1);
   await page.keyboard.press('Digit2');
-  await page.waitForTimeout(800);
+  await expect.poll(() => pressesOf(2).length).toBe(sentTwice + 2);
+  await expect.poll(() => count(start, 520)).toBe(1);
+  await page.waitForTimeout(500);
   expect(await count(start, 520)).toBe(1);
   expect((await heardSince(start)).blocked).toBe(false);
   await settle();
@@ -442,6 +446,29 @@ test('a skill pressed behind another one sounds by what the server says happened
   });
   await page.waitForTimeout(300);
   expect(pressesOf(2)).toHaveLength(sentBefore);
+  await page.keyboard.press('Digit2');
+  await expect.poll(() => count(start, 520)).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await count(start, 520)).toBe(1);
+  await settle();
+
+  // 한 입력 간격에 2번을 누른 뒤 3번을 여덟 번 눌렀다(합성 키). 입력 하나에는 누름이 여덟까지라 맨 앞의 2번이 버려져 서버에 가지 않는다. 다시
+  // 2번을 누르면 서버의 2번 누름은 그것 하나라 확인음도 하나다. 버린 누름의 자리를 남겼을 때는 뒤 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰,
+  // 54e1a01).
+  scene(2.5, pressed => ({
+    done: pressed(2).length > 0,
+    presses: [...pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })), ...pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const }))],
+  }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentTwos = pressesOf(2).length;
+  await page.evaluate(() => {
+    const tap = (code: string) => { for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code, key: code.slice(-1) })); };
+    tap('Digit2');
+    for (let i = 0; i < 8; i++) tap('Digit3');
+  });
+  await expect.poll(() => wire.inputs.some(input => input.pressed.length === 8 && input.pressed.every(slot => slot === 3))).toBe(true);
+  expect(pressesOf(2)).toHaveLength(sentTwos);
   await page.keyboard.press('Digit2');
   await expect.poll(() => count(start, 520)).toBe(1);
   await page.waitForTimeout(500);
