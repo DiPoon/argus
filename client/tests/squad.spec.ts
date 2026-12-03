@@ -317,6 +317,71 @@ test('leaving a running squad operation and joining it again returns to the same
   } finally { await first.close(); await second.close(); }
 });
 
+test('a member whose lobby still shows an operation the squad has left joins the squad\'s current one, not the old member there', async ({ browser, baseURL }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    // 둘 다 나온다. 아무도 없는 작전이고, 둘 다 그 작전에 나왔던 대원을 남겨 두었다.
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await bravo.getByRole('button', { name: /작전에서 나가기/ }).click();
+    for (const page of [alpha, bravo]) await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음', { timeout: 10000 });
+    // B의 로비는 더 묻지 못한다(답을 받지 못한 물음은 아는 상태를 그대로 둔다). 그 사이 A가 아무도 없는 작전을 두고 새 작전을 시작한다.
+    await bravo.route('**/api/squads/status', route => route.abort());
+    const fresh = await enterSquad(alpha, 'Alpha');
+    expect(fresh).not.toBe(room);
+    // B의 로비는 아직 옛 작전을 보인다. 남은 작전에 참가를 누르면 옛 작전의 몸으로 돌아가지 않고 분대의 지금 작전에 들어가 A와 만난다.
+    // 로비가 본 작전으로 클라이언트가 정했을 때는 아무도 없는 옛 작전에 혼자 들어갔다(PR #48 재리뷰 3).
+    await expect(bravo.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    await bravo.locator('#squad-rejoin').click();
+    await expect(bravo.locator('#room-code')).toHaveText(fresh);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+    await expect(bravo.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveCount(0);
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a squad link pasted into an open tab switches the squad at once and leaves the address bar, without pulling the tab out of its operation', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(quietRoom);
+    const room = await enterSquad(page, 'Alpha');
+    const old = (await secretOf(page))!;
+    // 작전 중에 다른 분대의 링크를 주소창에 붙여 넣는다. # 뒤만 바뀌어 페이지를 다시 읽지 않는다(hashchange).
+    // 처음 열 때만 읽었을 때는 아무 일도 없고 비밀이 주소창에 남았다(PR #48 재리뷰 2). 작전은 그대로이고, 바뀐 분대는 로비에서 쓴다.
+    const other = newSquadSecret();
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, other);
+    await expect(page.locator('#toast div').filter({ hasText: '받은 링크의 분대로' })).toHaveText('받은 링크의 분대로 바꿨습니다 · 로비에서 시작하는 작전부터');
+    expect(await secretOf(page)).toBe(other);
+    expect(new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#operation')).toBeVisible();
+    await expect(page.locator('#room-code')).toHaveText(room);
+    await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+
+    // 로비에서 옛 분대의 링크를 붙여 넣으면 다음 물음(5초)을 기다리지 않고 곧바로 그 분대를 묻는다.
+    const asked = page.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad === old, { timeout: 2500 });
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, old);
+    await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    await asked;
+    expect(await secretOf(page)).toBe(old);
+    expect(new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음', { timeout: 10000 });
+    await expect(page.locator('#squad-rejoin')).toBeVisible();
+
+    // 모양이 틀린 링크는 알리고 주소에서 뺀다. 기억하던 분대는 그대로다.
+    await page.evaluate(() => { location.hash = 'squad=short'; });
+    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    expect(new URL(page.url()).hash).toBe('');
+    expect(await secretOf(page)).toBe(old);
+  } finally { await context.close(); }
+});
+
 test('the next operation on the result screen follows the squad this tab entered, even after another tab switched squads', async ({ browser, baseURL }) => {
   const [first, second] = await newContexts(browser, 2);
   try {
