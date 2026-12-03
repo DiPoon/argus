@@ -225,6 +225,11 @@ public sealed class Room
     // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
     // 늦은 때부터 센다. 방 잠금 안에서 읽고 쓴다.
     public DateTime? EndedAt { get; set; }
+    // "작전에서 나가기"로 나온 대원의 id다(클라이언트의 leave 메시지, RoomHost.MarkLeft). 분대의 작전에 지금 있는 대원을 셀 때 뺀다(RoomHost.CountPresent).
+    // 연결이 끊긴 것만으로는 넣지 않는다. 망이 바뀌어 잠깐 끊긴 대원은 곧 돌아오므로 그 작전은 아직 모두 떠난 작전이 아니다(PR #48 3차 리뷰 2).
+    // 그 대원이 다시 접속하거나(Attach) 그 대원으로 돌아가면(Rejoin) 뺀다. 들어 있는지만 보고 순회하지 않는다. 게임 진행에 쓰지 않아 기록하지 않는다.
+    // 방 잠금 안에서 읽고 쓴다.
+    public HashSet<string> LeftPlayers { get; } = new HashSet<string>();
 
     // RoomHost가 비밀 시드로 만든 Match를 받는다. 검사는 시드를 정해 만든 Match를 넘긴다.
     public Room(Match match, string? address)
@@ -321,12 +326,16 @@ public sealed class EntryRequest
     public string[]? Slots { get; }
     // 방을 만들 때 고르는 맵이다. 비어 있으면 생성 작전이다. 참가할 때는 쓰지 않는다.
     public string? Layout { get; }
+    // 방 코드로 참가할 때, 이 사람이 그 방에 남겨 둔 대원의 복구 토큰이다(작전에서 나온 탭). 그 대원이 아직 있으면 새로 참가하지 않고
+    // 그 대원을 돌려준다(RoomHost.Rejoin, PR #48 3차 리뷰 1). 방을 만들 때는 쓰지 않는다. 분대의 작전은 SquadEntry.Token으로 받는다.
+    public string? Token { get; }
 
-    public EntryRequest(string? name, string[]? slots = null, string? layout = null)
+    public EntryRequest(string? name, string[]? slots = null, string? layout = null, string? token = null)
     {
         Name = name;
         Slots = slots;
         Layout = layout;
+        Token = token;
     }
 
     public bool Valid
@@ -380,7 +389,7 @@ public sealed class RoomHost : BackgroundService
     // 서버 전체에 동시에 둘 수 있는 방 수다.
     public const int MaxRooms = 32;
     // 한 주소가 동시에 가질 수 있는 방 수다. 방을 만들고 접속을 붙잡아 두는 방법으로 몇 개 주소만으로
-    // 방 32개 상한을 채우지 못하게 한다. 끝난 방도 마지막 대원이 나간 뒤 약 2분(재접속 유예) 동안 남으므로
+    // 방 32개 상한을 채우지 못하게 한다. 끝난 방도 끝난 때와 마지막 연결 해제 가운데 늦은 때부터 30초(Room.EndedRoomGrace) 남으므로
     // 혼자 여러 판을 연달아 해도 걸리지 않을 만큼은 둔다.
     public const int MaxRoomsPerAddress = 4;
     // 방 수 확인과 자리 예약, 방 등록이 따로 일어나면 동시 요청으로 상한을 넘을 수 있으므로 함께 잠근다.
@@ -681,6 +690,12 @@ public sealed class RoomHost : BackgroundService
             failure = EntryFailure.Unavailable;
             return null;
         }
+        // 그 방에 남겨 둔 대원이 있으면 그 대원으로 돌아간다. 가득 찬 방이어도 그렇다. 한 사람이 두 자리를 차지하지 않는다.
+        Guest? back = Rejoin(room, request.Token);
+        if (back != null)
+        {
+            return back;
+        }
         return JoinRoom(room, request, out failure);
     }
 
@@ -900,15 +915,11 @@ public sealed class RoomHost : BackgroundService
             {
                 return new SquadStatus(null);
             }
-            int present = 0;
+            int present = CountPresent(room);
             int fighting = 0;
             for (int i = 0; i < room.Match.Players.Count; i++)
             {
                 Player player = room.Match.Players[i];
-                if (player.Connected || player.AwaitingFirstConnection)
-                {
-                    present++;
-                }
                 if (player.Connected && (player.State == "alive" || player.State == "deploying"))
                 {
                     fighting++;
@@ -945,21 +956,42 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    // 지금 방에 있는 대원 수다. 접속해 있거나, 막 참가해 접속을 기다리는 대원이다. 연결이 끊겨 복구를 기다리는 대원은 세지 않는다.
+    // 지금 방에 있는 대원 수다. 바꾸기(replace)의 판단과 로비의 present가 같은 셈을 쓴다.
     private int Present(Room room)
     {
         lock (room.Gate)
         {
-            int present = 0;
-            for (int i = 0; i < room.Match.Players.Count; i++)
+            return CountPresent(room);
+        }
+    }
+
+    // "작전에서 나가기"로 나오지 않은 대원을 모두 센다. 접속해 있거나, 막 참가해 접속을 기다리거나, 연결이 끊겨 돌아오기를 기다리는 대원이다.
+    // 연결만 보면 혼자 싸우던 대원이 망이 바뀌어 몇 초 끊긴 사이에 그 작전이 모두 떠난 작전으로 보여, 다른 분대원이 새 작전으로 바꿔
+    // 분대가 갈라졌다(PR #48 3차 리뷰 2). 나가기 없이 창을 닫은 대원도 재접속 유예가 끝날 때까지 센다. 돌아올지 서버가 알 수 없어서다.
+    // 방 잠금 안에서 부른다.
+    private static int CountPresent(Room room)
+    {
+        int present = 0;
+        for (int i = 0; i < room.Match.Players.Count; i++)
+        {
+            if (!room.LeftPlayers.Contains(room.Match.Players[i].Id))
             {
-                Player player = room.Match.Players[i];
-                if (player.Connected || player.AwaitingFirstConnection)
-                {
-                    present++;
-                }
+                present++;
             }
-            return present;
+        }
+        return present;
+    }
+
+    // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림은 버린다.
+    public void MarkLeft(Room room, Player player, Peer peer)
+    {
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room) || player.Connection != peer.Connection)
+            {
+                return;
+            }
+            room.LeftPlayers.Add(player.Id);
         }
     }
 
@@ -972,8 +1004,10 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    // 분대의 지금 작전에 rejoin 토큰의 대원이 아직 있으면 그 대원의 참가 정보를 돌려준다. 없거나(유예가 끝나 빠짐, 다른 작전의 토큰,
-    // 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원도 기록도 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
+    // 그 방(분대의 지금 작전이나 방 코드로 고른 방)에 rejoin 토큰의 대원이 아직 있으면 그 대원의 참가 정보를 돌려준다. 없거나(유예가 끝나 빠짐,
+    // 다른 작전의 토큰, 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원의 상태와 기록은 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
+    // 나간 표시만 지워, 접속(hello)이 닿기 전에도 그 대원을 있는 대원으로 센다. 지우지 않으면 돌아가는 사이에 그 작전이 모두 떠난 작전으로 보여
+    // 거의 같은 때 누른 다른 분대원의 바꾸기가 통과해 분대가 갈라졌다(PR #48 3차 리뷰 1). 새 참가(JoinRoom)가 곧바로 세는 것과 같다.
     private Guest? Rejoin(Room room, string? rejoin)
     {
         if (rejoin == null)
@@ -990,6 +1024,7 @@ public sealed class RoomHost : BackgroundService
             {
                 return null;
             }
+            room.LeftPlayers.Remove(player.Id);
             return new Guest(room.Match.Code, player.Id, rejoin);
         }
     }
@@ -1075,6 +1110,8 @@ public sealed class RoomHost : BackgroundService
             room.Peers[player.Id] = peer;
             player.Connection = peer.Connection;
             room.Match.Connect(player);
+            // 나가기로 나왔던 대원이 다시 접속했다. 다시 있는 대원이다.
+            room.LeftPlayers.Remove(player.Id);
             room.LastVisit = DateTime.UtcNow;
             byte[] snapshot = Snapshot.Create(room.Match, player, Json);
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));
@@ -1153,6 +1190,7 @@ public sealed class RoomHost : BackgroundService
     // 여러 틱을 진행해도 한 틱씩 따로 진행하므로, 한 번에 3틱을 진행하든 1틱씩 세 번 진행하든 결과가 같다.
     public void StepRoom(string code, Room room, int ticks, bool publish)
     {
+        bool ended = false;
         lock (room.Gate)
         {
             try
@@ -1165,6 +1203,7 @@ public sealed class RoomHost : BackgroundService
                 if (room.Match.Phase == "ended" && !room.EndedAt.HasValue)
                 {
                     room.EndedAt = DateTime.UtcNow;
+                    ended = true;
                 }
                 // 대원이 실제로 빠졌을 때만 토큰을 정리한다. 매 틱 모든 방을 훑을 필요가 없다.
                 if (room.Match.Departures != room.SeenDepartures)
@@ -1200,6 +1239,48 @@ public sealed class RoomHost : BackgroundService
                 room.CloseRecording("expired");
                 _rooms.TryRemove(code, out _);
                 ForgetSquad(room);
+            }
+        }
+        // 다른 방(분대의 지금 작전)의 잠금을 잡으므로 이 방의 잠금을 놓은 뒤에 한다.
+        if (ended)
+        {
+            FollowSquad(room);
+        }
+    }
+
+    // 방금 끝난 분대 작전에, 분대가 이미 옮겨 간 작전의 코드를 적고 그 연결들에 알린다. 분대가 새 작전을 시작할 때 아직 끝나지 않았던 방
+    // (모두 떠나 바꾸기로 둔 방에 누가 돌아와 이어 하다 끝남)은 AnnounceNext가 적지 않아, 그 방의 결과 화면은 분대가 다시 새 작전을 열 때까지
+    // 분대의 지금 작전을 몰랐다(PR #48 3차 리뷰 5). 두 방의 잠금을 겹쳐 잡지 않는다. 분대의 지금 작전을 그 방 잠금 안에서 읽고, 놓은 뒤
+    // 이 방 잠금 안에서 적는다. 그 사이에 분대가 또 새 작전을 시작했으면 AnnounceNext가 더 새 코드를 이미 적었으므로 Next가 비어 있을 때만 적는다.
+    private void FollowSquad(Room room)
+    {
+        if (room.Squad == null || !_squads.TryGetValue(room.Squad, out Room? current) || current == room)
+        {
+            return;
+        }
+        string? code = null;
+        lock (current.Gate)
+        {
+            if (IsRegistered(current) && current.Match.Phase != "ended")
+            {
+                code = current.Match.Code;
+            }
+        }
+        if (code == null)
+        {
+            return;
+        }
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room) || room.Next != null)
+            {
+                return;
+            }
+            room.Next = code;
+            byte[] message = NextMessage(code);
+            foreach (KeyValuePair<string, Peer> entry in room.Peers)
+            {
+                entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
             }
         }
     }

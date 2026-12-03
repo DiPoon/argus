@@ -597,6 +597,12 @@ internal static class Program
                 {
                     SetLoadoutFromMessage(root, room, player);
                 }
+                else if (type == "leave")
+                {
+                    // 이 대원이 "작전에서 나가기"로 나온다(곧 연결을 닫는다). 분대의 작전에 지금 있는 대원에서 뺀다. 연결이 끊긴 것만으로는 빼지 않는다.
+                    // 망이 바뀌어 잠깐 끊긴 대원을 떠난 것으로 치면 다른 분대원이 그 작전을 새 작전으로 바꿔 분대가 갈라졌다(PR #48 3차 리뷰 2).
+                    host.MarkLeft(room, player, peer);
+                }
                 else if (type == "report")
                 {
                     // 버그 제보는 그 방의 기록에 지금 틱과 함께 표시만 남긴다. 답은 제보한 대원에게만 간다.
