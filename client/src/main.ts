@@ -356,48 +356,48 @@ function pressSlot(slot: number) {
   // touch.pointers), 예외가 새면 버튼이 뗀 것으로 가서 기운이 곧바로 끊긴다(PR #42 리뷰, be47593).
   try { pressSound(slot); } catch { /* 이 누름의 소리만 빠진다. */ }
 }
-// 누른 기술의 확인음이다. 서버의 결과를 기다리지 않는 누름의 소리이고, 판정의 소리는 스냅샷의 효과로 따로 난다.
-// 서버가 그 누름으로 기술을 시작하지 않으면(마나가 모자람, 앞 기술이 끝나기 전에 뗌) 막힌 소리를 낸다. 앞의 누름들이 마나를 쓸지까지 서버처럼
-// 따라가야 맞는다(마나 1에서 거의 함께 누른 두 기술은 앞의 것만 시작한다, PR #42 리뷰 5). 보급으로 마나가 찬 것은 다음 스냅샷까지 모르므로
-// 보급 직후 0.1초쯤은 어긋날 수 있다. 작전이 끝났으면 서버가 누름을 받지 않으므로 소리를 내지 않는다.
+// 누른 기술의 확인음이다. 판정의 소리는 스냅샷의 효과로 따로 난다. 서버가 그 누름으로 기술을 시작하면 확인음, 버리면(마나가 모자람, 앞 기술이
+// 끝나기 전에 뗌) 막힌 소리다. 서버는 작전 중 살아 있는 대원의 입력만 받으므로 그 밖에는 소리를 내지 않는다.
 function pressSound(slot: number) {
   const player = me(), definition = snapshot?.rules.skills.find(skill => skill.id === player?.slots[slot - 1]);
-  if (!player || !definition || snapshot?.phase === 'ended') return;
+  if (!player || !definition || player.state !== 'alive' || snapshot?.phase !== 'active') return;
   // 연결이 끊긴 동안(재접속 중) 누른 기술은 서버에 닿지 않고 사라진다(sendInput이 보내지 못한다). 확인음 대신 막힌 소리를 낸다. 확인음을 냈을
   // 때는 기술이 나가지 않는데도 나간 것처럼 들렸다(PR #42 리뷰, c1d5077).
-  if (socket?.readyState !== WebSocket.OPEN) { sound.play({ kind: 'empty', pan: 0, gain: 1 }); return; }
+  if (socket?.readyState !== WebSocket.OPEN) { sound.play(blocked); return; }
+  // 같은 입력 간격 안에 이미 누른 슬롯이면 서버에서 한 누름이다(결과도 그 순번의 것 하나). 앞의 누름이 소리를 맡는다.
+  if (pressedSinceSend.indexOf(slot) < pressedSinceSend.length - 1) return;
   const confirm = { kind: 'press', pan: 0, gain: 1, affinity: definition.kind } as const;
-  // 이 누름이 서버에서 기술을 시작할지는 예측 상태를 서버처럼 진행해 본다(World.pressStarts). 지금 누른 슬롯은 아직 누르고 있는 것으로 친다.
-  // 그렇게 정할 수 없을 때(예측을 끈 동안: 확인받지 않은 입력이 60개를 넘음)는 소리를 내지 않는다. 그때 스냅샷의 마나에서 앞 누름의 마나를
-  // 어림해 골랐던 소리는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 572ee03·be47593, 총괄 지시 2026-11-29).
-  const outcome = world?.pressStarts(slotMask(heldSlots()) | slotBit(slot), pressedSinceSend, slot);
-  if (!outcome) return;
-  // 입력이 닿은 첫 틱에 정해지는 누름만 이 계산을 믿고 바로 낸다. 입력이 예측보다 한 틱 일찍 닿아도 막 들어온 누름은 뗐어도 한 틱을
-  // 넘기므로(Fresh) 결과가 같다. 둘째 틱에 정해지는 누름도 바로 냈을 때는, 입력이 한 틱 일찍 닿으면 짧게 누른 누름이 둘째 틱에 버려지는데
-  // 확인음이 이미 났다(PR #42 리뷰 f6aa71e·dc88a8a). 바로 내는 누름은 그 슬롯의 기다리는 자리를 치운다. 새 누름이 서버에서 앞 누름을 대신하므로,
-  // 남겨 두면 새 누름이 시작할 때 그 자리의 소리가 한 번 더 났다(PR #42 리뷰, dc88a8a).
-  if (outcome.ticks <= 1) { queuedPresses.delete(slot); sound.play(outcome.starts ? confirm : blocked); return; }
-  // 앞 기술 뒤에서 기다리는 누름은 누른 순간에 정하지 않는다. 그동안 서버가 앞 기술을 일찍 끝내거나(완벽 대응·끊김) 앞의 누름을 버려
-  // 결과가 예측과 달라질 수 있다. 그래서 서버가 이 누름을 처리한 뒤의 사실로 정한다(settleQueuedPresses). 누른 순간의 예측으로 확인음을 냈을
-  // 때는 앞 기술 중에 톡 누른 기술에도 확인음이 났고(be47593), 시각 하나를 정해 두었을 때는 완벽 대응으로 일찍 시작한 기술에 막힌 소리가
-  // 났다(f6aa71e). 슬롯마다 하나만 둔다. 같은 슬롯을 한 입력 간격 안에 다시 눌러도 서버의 누름은 하나라 소리도 하나다.
-  if (!queuedPresses.has(slot)) queuedPresses.set(slot, { before: pressSequence[slot], cue: confirm });
+  // 서버가 알린 마지막 상태(스냅샷)에서 쓰는 기술도 기다리는 누름도 없고, 앞의 누름을 실은 입력은 모두 확인됐고(ack), 이 입력 간격의 누름이 이것
+  // 하나뿐이면 바로 낸다. 이 누름은 그 스냅샷보다 뒤에 서버에 닿으므로, 언제 닿든 서버는 닿은 첫 틱에 이 누름으로 기술을 시작하거나 마나가
+  // 모자라 버린다. 결과가 닿는 틱에 달리지 않는다. 마나는 그동안 보급으로만 늘므로, 보급 직후 0.1초쯤은 막힌 소리가 틀릴 수 있다.
+  // 예측(World)으로 닿는 틱을 셈해 바로 냈을 때는, 입력이 예측보다 일찍 닿으면 앞 기술이 아직 끝나지 않아 짧게 누른 누름이 버려지는데 확인음이
+  // 이미 났다(PR #42 리뷰 f6aa71e·dc88a8a·5dd28f0).
+  const idle = player.actions.length === 0 && (snapshot?.waiting ?? []).length === 0 && pressedSinceSend.length === 1 &&
+    pressSequence.every(seq => seq <= player.ack);
+  if (idle) { sound.play(player.mana >= definition.mana ? confirm : blocked); return; }
+  // 그 밖의 누름은 서버가 그 누름을 처리한 결과로 정한다(settleQueuedPresses). 앞 기술 뒤에서 기다리는 동안 서버가 앞 기술을 일찍 끝내거나
+  // (완벽 대응·끊김) 누름을 버리거나 같은 슬롯의 새 누름이 대신할 수 있어, 누른 순간에는 알 수 없다. 그 확인음은 기술이 시작한 뒤 0.1초쯤 늦다.
+  queuedPresses.push({ slot, before: pressSequence[slot], cue: confirm });
 }
-// 앞 기술 뒤에서 기다리는 누름의 소리다(pressSound). 슬롯마다 하나이고, before는 누를 때 그 슬롯의 마지막으로 보낸 누름의 순번이라 이 누름을
-// 실은 입력의 순번(seq)은 그보다 크다. 서버가 알린 사실로 정한다. 그 슬롯에서 seq 이상의 누름이 기술을 시작했으면(수신자별 값 started) 확인음,
-// 서버가 그 슬롯의 마지막 누름까지 확인했는데(ack) 시작하지도 기다리지도(waiting) 않으면 버려진 것이라 막힌 소리다. 입력을 보낼 때마다
-// (초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
+// 누른 순간에 결과를 알 수 없는 누름의 소리다(pressSound). 누른 차례대로 둔다. before는 누를 때 그 슬롯의 마지막으로 보낸 누름의 순번이라 이 누름을
+// 실은 입력의 순번(seq)은 그보다 크다. 서버가 알린 그 누름의 결과(수신자별 값 presses: 순번과 슬롯으로 가림)로 정한다. 시작했으면 확인음,
+// 버려졌으면 막힌 소리, 같은 슬롯의 다른 누름이 대신했으면(replaced) 소리 없이 지운다. 대신한 누름의 결과로 소리가 난다. 슬롯마다 시작한 마지막
+// 순번 하나로 정했을 때는 같은 슬롯을 거듭 누르면 앞 누름의 결과로 뒤 누름의 소리가 빠지거나 둘이 났다(PR #42 리뷰 dc88a8a·5dd28f0).
+// 서버가 그 입력을 확인했는데(ack) 결과도 없고 그 슬롯이 기다리지도 않으면 결과가 1초 안에 오지 않은 것이라(스냅샷이 오래 끊김) 소리 없이 지운다.
+// 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
 const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
-const queuedPresses = new Map<number, { before: number; seq?: number; cue: Cue }>();
+const queuedPresses: { slot: number; before: number; seq?: number; cue: Cue }[] = [];
 function settleQueuedPresses() {
   const player = me();
   if (!player || !snapshot) return;
-  for (const [slot, queued] of queuedPresses) {
-    if (queued.seq === undefined && pressSequence[slot] > queued.before) queued.seq = pressSequence[slot];
+  for (const queued of [...queuedPresses]) {
+    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
     if (queued.seq === undefined) continue;
-    const started = snapshot.started?.[slot - 1] ?? -1;
-    if (started >= queued.seq) { sound.play(queued.cue); queuedPresses.delete(slot); continue; }
-    if (player.ack >= pressSequence[slot] && !(snapshot.waiting ?? []).includes(slot)) { sound.play(blocked); queuedPresses.delete(slot); }
+    const outcome = snapshot.presses?.find(press => press.seq === queued.seq && press.slot === queued.slot);
+    if (outcome?.result === 'started') sound.play(queued.cue);
+    else if (outcome?.result === 'dropped') sound.play(blocked);
+    else if (!outcome && (player.ack < queued.seq || (snapshot.waiting ?? []).includes(queued.slot))) continue;
+    queuedPresses.splice(queuedPresses.indexOf(queued), 1);
   }
 }
 // 살아 있지 않을 때 누른 기술 키와, 살아 있는 상태를 벗어날 때 눌려 있던 기술 키다. 떼었다 다시 눌러야 기술이 나간다.
@@ -406,7 +406,7 @@ function settleQueuedPresses() {
 const staleKeys = new Set<string>();
 // 사망 등으로 살아 있는 상태를 벗어날 때 부른다. 마우스는 syncButtons가 새로 눌린 버튼만 받으므로 비우기만 하면 된다.
 function releaseSkills() {
-  queuedPresses.clear();
+  queuedPresses.length = 0;
   mouseButtons.clear(); pressedSinceSend = []; releaseTouchSkills();
   for (const code of keys) if (slotFromCode(code) > 0) staleKeys.add(code);
 }
@@ -477,9 +477,9 @@ function clearInput() {
   keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
   // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치운다. 남겨 두면 나중에 같은 슬롯을 누를 때 그 누름의 순번을 가져가
   // 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a). 이미 보낸 누름의 자리는 순번을 적어 남긴다.
-  for (const [slot, queued] of queuedPresses) {
-    if (queued.seq === undefined && pressSequence[slot] > queued.before) queued.seq = pressSequence[slot];
-    if (queued.seq === undefined) queuedPresses.delete(slot);
+  for (const queued of [...queuedPresses]) {
+    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
+    if (queued.seq === undefined) queuedPresses.splice(queuedPresses.indexOf(queued), 1);
   }
   // 조이스틱과 기술 버튼을 쥔 손가락은 비우지 않는다. 포인터를 잡아 두므로 뗀 것은 늘 알 수 있다.
   // 비우면 움직이지 않는 손가락은 새 이벤트가 오지 않아 되살릴 길이 없다. 누르고 있던 이동 키는 자동 반복으로 되살아난다.
@@ -640,7 +640,7 @@ function connect() {
     // 서랍을 연 채 쓰러지거나 작전이 끝나면 서랍을 닫는다. 서랍이 투입 버튼이나 다음 작전 버튼을 덮으면 플레이어가 알아채기 어렵다.
     if (wasAlive && me()?.state !== 'alive') { releaseSkills(); closeMenu(); }
     // 작전이 끝나는 순간 한 번만 입력을 비운다. 끝난 뒤의 스냅샷마다 비울 필요는 없다.
-    if (!wasEnded && snapshot.phase === 'ended') { clearInput(); closeMenu(); queuedPresses.clear(); }
+    if (!wasEnded && snapshot.phase === 'ended') { clearInput(); closeMenu(); queuedPresses.length = 0; }
     sequence = Math.max(sequence, (me()?.ack ?? -1) + 1);
     status('분대 연결됨', true);
     world!.update(snapshot);
@@ -663,7 +663,7 @@ function connect() {
     deployRequested = false;
     clearInput();
     // 기다리던 누름은 서버에 닿아 시작했을 수도 있어 소리 없이 버린다(PR #42 리뷰, f6aa71e).
-    queuedPresses.clear();
+    queuedPresses.length = 0;
     // 초대 링크로 돌아가려던 방이면 로비가 그 방의 참가를 그대로 보인다(초대는 첫 스냅샷에서만 치운다).
     if (event.code === 1008) { leave(); $('lobby-error').textContent = invitedRoom ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.'; return; }
     if (event.code === 4001) { leave(); $('lobby-error').textContent = '같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'; return; }
@@ -734,7 +734,7 @@ function placeBefore(first: Element, second: Element) {
 }
 
 function leave() {
-  queuedPresses.clear();
+  queuedPresses.length = 0;
   guest = undefined; snapshot = undefined; lastNotice = 0; sequence = 0; pressSequence.fill(-1);
   // 투입 답을 기다리던 표시도 되돌린다. 옛 연결의 처리기는 나간 뒤에는 돌지 않으므로, 여기서 되돌리지 않으면 다음 작전의 투입 버튼이 잠긴다.
   deployRequested = false;

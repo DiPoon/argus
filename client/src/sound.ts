@@ -26,6 +26,11 @@ const gapFree: CueKind[] = ['press', 'empty'];
 // 크기 막대 100이 소리 장치 전체의 크기 0.8이다. 서로 다른 큰 소리 여덟이 내 곁에서 한 스냅샷에 몰리면(받아침·부분 대응·비김·방어·타격·
 // 2티어 예고·내가 맞음·쓰러짐) 크기 1에서 가장 큰 값이 1.1쯤으로 넘쳤다(PR #42 리뷰, 572ee03). 0.8이면 0.9 아래다.
 const headroom = .8;
+// 소리 장치를 켜는 중(만들었거나 resume을 불렀는데 아직 running이 아님)에 온 소리를 켜진 뒤 내는 기간(밀리초)과 상한이다. 켜기는 비동기라,
+// 장치를 켜는 바로 그 누름(새로 고침 뒤 첫 키, 아이폰이 전화·알림으로 끊어 둔 뒤의 첫 터치)의 확인음이 버려졌다(PR #42 리뷰, 5dd28f0).
+// 그보다 늦게 켜지면 소리가 누름과 어긋나 헷갈리므로 버린다.
+const wakeWindow = 500;
+const maxWaking = 8;
 
 export class Sound {
   enabled = true;
@@ -36,6 +41,9 @@ export class Sound {
   private master?: GainNode;
   private noiseBuffer?: AudioBuffer;
   private active = 0;
+  // 마지막으로 소리 장치를 켜라고 한 때(performance.now)와, 그 뒤 켜지기 전에 온 소리다. 켜지면(statechange) 낸다.
+  private wokeAt = -Infinity;
+  private waking: { cue: Cue; at: number }[] = [];
   // 울리고 있는 소리마다 끝내는 함수다. 소리를 끄거나 소리 장치가 멈추면 모두 그 자리에서 끝낸다.
   private live = new Set<() => void>();
   // 소리(종류·상성·티어)마다 마지막으로 낸 소리 장치의 시각이다.
@@ -61,7 +69,8 @@ export class Sound {
       // 소리 장치가 멈추면(소리 끔, 아이폰의 전화·알림으로 interrupted) 울리던 소리를 그 자리에서 끝낸다. 멈춘 장치는 발진기도 얼어 있다가,
       // 다시 켜면 멈춘 자리부터 이어 울리고 끝을 세는 타이머가 중간에 끊었다(PR #42 리뷰, 572ee03).
       const context = this.context;
-      context.addEventListener('statechange', () => { if (context.state !== 'running') this.stopAll(); });
+      // 켜지면 켜는 동안 온 소리를 낸다.
+      context.addEventListener('statechange', () => { if (context.state === 'running') this.playWoken(); else this.stopAll(); });
       // 끝에 압축기(DynamicsCompressorNode)를 두지 않는다. 스스로 크기를 키우는 보정이 있어(Web Audio 규격의 makeup gain) 긴 소리는 세 배 가까이
       // 커지고 짧은 타격 소리는 도리어 작아졌다(2026-11-24에 메모리에 그려 잼). 겹침은 한 번에 울리는 소리의 상한(maxVoices)과, 한 스냅샷의
       // 같은 종류 효과를 하나로 묶는 것(cues.ts)으로 막는다.
@@ -82,13 +91,24 @@ export class Sound {
     }
     // 멈춘 것(suspended)만이 아니라 아이폰이 전화·알림으로 끊어 둔 것(interrupted)도 다시 켠다. running·closed 말고는 모두 부른다(PR #42 리뷰 4).
     const state = this.context.state as string;
-    if (state !== 'running' && state !== 'closed') void this.context.resume().catch(() => undefined);
+    if (state !== 'running' && state !== 'closed') {
+      this.wokeAt = performance.now();
+      void this.context.resume().catch(() => undefined);
+    }
+  }
+
+  // 켜는 동안 온 소리 가운데 기간 안의 것을 낸다.
+  private playWoken() {
+    const now = performance.now();
+    const woken = this.waking.filter(item => now - item.at < wakeWindow);
+    this.waking = [];
+    for (const item of woken) this.play(item.cue);
   }
 
   setEnabled(on: boolean) {
     this.enabled = on;
     this.save({ on });
-    if (!on) this.stopAll();
+    if (!on) { this.stopAll(); this.waking = []; }
     if (on) this.unlock();
     // running일 때만 멈추면, 막 만들어 켜지는 중(suspended에서 비동기로 running이 됨)에 끈 장치가 곧이어 켜져 작전 내내 돌았다(PR #42 리뷰, c1d5077.
     // 실제 브라우저에서는 재지 않음). suspend는 앞의 resume 뒤로 줄을 서므로 마지막에 멈춘 상태가 된다.
@@ -117,7 +137,7 @@ export class Sound {
     for (const finish of [...this.live]) finish();
   }
 
-  // 사건 하나의 소리를 낸다. 소리 장치가 아직 켜지지 않았거나(누름 전) 꺼 두었으면 내지 않는다.
+  // 사건 하나의 소리를 낸다. 소리 장치가 아직 켜지지 않았거나(누름 전) 꺼 두었으면 내지 않는다. 켜는 중이면 켜진 뒤에 낸다(wakeWindow).
   // 한 번에 울리는 소리가 상한이면 새 소리를 버리되, 나에게 일어난 일과 작전 종료(cues.ts의 personal)는 낸다. 섞인 무리와 싸우는 중에 내가 맞은
   // 소리나 작전 실패 소리가 버려졌다(PR #42 리뷰 3).
   // 소리를 만들다 예외가 나면 이 소리만 버린다. 부르는 쪽은 스냅샷 처리(안내)와 키·터치 누름(누르고 있는 버튼 적기)의 한가운데라, 예외가
@@ -125,7 +145,15 @@ export class Sound {
   play(cue: Cue) {
     const context = this.context;
     const master = this.master;
-    if (!this.enabled || !context || !master || context.state !== 'running') return;
+    if (!this.enabled || !context || !master) return;
+    if (context.state !== 'running') {
+      const now = performance.now();
+      if (context.state !== 'closed' && now - this.wokeAt < wakeWindow) {
+        this.waking.push({ cue, at: now });
+        if (this.waking.length > maxWaking) this.waking.shift();
+      }
+      return;
+    }
     if (this.active >= maxVoices && !pastLimit.includes(cue.kind)) return;
     const key = `${cue.kind}-${cue.affinity ?? ''}-${cue.tier ?? ''}`;
     const last = this.lastStart.get(key);
