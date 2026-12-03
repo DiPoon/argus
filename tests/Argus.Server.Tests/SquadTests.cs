@@ -26,6 +26,8 @@ internal static class SquadTests
         tests.Add(new TestCase("The squad address never appears in recordings, entry answers, status answers or messages", SecretStaysOut));
         tests.Add(new TestCase("Squad requests check the address shape, the loadout and the map before touching any room", SquadRequestChecks));
         tests.Add(new TestCase("An ended operation that everyone has left frees its address slot soon so short operations can follow one another", EndedRoomRelease));
+        tests.Add(new TestCase("An operation that ends long after everyone left still keeps its room for the grace after it ends", LateEnd));
+        tests.Add(new TestCase("The squad status limit stays positive however high the entry limit is set", StatusLimitBound));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -83,6 +85,17 @@ internal static class SquadTests
         lock (room.Gate)
         {
             Equal(room.Match.Phase, "ended");
+        }
+    }
+
+    // 끝난 방의 시각(마지막 연결 해제와 끝난 때)을 끝난 방의 유예보다 앞으로 돌린다. 다음 진행에서 지워진다.
+    private static void AgeEnded(Room room)
+    {
+        DateTime past = DateTime.UtcNow - Room.EndedRoomGrace - TimeSpan.FromSeconds(1);
+        lock (room.Gate)
+        {
+            room.LastVisit = past;
+            room.EndedAt = past;
         }
     }
 
@@ -392,7 +405,7 @@ internal static class SquadTests
             Wipe(host, room, player);
             host.Detach(room, player, peer);
             // 작전이 끝나 방이 사라지면 서버는 분대에 대해 아무것도 쥐지 않는다.
-            room.LastVisit = DateTime.UtcNow - Room.EndedRoomGrace - TimeSpan.FromSeconds(1);
+            AgeEnded(room);
             host.StepRoom(room.Match.Code, room, 1, false);
             Check(host.Attach(guest.Room, guest.Token) == null, "끝난 방이 지워지지 않았습니다");
             Equal(host.SquadCount, 0);
@@ -593,11 +606,62 @@ internal static class SquadTests
         // 그만큼 지나면 끝난 방이 지워지고 다음 작전을 만들 수 있다.
         for (int i = 0; i < ended.Count; i++)
         {
-            ended[i].LastVisit = DateTime.UtcNow - Room.EndedRoomGrace - TimeSpan.FromSeconds(1);
+            AgeEnded(ended[i]);
             host.StepRoom(ended[i].Match.Code, ended[i], 1, false);
         }
         EntryFailure freed;
         Guest? after = host.EnterSquad(Alpha, Quiet("a"), null, address, out freed);
         Check(after != null, $"끝난 방이 지워진 뒤에도 작전을 만들지 못했습니다: {freed}");
+    }
+
+    // 혼자 하던 휴대폰 사용자가 앱을 바꿔 연결이 끊겼고, 끊긴 몸이 한참 뒤 쓰러져 작전이 실패로 끝난다. 끝난 방의 유예를
+    // 마지막 연결 해제부터만 세면 끝나는 그 틱에 방이 지워져, 재접속 유예 안에 돌아온 사람이 결과 화면 대신 만료(1008)를 받았다(PR #48 리뷰 2).
+    private static void LateEnd()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest guest = Enter(host, Alpha, "A");
+        (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+        Land(host, room, player);
+        host.Detach(room, player, peer);
+        // 끊긴 지 40초가 지났다. 몸은 재접속 유예(120초) 동안 남아 있다.
+        lock (room.Gate)
+        {
+            room.LastVisit = DateTime.UtcNow - TimeSpan.FromSeconds(40);
+        }
+        Check(!room.Expired(DateTime.UtcNow), "재접속을 기다리는 진행 중인 작전이 지워질 차례입니다");
+        // 그 몸이 쓰러져 작전이 끝난다. 진행 루프가 끝난 때를 적고, 방은 그때부터 유예 동안 남는다.
+        Wipe(host, room, player);
+        Check(room.EndedAt.HasValue, "작전이 끝난 때를 적지 않았습니다");
+        (Room Room, Player Player, Peer Peer)? back = host.Attach(guest.Room, guest.Token);
+        Check(back.HasValue, "모두 끊긴 채 끝난 작전이 끝나자마자 지워져 돌아온 대원이 결과를 보지 못합니다");
+        host.Detach(back!.Value.Room, back.Value.Player, back.Value.Peer);
+        // 다시 끊긴 뒤에는 그때부터 센다. 끝난 때가 더 이르다.
+        lock (room.Gate)
+        {
+            room.EndedAt = DateTime.UtcNow - TimeSpan.FromSeconds(10);
+        }
+        Check(!room.Expired(DateTime.UtcNow + Room.EndedRoomGrace - TimeSpan.FromSeconds(2)), "끝난 뒤 다시 끊긴 방이 너무 일찍 지워집니다");
+        Check(room.Expired(DateTime.UtcNow + Room.EndedRoomGrace + TimeSpan.FromSeconds(1)), "끝난 방이 유예가 지나도 남습니다");
+        // 끝난 때가 마지막 연결 해제보다 늦으면 끝난 때부터 센다.
+        lock (room.Gate)
+        {
+            room.LastVisit = DateTime.UtcNow - TimeSpan.FromSeconds(40);
+            room.EndedAt = DateTime.UtcNow;
+        }
+        Check(!room.Expired(DateTime.UtcNow + Room.EndedRoomGrace - TimeSpan.FromSeconds(2)), "끝난 방의 유예를 끝난 때부터 세지 않습니다");
+        Check(room.Expired(DateTime.UtcNow + Room.EndedRoomGrace + TimeSpan.FromSeconds(1)), "끝난 방이 끝난 뒤 유예가 지나도 남습니다");
+    }
+
+    // 분대 상태 조회의 한도는 참가 제한의 네 배다. 참가 제한을 아주 크게 주어도 int를 넘어 음수가 되지 않는다(PR #48 리뷰 9).
+    // 음수 한도로 제한기를 만들면 예외가 나 모든 조회가 500이었다.
+    private static void StatusLimitBound()
+    {
+        Equal(SquadLimits.ChecksPerMinute(30), 120);
+        Equal(SquadLimits.ChecksPerMinute(1000), 4000);
+        Equal(SquadLimits.ChecksPerMinute(int.MaxValue / SquadLimits.ChecksPerEntry), int.MaxValue / SquadLimits.ChecksPerEntry * SquadLimits.ChecksPerEntry);
+        Equal(SquadLimits.ChecksPerMinute(int.MaxValue / SquadLimits.ChecksPerEntry + 1), int.MaxValue);
+        Equal(SquadLimits.ChecksPerMinute(536870912), int.MaxValue);
+        Equal(SquadLimits.ChecksPerMinute(int.MaxValue), int.MaxValue);
     }
 }

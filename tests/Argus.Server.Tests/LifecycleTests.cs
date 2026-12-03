@@ -39,6 +39,7 @@ internal static class LifecycleTests
         tests.Add(new TestCase("Two identical notices on the same tick keep distinct ids that keep growing", NoticeIds));
         tests.Add(new TestCase("A slot that never connects is released quickly while a dropped member keeps the long grace", FirstConnectGrace));
         tests.Add(new TestCase("A long session keeps its room for the full retention time after the last disconnect", RoomRetention));
+        tests.Add(new TestCase("Detaching the same connection twice keeps the first disconnect time", DetachOnce));
         tests.Add(new TestCase("A room with nobody left is released soon instead of holding a slot for fifteen minutes", EmptyRoomExpiry));
         tests.Add(new TestCase("One address cannot hold more than a few rooms at once", RoomsPerAddress));
         tests.Add(new TestCase("A full server refuses new rooms before generating their maps", ServerFull));
@@ -1157,6 +1158,48 @@ internal static class LifecycleTests
         // 실제로는 유예가 끝나 대원이 빠지면 2초 규칙으로 지워지고, 15분은 대원이 빠지지 않을 때의 안전장치다.
         Check(!room.Expired(DateTime.UtcNow), "연결이 끊기자마자 방이 삭제 대상이 됩니다");
         Check(room.Expired(DateTime.UtcNow + TimeSpan.FromMinutes(16)));
+    }
+
+    // 클라이언트가 닫으면 서버는 닫기를 마치기 전에 대원을 떼고, 연결을 정리할 때 한 번 더 뗀다(Program.HandleWebSocket, PR #48 리뷰 4).
+    // 두 번째가 끊긴 시각을 늦춰 적으면 재접속 유예가 그만큼 늘고 기록에 연결 해제가 두 줄 남는다. 교체된 옛 연결은 새 연결을 떼지 않는다.
+    private static void DetachOnce()
+    {
+        using RoomHost host = NewHost();
+        Guest guest = host.Create(new EntryRequest("pilot"))!;
+        (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+        host.Detach(room, player, peer);
+        long? first;
+        lock (room.Gate)
+        {
+            first = player.DisconnectedTick;
+        }
+        Check(first.HasValue, "뗀 대원이 끊긴 것으로 적히지 않았습니다");
+        host.StepRoom(room.Match.Code, room, 30, false);
+        host.Detach(room, player, peer);
+        DateTime visited;
+        lock (room.Gate)
+        {
+            Equal(player.DisconnectedTick, first);
+            Check(!player.Connected, "두 번 뗀 대원이 접속한 것으로 남았습니다");
+            visited = room.LastVisit;
+        }
+
+        // 새 탭이 이어받은 뒤 옛 연결을 정리해도 새 연결은 그대로다.
+        (Room again, Player same, Peer fresh) = host.Attach(guest.Room, guest.Token)!.Value;
+        Peer newest = host.Attach(guest.Room, guest.Token)!.Value.Peer;
+        host.Detach(again, same, fresh);
+        lock (room.Gate)
+        {
+            Check(same.Connected, "교체된 옛 연결을 정리하다 새 연결의 대원을 뗐습니다");
+            Check(room.Peers[same.Id] == newest, "교체된 옛 연결을 정리하다 새 연결을 지웠습니다");
+        }
+        host.Detach(again, same, newest);
+        host.Detach(again, same, newest);
+        lock (room.Gate)
+        {
+            Check(!same.Connected, "새 연결을 떼지 못했습니다");
+            Check(room.LastVisit >= visited, "연결 해제 시각이 뒤로 갔습니다");
+        }
     }
 
     private static void EmptyRoomExpiry()
