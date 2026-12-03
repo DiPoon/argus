@@ -28,6 +28,9 @@ internal static class SquadTests
         tests.Add(new TestCase("An ended operation that everyone has left frees its address slot soon so short operations can follow one another", EndedRoomRelease));
         tests.Add(new TestCase("An operation that ends long after everyone left still keeps its room for the grace after it ends", LateEnd));
         tests.Add(new TestCase("The squad status limit stays positive however high the entry limit is set", StatusLimitBound));
+        tests.Add(new TestCase("A replace that cannot open a room keeps the deserted operation as the squad's", FailedReplace));
+        tests.Add(new TestCase("A member who left goes back to the same member only when it is in the squad's current operation", RejoinCurrent));
+        tests.Add(new TestCase("Every ended operation of the squad hears of its newest operation, not only the one just before", LatestNext));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -663,5 +666,140 @@ internal static class SquadTests
         Equal(SquadLimits.ChecksPerMinute(int.MaxValue / SquadLimits.ChecksPerEntry + 1), int.MaxValue);
         Equal(SquadLimits.ChecksPerMinute(536870912), int.MaxValue);
         Equal(SquadLimits.ChecksPerMinute(int.MaxValue), int.MaxValue);
+    }
+
+    // 모두 떠난 작전을 두고 새 작전을 시작하려다 방을 만들지 못하면(주소당 방 수, 429) 분대는 남은 작전을 그대로 쥔다. 새 방을 만들기 전에
+    // 분대 등록부에서 떼었을 때는 로비가 "진행 중인 작전 없음"이 되고 남은 작전에 참가할 길도 사라졌다(PR #48 재리뷰 1).
+    private static void FailedReplace()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        // 공개 주소 하나에서 혼자 하는 사람이다. 사설망 주소는 주소당 방 수를 세지 않는다.
+        string address = "203.0.113.9";
+        EntryFailure failure;
+        Guest? gone = host.EnterSquad(Alpha, Quiet("gone"), null, address, out failure);
+        Check(gone != null, $"첫 작전을 만들지 못했습니다: {failure}");
+        (Room room, Player player, Peer peer) = host.Attach(gone!.Room, gone.Token)!.Value;
+        host.Detach(room, player, peer);
+        Equal(Operation(host, Alpha)!.Present, 0);
+        // 같은 주소의 다른 방들이 주소당 방 수를 채운다.
+        for (int i = 1; i < RoomHost.MaxRoomsPerAddress; i++)
+        {
+            string other = "Other-squad-secret-" + i.ToString("D4");
+            Guest? filler = host.EnterSquad(other, Quiet("f" + i), null, address, out failure);
+            Check(filler != null, $"{i}번째 방을 만들지 못했습니다: {failure}");
+        }
+        int issued = seeds.Issued;
+        Guest? replaced = host.EnterSquad(Alpha, Quiet("gone"), gone.Room, address, out failure);
+        Check(replaced == null, "주소당 방 수를 넘어 새 작전을 만들었습니다");
+        Equal(failure, EntryFailure.AddressFull);
+        Equal(seeds.Issued, issued);
+        // 분대의 작전은 그대로 남은 작전이다. 로비는 그 작전을 보이고, 남은 작전에 참가로 들어갈 수 있다.
+        SquadOperation? kept = Operation(host, Alpha);
+        Check(kept != null, "새 작전을 만들지 못했는데 남은 작전까지 잃었습니다");
+        Equal(kept!.Room, gone.Room);
+        Equal(kept.Present, 0);
+        Guest? back = host.EnterSquad(Alpha, Quiet("again"), null, address, out failure);
+        Check(back != null, $"남은 작전에 들어가지 못했습니다: {failure}");
+        Equal(back!.Room, gone.Room);
+    }
+
+    // 작전에서 나온 사람이 다시 들어가며 남겨 둔 대원의 토큰을 보내면, 그 대원이 분대의 지금 작전에 있을 때만 그 대원으로 돌아간다.
+    // 어느 작전인지는 서버가 분대 잠금 안에서 정한다. 로비가 본 몇 초 묵은 상태로 클라이언트가 정했을 때는 분대가 그 사이에 새 작전으로
+    // 옮겨 간 뒤에도 옛 작전의 몸으로 돌아가, 아무도 없는 작전에 혼자 남았다(PR #48 재리뷰 3).
+    private static void RejoinCurrent()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        // 넷이 든 작전에서 하나가 나왔다. 가득 찬 작전이어도 자기 몸으로 돌아간다. 몸은 그대로이고 새 자리를 차지하지 않는다.
+        Guest[] members = new Guest[Rules.MaxPlayers];
+        for (int i = 0; i < members.Length; i++)
+        {
+            members[i] = Enter(host, Alpha, "p" + i);
+        }
+        (Room room, Player first, Peer firstPeer) = host.Attach(members[0].Room, members[0].Token)!.Value;
+        host.Detach(room, first, firstPeer);
+        EntryFailure failure;
+        Guest? back = host.EnterSquad(Alpha, Quiet("p0"), null, members[0].Token, null, out failure);
+        Check(back != null, $"가득 찬 작전에서 나온 대원이 돌아가지 못했습니다: {failure}");
+        Equal(back!.Room, members[0].Room);
+        Equal(back.Id, members[0].Id);
+        Equal(back.Token, members[0].Token);
+        Equal(Operation(host, Alpha)!.Players, Rules.MaxPlayers);
+        // 그 작전의 대원이 아닌 토큰은 보통 참가라 가득 참이다.
+        Guest? stranger = host.EnterSquad(Alpha, Quiet("x"), null, "0123456789abcdef", null, out failure);
+        Check(stranger == null, "모르는 토큰으로 가득 찬 작전에 들어갔습니다");
+        Equal(failure, EntryFailure.SquadFull);
+        Equal(seeds.Issued, 1);
+
+        // 다른 분대다. A와 B가 작전에서 나왔고, A가 아무도 없는 그 작전을 두고 새 작전을 시작했다. B의 로비는 아직 옛 작전을 보고 있다.
+        Guest a = Enter(host, Bravo, "A");
+        Guest b = Enter(host, Bravo, "B");
+        (Room deserted, Player aPlayer, Peer aPeer) = host.Attach(a.Room, a.Token)!.Value;
+        (Room same, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
+        host.Detach(deserted, aPlayer, aPeer);
+        host.Detach(same, bPlayer, bPeer);
+        Guest fresh = Enter(host, Bravo, "A", a.Room);
+        Check(fresh.Room != a.Room, "아무도 없는 작전을 바꾸지 않았습니다");
+        // B가 옛 작전의 토큰을 보내도 옛 작전의 몸으로 돌아가지 않는다. 분대의 지금 작전에 새로 들어가 A와 만난다.
+        Guest? bNext = host.EnterSquad(Bravo, Quiet("B"), null, b.Token, null, out failure);
+        Check(bNext != null, $"B가 분대의 작전에 들어가지 못했습니다: {failure}");
+        Equal(bNext!.Room, fresh.Room);
+        Check(bNext.Token != b.Token, "옛 작전의 대원을 돌려줬습니다");
+        Equal(Operation(host, Bravo)!.Players, 2);
+    }
+
+    // 분대가 새 작전을 시작하면 남아 있는 그 분대의 끝난 작전 모두가 새 작전의 코드를 받는다. 바로 앞의 작전에만 알렸을 때는, 더 앞의
+    // 결과 화면에 머문 사람이 그 뒤에 버려지거나 끝난 작전의 코드를 쥐고 있다가 혼자 남거나 409를 받았다(PR #48 재리뷰 4).
+    private static void LatestNext()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        // A의 작전이 끝났고, A는 결과 화면에 머문다.
+        Guest a = Enter(host, Alpha, "A");
+        (Room first, Player aPlayer, Peer aPeer) = host.Attach(a.Room, a.Token)!.Value;
+        Land(host, first, aPlayer);
+        Wipe(host, first, aPlayer);
+        ControlMessages(aPeer);
+        // B가 다음 작전을 시작했다가 아무도 남기지 않고 나왔다. 그 작전은 끝나지 않았다.
+        Guest b = Enter(host, Alpha, "B");
+        ExpectNext(aPeer, b.Room);
+        (Room second, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
+        host.Detach(second, bPlayer, bPeer);
+        // B가 그 작전을 두고 새 작전을 시작한다. A의 결과 화면은 버려진 작전이 아니라 새 작전을 받는다.
+        Guest c = Enter(host, Alpha, "B", b.Room);
+        ExpectNext(aPeer, c.Room);
+        lock (first.Gate)
+        {
+            Equal(first.Next, c.Room);
+        }
+        // 버려진 작전은 끝나지 않았으므로 다음 작전을 적지 않는다. 그 방에 돌아온 사람은 그 작전을 이어 한다.
+        lock (second.Gate)
+        {
+            Check(second.Next == null, "끝나지 않은 작전에 다음 작전을 적었습니다");
+        }
+
+        // 그 작전도 끝나고 C는 결과 화면에 머문다. 로비의 D가 다음 작전을 시작한다. 끝난 두 작전 모두 가장 새 작전을 받는다.
+        (Room third, Player cPlayer, Peer cPeer) = host.Attach(c.Room, c.Token)!.Value;
+        Land(host, third, cPlayer);
+        Wipe(host, third, cPlayer);
+        ControlMessages(cPeer);
+        Guest d = Enter(host, Alpha, "D");
+        ExpectNext(aPeer, d.Room);
+        ExpectNext(cPeer, d.Room);
+        lock (first.Gate)
+        {
+            Equal(first.Next, d.Room);
+        }
+        lock (third.Gate)
+        {
+            Equal(third.Next, d.Room);
+        }
+        // 결과 화면에서 끊겼다 다시 붙은 A도 가장 새 작전을 받는다.
+        host.Detach(first, aPlayer, aPeer);
+        (Room again, Player aAgain, Peer aPeerAgain) = host.Attach(a.Room, a.Token)!.Value;
+        ExpectNext(aPeerAgain, d.Room);
+        host.Detach(again, aAgain, aPeerAgain);
+        host.Detach(third, cPlayer, cPeer);
     }
 }
