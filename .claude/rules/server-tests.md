@@ -9,13 +9,13 @@ paths:
 
 서버 검사는 xUnit이 아니라 `tests/Argus.Server.Tests/Program.cs`의 자체 콘솔 하네스다. 인자 없이 돌리면 `Main()`이 열다섯 개의 `Register` 호출로 모든 검사를 등록한 뒤 순서대로 실행한다. 이름으로 고르는 필터는 없고, `-- determinism`을 주면 결정론 검사(`DeterminismTests`, `FixedTests`, `ClientParityTests`, `GeneratorTests`)만 돌린다. `-- vectors`는 검사 대신 클라이언트 예측 대조 자료를 다시 쓴다. 전체가 빌드를 포함해 20초 안팎이면 끝나므로 보통 그대로 돌린다. 하나만 보려면 `Program.cs`의 `Register` 호출을 임시로 줄이거나 해당 `*Tests.cs`의 `Register`에서 `tests.Add` 줄을 임시로 주석 처리한다. **임시 수정을 되돌리고 전체를 다시 통과시킨 뒤 커밋한다.**
 
-검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `237/237 checks passed`다(2026-12-03. `-- determinism`은 26개, 약 13초).
+검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `240/240 checks passed`다(2026-12-03. `-- determinism`은 26개, 약 13초).
 
 ## 파일마다 다루는 것
 
 | 파일 | 검사 수 | 다루는 것 | 함께 읽을 규칙 |
 | --- | --- | --- | --- |
-| `LifecycleTests.cs` | 46 | 투입·재접속·보급·임무 종료, `RoomHost`(방 만들기와 상한, 연결), 스냅샷 전송 모양(`TimedWireShape`·`SkillWireTimes`·`SharedSnapshot`·`EnemyWireShape`) | `server-runtime.md` |
+| `LifecycleTests.cs` | 47 | 투입·재접속·보급·임무 종료, `RoomHost`(방 만들기와 상한, 연결. 같은 연결을 두 번 떼어도 한 번만 `DetachOnce`), 스냅샷 전송 모양(`TimedWireShape`·`SkillWireTimes`·`SharedSnapshot`·`EnemyWireShape`) | `server-runtime.md` |
 | `EquipmentTests.cs` | 18 | 장비 칸, 마나, 누른 차례와 기다리는 누름 | `input.md` |
 | `CombatTests.cs` | 39 | 상성 아홉 가지, 받아치기, 잡기, 2티어 합산, 같은 순간의 판정, 기술 속성(`SkillFlags`·`AroundSkills`) | `combat.md` |
 | `AuraTests.cs` | 16 | 기운·장판 모델, 누르고 있는 기운, 같은 순간의 장판, 사슬병의 잡기 Ⅱ(`GrabElite`) | `combat.md`, `input.md` |
@@ -28,7 +28,7 @@ paths:
 | `LayoutTests.cs` | 6 | 배치 검증, 맵 크기 | `mission.md` |
 | `GeneratorTests.cs` | 8 | 맵 생성 조건과 고정값(SHA-256) | `mission.md` |
 | `ExplorationTests.cs` | 8 | 분대가 본 칸, 바뀐 벽 보내기 | `authority.md` |
-| `SquadTests.cs` | 12 | 분대 주소의 지시문 장면(따라가기, 다음 작전, 동시에 누름, 가득 참, 모두 떠난 작전과 바꾸기, 방 코드로 들어온 사람, 쉬는 분대, 새 분대), 비밀이 기록·응답·스냅샷·`next`에 남지 않음(`SecretStaysOut`), 요청 검증, 끝난 방이 주소별 방 수 상한을 빨리 놓음(`EndedRoomRelease`) | `server-runtime.md`, `authority.md` |
+| `SquadTests.cs` | 14 | 분대 주소의 지시문 장면(따라가기, 다음 작전, 동시에 누름, 가득 참, 모두 떠난 작전과 바꾸기, 방 코드로 들어온 사람, 쉬는 분대, 새 분대), 비밀이 기록·응답·스냅샷·`next`에 남지 않음(`SecretStaysOut`), 요청 검증, 끝난 방이 주소별 방 수 상한을 빨리 놓음(`EndedRoomRelease`), 모두 끊긴 뒤 한참 지나 끝난 작전도 끝난 때부터 유예(`LateEnd`), 상태 조회 한도가 넘치지 않음(`StatusLimitBound`) | `server-runtime.md`, `authority.md` |
 | `TutorialTests.cs` | 7 | 튜토리얼 훈련장의 배치, 훈련 병사(한 상성·제자리·체력 3), 증원 없음, 방, 요약, 기록 재생 | `mission.md` |
 
 ## 도우미(`Program.cs`, `Pad.cs`)
