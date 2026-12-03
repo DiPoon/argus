@@ -737,7 +737,12 @@ internal static class SquadTests
         Check(back != null, $"가득 찬 작전에서 나온 대원이 돌아가지 못했습니다: {failure}");
         Equal(back!.Room, members[0].Room);
         Equal(back.Id, members[0].Id);
-        Equal(back.Token, members[0].Token);
+        // 돌려줄 때 토큰을 새로 낸다. 옛 토큰으로는 더 접속할 수 없다(PR #48 5차 리뷰 1).
+        Check(back.Token != members[0].Token, "돌아간 대원의 토큰을 바꾸지 않았습니다");
+        Check(host.Attach(members[0].Room, members[0].Token) == null, "옛 토큰으로 다시 접속했습니다");
+        (Room returned, Player returnedPlayer, Peer returnedPeer) = host.Attach(back.Room, back.Token)!.Value;
+        Equal(returnedPlayer.Id, members[0].Id);
+        host.Detach(returned, returnedPlayer, returnedPeer);
         Equal(Operation(host, Alpha)!.Players, Rules.MaxPlayers);
         // 그 작전의 대원이 아닌 토큰은 보통 참가라 가득 참이다.
         Guest? stranger = host.EnterSquad(Alpha, Quiet("x"), null, "0123456789abcdef", null, out failure);
@@ -758,7 +763,7 @@ internal static class SquadTests
         Guest? bNext = host.EnterSquad(Bravo, Quiet("B"), null, b.Token, null, out failure);
         Check(bNext != null, $"B가 분대의 작전에 들어가지 못했습니다: {failure}");
         Equal(bNext!.Room, fresh.Room);
-        Check(bNext.Token != b.Token, "옛 작전의 대원을 돌려줬습니다");
+        Check(bNext.Id != b.Id, "옛 작전의 대원을 돌려줬습니다");
         Equal(Operation(host, Bravo)!.Players, 2);
     }
 
@@ -868,7 +873,7 @@ internal static class SquadTests
         EntryFailure failure;
         Guest? aBack = host.EnterSquad(Alpha, Quiet("A"), null, a.Token, null, out failure);
         Check(aBack != null, $"A가 돌아가지 못했습니다: {failure}");
-        Equal(aBack!.Token, a.Token);
+        Equal(aBack!.Id, a.Id);
         Equal(Operation(host, Alpha)!.Present, 1);
         Guest bNext = Enter(host, Alpha, "B", a.Room);
         Equal(bNext.Room, a.Room);
@@ -884,8 +889,8 @@ internal static class SquadTests
         LeaveOperation(host, bravo, cPlayer, cPeer);
         Guest? cBack = host.Join(c.Room, new EntryRequest("C", null, null, c.Token), out failure);
         Check(cBack != null, $"가득 찬 방에 남겨 둔 대원으로 돌아가지 못했습니다: {failure}");
-        Equal(cBack!.Token, c.Token);
-        Equal(cBack.Id, c.Id);
+        Equal(cBack!.Id, c.Id);
+        Check(cBack.Token != c.Token, "돌아간 대원의 토큰을 바꾸지 않았습니다");
         lock (bravo.Gate)
         {
             Equal(bravo.Match.Players.Count, Rules.MaxPlayers);
@@ -962,10 +967,21 @@ internal static class SquadTests
         Guest? bBack = host.Join(b.Room, new EntryRequest("B", null, null, b.Token), out failure);
         Check(bBack != null, $"자기 몸으로 돌아가지 못했습니다: {failure}");
         Equal(bBack!.Room, b.Room);
-        Equal(bBack.Token, b.Token);
+        Equal(bBack.Id, b.Id);
         Guest? withB = host.Join(b.Room, Quiet("E"), out failure);
         Check(withB != null, $"사람이 있는 방에 방 코드로 들어가지 못했습니다: {failure}");
         Equal(withB!.Room, b.Room);
+
+        // 방 코드로 따라온 C1이 Y에서 나가기로 나온 뒤, 끝난 W의 코드(옛 초대 링크)로 다시 참가한다. 서버가 Y로 옮기는데, Y에 남긴 자기 몸이
+        // 있으므로 그 몸으로 돌아간다(그 토큰을 보냄). 새 대원으로 넣으면 한 사람이 두 자리를 차지했다(5차 리뷰 3).
+        (Room y, Player c1, Peer c1Peer) = host.Attach(viaDeserted.Room, viaDeserted.Token)!.Value;
+        LeaveOperation(host, y, c1, c1Peer);
+        int before = Operation(host, Alpha)!.Players;
+        Guest? c1Back = host.Join(a.Room, new EntryRequest("C1", null, null, viaDeserted.Token), out failure);
+        Check(c1Back != null, $"옮긴 작전의 자기 몸으로 돌아가지 못했습니다: {failure}");
+        Equal(c1Back!.Room, d.Room);
+        Equal(c1Back.Id, viaDeserted.Id);
+        Equal(Operation(host, Alpha)!.Players, before);
         // 분대가 없는 방(방 코드로 만든 방)은 그대로다.
         Guest? plain = host.Create(Quiet("solo"));
         Check(plain != null, "방 코드 방을 만들지 못했습니다");
@@ -1048,7 +1064,24 @@ internal static class SquadTests
         // 그 방의 토큰이면 떠난 것으로 센다. 방 코드는 대소문자를 가리지 않는다.
         host.MarkLeft(a.Room.ToLowerInvariant(), a.Token);
         Equal(Operation(host, Alpha)!.Present, 0);
-        Guest fresh = Enter(host, Alpha, "C", a.Room);
+
+        // 나가기 알림이 죽은 망에 묶여 있는 사이 그 사람이 새 망에서 같은 대원으로 돌아가 싸운다. 돌아갈 때 토큰을 새로 내므로, 그 뒤에 닿은
+        // 옛 토큰의 알림은 아무 일도 하지 않는다. 적었으면 다른 분대원의 로비가 아무도 없는 작전을 보고 바꿔 분대가 갈라졌다(5차 리뷰 1).
+        EntryFailure failure;
+        Guest? back = host.EnterSquad(Alpha, Quiet("A"), null, a.Token, null, out failure);
+        Check(back != null, $"돌아가지 못했습니다: {failure}");
+        Equal(back!.Id, a.Id);
+        (Room again, Player aAgain, Peer aPeer) = host.Attach(back.Room, back.Token)!.Value;
+        host.MarkLeft(a.Room, a.Token);
+        Equal(Operation(host, Alpha)!.Present, 1);
+        Guest joined = Enter(host, Alpha, "C", a.Room);
+        Equal(joined.Room, a.Room);
+        // 지금 토큰의 알림은 듣는다. 둘 다 나가기로 떠나면 바꾸기가 새 작전을 연다.
+        LeaveOperation(host, again, aAgain, aPeer);
+        (Room same, Player cPlayer, Peer cPeer) = host.Attach(joined.Room, joined.Token)!.Value;
+        LeaveOperation(host, same, cPlayer, cPeer);
+        Equal(Operation(host, Alpha)!.Present, 0);
+        Guest fresh = Enter(host, Alpha, "D", a.Room);
         Check(fresh.Room != a.Room, "나가기를 알린 작전을 바꾸지 않았습니다");
     }
 }
