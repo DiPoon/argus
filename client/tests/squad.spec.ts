@@ -382,6 +382,45 @@ test('a squad link pasted into an open tab switches the squad at once and leaves
   } finally { await context.close(); }
 });
 
+test('going back to a squad operation by its room code returns to the same member and keeps it the squad\'s room', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  await catchCopies(context);
+  try {
+    const page = await context.newPage();
+    await page.goto(quietRoom);
+    const room = await enterSquad(page, 'Alpha');
+    const secret = (await secretOf(page))!;
+    // 나가기로 나오면 서버가 떠난 것으로 센다. 로비는 모두 떠난 작전을 보인다.
+    await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    // 방 코드를 쳐서 돌아간다. 서버가 나왔던 대원을 돌려주고, 곧바로 있는 대원으로 센다(PR #48 3차 리뷰 1).
+    await page.getByLabel('방 코드').fill(room);
+    await page.getByRole('button', { name: '참가', exact: true }).click();
+    await expect(page.locator('#room-code')).toHaveText(room);
+    await expect(page.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(page.locator('#team-count')).toHaveText('1 / 4');
+    // 분대 주소로 들어갔던 방이라는 표시를 되살린다. 초대 링크 복사는 방 코드 링크가 아니라 분대 주소다(3차 리뷰 4).
+    await page.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(page)).toEqual([linkOf(baseURL, secret)]);
+  } finally { await context.close(); }
+});
+
+test('an operation everyone left that is still full of their members says it is full and hides joining it', async ({ page, baseURL }) => {
+  // 넷이 모두 나가기로 떠났고, 떠난 몸 넷이 재접속 유예 동안 자리를 차지한다. 서버의 답을 이렇게 바꿔 화면만 본다.
+  const operation = { room: 'ABCDEF', players: 4, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 83.4 };
+  await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
+  await page.goto(linkOf(baseURL, newSquadSecret()));
+  // 그 작전에 자기 몸이 없는 사람에게는 남은 작전에 참가를 보이지 않는다. 누르면 늘 가득 참(409)이었다(PR #48 3차 리뷰 3).
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 4/4명 · 가득 참');
+  await expect(page.locator('#squad-rejoin')).toBeHidden();
+  await expect(page.locator('#create')).toHaveText('새 작전 시작 ↗');
+  // 그 작전에서 나왔던 탭은 가득 차 있어도 그 몸으로 돌아가므로 보인다.
+  await page.evaluate(() => sessionStorage.setItem('argus-left', JSON.stringify({ guest: { room: 'ABCDEF', id: 'x', token: 'y' }, at: Date.now() })));
+  await page.reload();
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 접속한 대원 없음');
+  await expect(page.locator('#squad-rejoin')).toBeVisible();
+});
+
 test('the next operation on the result screen follows the squad this tab entered, even after another tab switched squads', async ({ browser, baseURL }) => {
   const [first, second] = await newContexts(browser, 2);
   try {
@@ -508,6 +547,17 @@ test('a first visit by a squad link shows the lobby instead of the welcome, and 
     await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
     expect(new URL(page.url()).hash).toBe('');
     expect(await secretOf(page)).toBe(secret);
+    // 첫 방문 화면이 열린 탭에 모양이 틀린 링크를 붙여 넣어도 로비로 바뀌고, 기억하는 분대를 물어 주된 버튼이 풀린다.
+    // 묻지 않았을 때는 "작전 확인 중"으로 잠긴 채 남았다(PR #48 3차 리뷰 7).
+    await page.goto('about:blank');
+    await page.goto('/');
+    await expect(page.locator('#welcome')).toBeVisible();
+    await page.evaluate(() => { location.hash = 'squad=short'; });
+    await expect(page.locator('#lobby')).toBeVisible();
+    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await expect(page.locator('#create')).toBeEnabled();
+    expect(new URL(page.url()).hash).toBe('');
   } finally { await context.close(); }
 });
 
