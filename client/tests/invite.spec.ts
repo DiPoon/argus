@@ -200,6 +200,9 @@ test('the side panel button copies the squad link in a squad operation and an in
 
 test('the invited lobby also joins with its button, and starting a new operation instead uses the invite up', async ({ browser }) => {
   const context = await browser.newContext();
+  // 다른 사람의 브라우저다. 같은 브라우저의 탭은 분대를 함께 기억해(이슈 #46) 새 작전 시작이 그 분대의 작전에 들어간다.
+  // 중간에 실패해도 닫히게 try 밖에서 열고 finally에서 함께 닫는다(PR #48 리뷰 8).
+  const otherContext = await browser.newContext();
   const host = await context.newPage();
   try {
     const code = await openRoom(host, 'Host');
@@ -214,8 +217,6 @@ test('the invited lobby also joins with its button, and starting a new operation
     expect(new URL(guest.url()).search).toBe('');
 
     // 초대받았지만 새 작전을 시작하면 새 방에 들어가고, 초대는 다 쓴 것이 된다. 다른 인자(?layout=quiet)는 주소에 남는다.
-    // 다른 사람의 브라우저다. 같은 브라우저의 탭은 분대를 함께 기억해(이슈 #46) 새 작전 시작이 그 분대의 작전에 들어간다.
-    const otherContext = await browser.newContext();
     const other = await otherContext.newPage();
     await other.goto(`/?layout=quiet&room=${code}`);
     await expectInvited(other, code);
@@ -225,8 +226,7 @@ test('the invited lobby also joins with its button, and starting a new operation
     expect(new URL(other.url()).search).toBe('?layout=quiet');
     await other.getByRole('button', { name: /작전에서 나가기/ }).click();
     await expectOrdinary(other);
-    await otherContext.close();
-  } finally { await context.close(); }
+  } finally { await context.close(); await otherContext.close(); }
 });
 
 test('an invite is kept until that room is actually entered, so a connection refused right after joining still offers that room', async ({ browser }) => {
