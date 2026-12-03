@@ -36,7 +36,8 @@ export function withoutSquadLink(href: string) {
 
 // 이 브라우저가 기억하는 분대다. 브라우저마다 하나다(탭끼리 함께 쓰고 창을 닫아도 남는다).
 // 저장소를 쓸 수 없는 창(저장소를 막은 창)이면 이 페이지에서만 기억한다. 링크를 다시 열거나 새로 만들면 된다.
-const squadKey = 'argus-squad';
+// 다른 탭이 분대를 바꾸면 이 탭이 storage 이벤트로 이 이름을 받아 다시 묻는다(main.ts).
+export const squadKey = 'argus-squad';
 let remembered: string | undefined;
 
 export function rememberedSquad(): string | undefined {
