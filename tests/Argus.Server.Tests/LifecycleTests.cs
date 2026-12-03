@@ -1081,7 +1081,7 @@ internal static class LifecycleTests
         byte[] body = Snapshot.SerializeShared(Snapshot.CreateShared(f.Match), RoomHost.Json);
         JsonObject shared = JsonNode.Parse(body)!.AsObject();
         // 공통 몸통에는 수신자별 값이 들어가지 않는다. SnapshotMessage에 그런 속성이 없다.
-        string[] personalKeys = new string[] { "you", "supplies", "waiting", "waitingReleased", "hurtCount", "hurtEffects", "started", "walls", "wallChanges", "map", "rules" };
+        string[] personalKeys = new string[] { "you", "supplies", "waiting", "waitingReleased", "hurtCount", "hurtEffects", "presses", "walls", "wallChanges", "map", "rules" };
         for (int i = 0; i < personalKeys.Length; i++)
         {
             Check(!shared.ContainsKey(personalKeys[i]), $"공통 부분에 수신자별 값 {personalKeys[i]}이 섞였습니다");

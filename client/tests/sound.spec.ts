@@ -244,6 +244,14 @@ test('sound starts with the first press, plays the landing and a press, and keep
   // 잡아 둔 동안 확인받지 못한 입력이 쌓여 예측이 잠깐 꺼질 수 있다. 서버의 확인이 따라잡을 때까지 기다린다.
   await expect.poll(() => wire.snapshot!.players.find(player => player.id === wire.snapshot!.you)!.ack).toBeGreaterThanOrEqual((wire.inputs.at(-1) as unknown as { seq: number }).seq - 3);
 
+  // 아이폰이 전화·알림으로 소리 장치를 끊어 둔(interrupted) 뒤의 첫 누름이다. 그 누름이 장치를 다시 켜는데 켜기는 비동기(가짜 장치에서 30ms)라,
+  // 켜진 뒤에 그 누름의 소리를 낸다. 켜지기 전에 낸 소리를 버렸을 때는 이 누름의 소리가 나지 않았다(PR #42 리뷰, 5dd28f0).
+  await page.waitForTimeout(400);
+  await page.evaluate(() => (window as unknown as { audioLog: { context: { change(state: string): void } } }).audioLog.context.change('interrupted'));
+  const woke = (await audioLog(page)).sounds.length;
+  await page.keyboard.press('Digit1');
+  await expect.poll(async () => (await audioLog(page)).sounds.slice(woke).filter(sound => sound.frequency === 900).length).toBe(1);
+
   // 끄면 소리를 내지 않는다. 다시 열어도 꺼져 있다.
   await page.locator('#sound-toggle').click();
   await expect(page.locator('#sound-toggle')).toHaveText('소리 끔');
@@ -314,11 +322,11 @@ test('sound starts with the first press, plays the landing and a press, and keep
 });
 
 test('a skill pressed behind another one sounds by what the server says happened to that press', async ({ page }) => {
-  // 앞 기술 뒤에서 기다리는 누름의 소리는 누른 순간의 예측으로 정하지 않고, 서버가 그 누름을 처리한 뒤의 사실로 정한다. 그 슬롯에서 그 누름
-  // 이후의 누름이 기술을 시작했으면(수신자별 값 started) 확인음, 서버가 확인했는데 시작하지도 기다리지도(waiting) 않으면 막힌 소리다
-  // (PR #42 리뷰 be47593·f6aa71e, 총괄 지시 2026-11-29). 검사는 가짜 앞 기술(마나 1)과 서버가 알릴 사실(waiting·started)을 스냅샷에 넣어
-  // 만든다. 실제 서버는 마나가 0이라 누름을 버리므로 started·waiting은 검사가 정한 값이 간다. 확인음은 높이로 가른다(2번 방어 520Hz, 3번
-  // 잡기 700Hz). 흐름 검사에서 떼어 냈다. 느린 기계에서는 페이지가 키를 뗀 것을 1초 가까이 늦게 받는다.
+  // 서버가 알린 마지막 상태에서 쉬고 있을 때 누른 기술만 누른 순간에 소리를 정한다. 그 밖의 누름(앞 기술 뒤에서 기다리는 누름 등)은 서버가 그
+  // 누름을 처리한 결과(수신자별 값 presses: 입력의 순번과 슬롯마다 started·dropped·replaced)로 정한다(PR #42 리뷰 be47593·f6aa71e·dc88a8a·5dd28f0,
+  // 총괄 지시 2026-11-29). 검사는 가짜 앞 기술(마나 1)과 서버가 알릴 결과(waiting·presses)를 스냅샷에 넣어 만든다. 실제 서버는 마나가 0이라
+  // 누름을 버리므로 waiting·presses는 검사가 정한 값으로 덮는다. 확인음은 높이로 가른다(2번 방어 520Hz, 3번 잡기 700Hz, 막힌 소리 150Hz).
+  // 흐름 검사에서 떼어 냈다. 느린 기계에서는 페이지가 키를 뗀 것을 1초 가까이 늦게 받는다.
   await recordAudio(page);
   const wire = await relay(page);
   await page.goto(quietRoom);
@@ -328,33 +336,32 @@ test('a skill pressed behind another one sounds by what the server says happened
   await page.locator('#deploy').click();
   await expect.poll(() => wire.player?.state, { timeout: 15000 }).toBe('alive');
   await expect.poll(async () => (await audioLog(page)).sounds.length).toBeGreaterThan(0);
-  // slot을 누른 마지막 입력의 순번이다.
-  const lastPress = (slot: number) => {
-    for (let i = wire.inputs.length - 1; i >= 0; i--) {
-      if (wire.inputs[i].pressed.includes(slot)) return (wire.inputs[i] as unknown as { seq: number }).seq;
-    }
-    return -1;
-  };
-  // 서버가 알릴 사실을 정한다. 앞 기술은 endsIn초 뒤에 끝나는 것으로 보내고, server(누른 뒤의 순번)가 돌려준 값을 덮는다.
-  const scene = (endsIn: number, server: (pressed: (slot: number) => number | undefined) => { waiting?: number[]; started?: number[]; done?: boolean }) => {
+  // slot을 누른 입력의 순번들이다(보낸 차례).
+  const pressesOf = (slot: number) => wire.inputs.filter(input => input.pressed.includes(slot)).map(input => (input as unknown as { seq: number }).seq);
+  const lastPress = (slot: number) => pressesOf(slot).at(-1) ?? -1;
+  type Result = 'started' | 'dropped' | 'replaced';
+  // 서버가 알릴 결과를 정한다. 앞 기술은 endsIn초 뒤에 끝나는 것으로 보내고, server가 돌려준 값을 덮는다. server는 이 장면에서 누른 slot의
+  // 순번들(누른 차례)을 받는다.
+  const scene = (endsIn: number, server: (pressed: (slot: number) => number[]) => { waiting?: number[]; presses?: { seq: number; slot: number; result: Result }[]; done?: boolean }) => {
     const base = [1, 2, 3, 4].map(lastPress);
-    const pressed = (slot: number) => { const seq = lastPress(slot); return seq > base[slot - 1] ? seq : undefined; };
+    const pressed = (slot: number) => pressesOf(slot).filter(seq => seq > base[slot - 1]);
     wire.change = data => {
       const me = data.players.find(player => player.id === data.you)!;
       const facts = server(pressed);
       me.mana = 1;
       me.actions = facts.done ? [] : [{ id: 777001, skill: me.slots[0], kind: 'strike', slot: 1, tier: 1, phase: 'aura', aim: 0, startedAt: data.now, contactAt: data.now + endsIn, activeUntil: data.now + endsIn, endsAt: data.now + endsIn, held: false, holdUntil: data.now + endsIn }];
-      return { ...data, waiting: facts.waiting ?? [], waitingReleased: [], started: facts.started ?? [-1, -1, -1, -1] };
+      return { ...data, waiting: facts.waiting ?? [], waitingReleased: [], presses: facts.presses ?? [] };
     };
   };
   const heardSince = async (start: number) => {
     const heard = (await audioLog(page)).sounds.slice(start);
     return { blocked: heard.some(sound => sound.frequency === 150), confirmed: [...new Set(heard.filter(sound => sound.frequency !== 150).map(sound => sound.frequency))] };
   };
+  const count = async (start: number, frequency: number) => (await audioLog(page)).sounds.slice(start).filter(sound => sound.frequency === frequency).length;
   const settle = async () => { wire.change = data => data; await page.waitForTimeout(500); };
 
-  // 앞 기술(2.5초) 중에 2번을 톡 눌렀다. 서버는 앞 기술이 끝나기 전에 뗀 누름을 버린다(기다리지도 시작하지도 않음). 막힌 소리다.
-  scene(2.5, () => ({}));
+  // 앞 기술(2.5초) 중에 2번을 톡 눌렀다. 서버는 앞 기술이 끝나기 전에 뗀 누름을 버렸다고 알린다. 막힌 소리다.
+  scene(2.5, pressed => ({ presses: pressed(2).map(seq => ({ seq, slot: 2, result: 'dropped' as const })) }));
   await page.waitForTimeout(400);
   let start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit2');
@@ -364,7 +371,7 @@ test('a skill pressed behind another one sounds by what the server says happened
 
   // 앞 기술 중에 2번을 톡 눌렀는데, 서버에서는 앞 기술이 완벽 대응으로 일찍 끝나 2번이 바로 시작했다. 확인음이다. 누른 순간의 예측으로 시각을
   // 정해 두었을 때는 이 장면에서 막힌 소리가 났다(PR #42 리뷰, f6aa71e).
-  scene(2.5, pressed => (pressed(2) === undefined ? {} : { done: true, started: [-1, pressed(2)!, -1, -1] }));
+  scene(2.5, pressed => (pressed(2).length === 0 ? {} : { done: true, presses: [{ seq: pressed(2)[0], slot: 2, result: 'started' }] }));
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit2');
@@ -372,86 +379,127 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect(await heardSince(start)).toEqual({ blocked: false, confirmed: [520] });
   await settle();
 
-  // 3번을 쥐고 기다린다. 서버가 기다리는 누름으로 알리는 동안(1초)은 소리가 없고, 시작했다고 알리면 확인음이다.
-  let since = 0;
+  // 3번을 쥐고 기다린다. 서버가 기다리는 누름으로 알리는 동안은 소리가 없고, 시작했다고 알리면 확인음이다. 알리는 때는 검사가 정한다(시각으로
+  // 정했을 때는 느린 기계에서 확인이 늦어 이미 시작한 뒤를 보았다).
+  let go = false;
   scene(2.5, pressed => {
-    if (pressed(3) === undefined) return {};
-    if (since === 0) since = Date.now();
-    return Date.now() - since < 1000 ? { waiting: [3] } : { done: true, started: [-1, -1, pressed(3)!, -1] };
+    if (pressed(3).length === 0) return {};
+    return go ? { done: true, presses: [{ seq: pressed(3)[0], slot: 3, result: 'started' }] } : { waiting: [3] };
   });
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.down('Digit3');
+  await expect.poll(() => pressesOf(3).length).toBeGreaterThan(0);
   await page.waitForTimeout(700);
   expect(await heardSince(start)).toEqual({ blocked: false, confirmed: [] });
-  await page.waitForTimeout(1200);
+  go = true;
+  await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
   await page.keyboard.up('Digit3');
-  expect(await heardSince(start)).toEqual({ blocked: false, confirmed: [700] });
+  expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
-  // 같은 슬롯을 잇달아 두 번 눌렀다. 서버의 누름은 하나이므로(뒤의 누름이 앞의 것을 대신함) 확인음도 하나다(PR #42 리뷰, f6aa71e).
-  scene(2.5, pressed => (pressed(2) === undefined ? {} : { done: true, started: [-1, pressed(2)!, -1, -1] }));
+  // 앞 기술 중에 2번을 톡 누르고 0.15초 뒤에 다시 눌렀다(다른 입력에 실림). 서버는 뒤의 누름이 앞 누름을 대신했다고(replaced) 알리고 뒤의 누름이
+  // 시작했다. 서버의 누름은 하나이므로 확인음도 하나이고, 대신한 누름에 막힌 소리를 내지 않는다(PR #42 리뷰, f6aa71e).
+  scene(2.5, pressed => {
+    const seqs = pressed(2);
+    if (seqs.length < 2) return { waiting: seqs.length > 0 ? [2] : [] };
+    return { done: true, presses: seqs.map((seq, i) => ({ seq, slot: 2, result: i < seqs.length - 1 ? 'replaced' as const : 'started' as const })) };
+  });
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit2');
+  await page.waitForTimeout(150);
   await page.keyboard.press('Digit2');
   await page.waitForTimeout(800);
-  expect((await audioLog(page)).sounds.slice(start).filter(sound => sound.frequency === 520)).toHaveLength(1);
+  expect(await count(start, 520)).toBe(1);
+  expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
-  // 앞 기술이 곧(1틱 뒤) 끝난다. 입력이 닿은 첫 틱에 정해지는 누름은 같은 계산을 믿고 바로 낸다. 톡 눌러도 서버는 막 들어온 누름을 한 틱
-  // 넘기므로 시작한다(Fresh).
-  scene(1 / 30, () => ({}));
+  // 같은 입력 간격 안에 2번을 두 번 눌렀다(한 번의 처리 안에서 눌렀다 떼고 다시 누름). 한 입력에 실려 서버의 누름은 하나이고 결과도 그 순번의
+  // 것 하나다. 확인음도 하나다. 앞의 누름이 소리를 맡지 않으면 두 자리가 같은 결과로 확인음 둘을 냈다.
+  scene(2.5, pressed => (pressed(2).length === 0 ? {} : { done: true, presses: [{ seq: pressed(2)[0], slot: 2, result: 'started' }] }));
   await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await page.evaluate(() => {
+    for (const type of ['keydown', 'keyup', 'keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code: 'Digit2', key: '2' }));
+  });
+  await expect.poll(() => wire.inputs.some(input => input.pressed.filter(slot => slot === 2).length === 2)).toBe(true);
+  await expect.poll(() => count(start, 520)).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await count(start, 520)).toBe(1);
+  await settle();
+
+  // 앞 기술 중에 2번을 누른 뒤, 그 입력을 보내기 전에 창이 포커스를 잃었다(blur). 그 누름은 서버에 가지 않는다. 다시 2번을 누르면 서버의
+  // 누름은 그것 하나라 확인음도 하나다. 보내지 못한 누름의 자리를 남겼을 때는 뒤 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, dc88a8a).
+  scene(2.5, pressed => (pressed(2).length === 0 ? {} : { done: true, presses: [{ seq: pressed(2)[0], slot: 2, result: 'started' }] }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentBefore = pressesOf(2).length;
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', key: '2' }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit2', key: '2' }));
+    window.dispatchEvent(new Event('blur'));
+  });
+  await page.waitForTimeout(300);
+  expect(pressesOf(2)).toHaveLength(sentBefore);
+  await page.keyboard.press('Digit2');
+  await expect.poll(() => count(start, 520)).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await count(start, 520)).toBe(1);
+  await settle();
+
+  // 2번을 쥐고 기다리다가 시작했는데, 그 소식이 오기 전에 2번을 떼었다 다시 눌렀다. 뒤의 누름은 방금 시작한 2번 뒤에서 기다렸다가 시작한다.
+  // 서버의 누름이 둘이라 확인음도 둘이다. 슬롯마다 자리 하나만 두었을 때는 뒤의 누름이 자리를 받지 못해 소리를 잃었다(PR #42 리뷰, 5dd28f0).
+  let first = -1;
+  let both = false;
+  scene(2.5, pressed => {
+    const seqs = pressed(2);
+    if (seqs.length === 0) return {};
+    if (first < 0) first = seqs[0];
+    if (seqs.length === 1) return { waiting: [2] };
+    const presses: { seq: number; slot: number; result: Result }[] = [{ seq: first, slot: 2, result: 'started' }];
+    if (both) presses.push({ seq: seqs[1], slot: 2, result: 'started' });
+    return { done: both, waiting: both ? [] : [2], presses };
+  });
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await page.keyboard.down('Digit2');
+  await page.waitForTimeout(400);
+  await page.keyboard.up('Digit2');
+  await page.keyboard.down('Digit2');
+  await expect.poll(() => pressesOf(2).filter(seq => seq > first).length).toBeGreaterThan(0);
+  await expect.poll(() => count(start, 520)).toBe(1);
+  both = true;
+  await expect.poll(() => count(start, 520)).toBe(2);
+  await page.keyboard.up('Digit2');
+  expect((await heardSince(start)).blocked).toBe(false);
+  await settle();
+
+  // 앞 기술이 곧(1틱 뒤) 끝나는 순간 3번을 톡 눌렀다. 입력이 예측보다 일찍 닿으면 앞 기술이 아직 끝나지 않아 서버가 버린다. 소리는 서버의 결과로
+  // 정하므로 막힌 소리이고 확인음은 없다. 입력이 닿은 첫 틱에 시작한다는 예측으로 바로 냈을 때는 확인음이 났다(PR #42 리뷰, 5dd28f0).
+  scene(1 / 30, pressed => ({ presses: pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const })) }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await page.keyboard.press('Digit3');
+  await expect.poll(async () => (await heardSince(start)).blocked).toBe(true);
+  expect((await heardSince(start)).confirmed).toEqual([]);
+  await settle();
+
+  // 서버가 알린 마지막 상태에서 쉬고 있을 때(쓰는 기술도 기다리는 누름도 없음) 누른 기술은 서버를 기다리지 않고 바로 낸다. 스냅샷을 2.5초
+  // 잡아 두어 예측이 꺼진 동안에도 같다. 이 누름은 언제 닿든 닿은 첫 틱에 시작한다.
+  wire.change = data => { data.players.find(player => player.id === data.you)!.mana = 1; return { ...data, waiting: [], presses: [] }; };
+  await page.waitForTimeout(400);
+  wire.holding = true;
+  await page.waitForTimeout(2500);
   start = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit3');
   await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
   expect((await heardSince(start)).blocked).toBe(false);
-  await settle();
-
-  // 앞 기술(1초 뒤에 끝남) 중에 2번을 톡 눌러 자리가 생겼다. 서버는 그 누름을 버렸지만 그 소식(스냅샷)이 아직 오지 않은 동안(스냅샷을
-  // 잡아 둠) 앞 기술이 끝났고, 2번을 다시 눌렀다. 뒤의 누름은 첫 틱에 정해져 바로 확인음이고, 서버에서 앞 누름을 대신하므로 앞 누름 자리의
-  // 소리는 더 나지 않는다. 자리를 남겨 두었을 때는 뒤의 누름이 시작하자(started) 확인음이 한 번 더 났다(PR #42 리뷰, dc88a8a).
-  let endsAt = -1;
-  let firstTap = -1;
-  wire.change = data => {
-    const me = data.players.find(player => player.id === data.you)!;
-    if (endsAt < 0) endsAt = data.now + 1;
-    me.mana = 1;
-    me.actions = data.now < endsAt ? [{ id: 777002, skill: me.slots[0], kind: 'strike', slot: 1, tier: 1, phase: 'aura', aim: 0, startedAt: data.now, contactAt: endsAt, activeUntil: endsAt, endsAt, held: false, holdUntil: endsAt }] : [];
-    const second = lastPress(2);
-    const started = firstTap >= 0 && second > firstTap ? second : -1;
-    return { ...data, waiting: [], waitingReleased: [], started: [-1, started, -1, -1] };
-  };
-  await page.waitForTimeout(300);
-  const before = lastPress(2);
-  start = (await audioLog(page)).sounds.length;
-  await page.keyboard.press('Digit2');
-  await expect.poll(() => lastPress(2)).toBeGreaterThan(before);
-  wire.holding = true;
-  firstTap = lastPress(2);
-  await page.waitForTimeout(1100);
-  await page.keyboard.press('Digit2');
-  await page.waitForTimeout(200);
-  wire.release();
-  await page.waitForTimeout(800);
-  const again = (await audioLog(page)).sounds.slice(start);
-  expect(again.filter(sound => sound.frequency === 520)).toHaveLength(1);
-  await settle();
-
-  // 스냅샷을 2.5초 잡아 두어 확인받지 못한 입력이 60개를 넘으면 예측이 꺼진다. 서버와 같은 계산으로 정할 수 없으므로 누름의 소리를 내지
-  // 않는다. 그때 어림으로 골랐던 소리는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 572ee03·be47593, 총괄 지시 2026-11-29).
-  wire.holding = true;
-  await page.waitForTimeout(2500);
-  const stalled = (await audioLog(page)).sounds.length;
-  await page.keyboard.press('Digit1');
-  await page.waitForTimeout(400);
-  expect((await audioLog(page)).sounds.length).toBe(stalled);
   wire.release();
   await settle();
 
   // 2번을 쥐고 기다리는 동안 작전이 끝났다. 기다리던 누름은 소리 없이 버린다(작전 종료 뒤에는 서버가 누름을 받지 않는다, PR #42 리뷰 f6aa71e).
-  scene(2.5, pressed => (pressed(2) === undefined ? {} : { waiting: [2] }));
+  scene(2.5, pressed => (pressed(2).length === 0 ? {} : { waiting: [2] }));
   await page.waitForTimeout(400);
   await page.keyboard.down('Digit2');
   await page.waitForTimeout(400);
@@ -463,7 +511,6 @@ test('a skill pressed behind another one sounds by what the server says happened
   const after = (await audioLog(page)).sounds.slice(start);
   expect(after.filter(sound => sound.frequency === 150 || sound.frequency === 520)).toEqual([]);
 });
-
 test('the volume slider takes the arrow keys only while it has the focus, and letting go of it with a pointer drops the focus', async ({ page }) => {
   // 크기 막대의 키다. 규칙은 "막대에 포커스가 있으면 방향키는 막대, 아니면 대원" 하나이고, 포인터로 만진 막대는 놓을 때 포커스를 뺀다
   // (총괄 지시 2026-11-29). 아래 장면은 막대에 어떻게 왔는지를 짐작하던 때 리뷰가 찾은 빈틈들이다(PR #42 리뷰 6, 재리뷰 가,
