@@ -180,8 +180,8 @@ internal static class Program
     {
         EntryRequest request = new EntryRequest(entry.Name, entry.Slots, entry.Layout);
         EntryFailure failure;
-        Guest? guest = host.EnterSquad(entry.Squad, request, entry.Replace, AddressKeys.ForRoomLimit(context.Connection.RemoteIpAddress),
-            out failure);
+        Guest? guest = host.EnterSquad(entry.Squad, request, entry.Replace, entry.Token,
+            AddressKeys.ForRoomLimit(context.Connection.RemoteIpAddress), out failure);
         if (guest != null)
         {
             return Results.Json(guest);

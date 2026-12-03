@@ -218,7 +218,8 @@ public sealed class Room
     // 이 방을 작전으로 시작한 분대의 값이다(SquadSecret.Key, 비밀이 아니다). 분대 주소 없이 만든 방(방 코드로 만든 방, 튜토리얼)은 null이다.
     // 방이 사라질 때 분대 등록부에서 이 방을 지우는 데 쓴다. 클라이언트에 보내지 않는다.
     public string? Squad { get; }
-    // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 다음 작전의 방 코드다. 이 방의 연결에 알린다(RoomHost.AnnounceNext).
+    // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 가장 최근 작전의 방 코드다. 분대가 또 새 작전을 시작하면 고쳐 적는다.
+    // 이 방의 연결에 알린다(RoomHost.AnnounceNext).
     // 방 잠금 안에서 읽고 쓴다.
     public string? Next { get; set; }
     // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
@@ -792,9 +793,18 @@ public sealed class RoomHost : BackgroundService
     // 분대 주소로 분대의 작전에 들어간다(이슈 #46). 분대의 작전이 있으면 참가하고, 없으면 새로 시작한다. 끝난 작전은 없는 것으로 친다.
     // 분대의 작전이 가득 찼으면 SquadFull이다. 둘째 작전을 따로 만들지 않는다.
     // replace는 로비가 본, 아무도 없는 작전의 코드다(SquadEntry.Replace). 그 작전이 아직 분대의 작전이고 여전히 아무도 없으면
-    // 분대를 그 작전에서 떼고 새 작전을 시작한다. 그 밖에는 보통과 같다.
+    // 그 작전을 두고 새 작전을 시작한다(새 방을 만들지 못하면 분대의 작전은 그대로다). 그 밖에는 보통과 같다.
     // 방을 새로 만들면 방 만들기와 같은 상한(주소당 방 수, 서버의 방 수)을 받는다. 참가 제한(분당 횟수)은 HTTP 처리가 건다.
     public Guest? EnterSquad(string? secret, EntryRequest request, string? replace, string? address, out EntryFailure failure)
+    {
+        return EnterSquad(secret, request, replace, null, address, out failure);
+    }
+
+    // rejoin은 이 사람이 분대의 작전에 남겨 둔 대원의 토큰이다(SquadEntry.Token, PR #48 재리뷰 3). 분대의 지금 작전에 그 토큰의 대원이
+    // 아직 있으면 새로 참가하지 않고 그 대원을 돌려준다(가득 찬 작전이어도). 작전에서 나왔다 다시 들어가는 사람이 두 자리를 차지하지 않게 하려는 것이다.
+    // 어느 작전이 분대의 지금 작전인지는 여기 분대 잠금 안에서 정한다. 로비가 본 상태는 몇 초 묵었을 수 있어, 클라이언트가 그것으로
+    // 정하면 분대가 그 사이에 옮겨 간 뒤에도 옛 작전의 몸으로 돌아갔다. 다른 작전의 토큰이거나 모르는 토큰이면 보통처럼 들어간다.
+    public Guest? EnterSquad(string? secret, EntryRequest request, string? replace, string? rejoin, string? address, out EntryFailure failure)
     {
         failure = EntryFailure.None;
         if (!SquadSecret.Valid(secret))
@@ -819,17 +829,22 @@ public sealed class RoomHost : BackgroundService
             // 보고 참가하는 사이에 작전이 끝나거나 방이 지워지면 한 번 더 본다. 그때는 작전이 없는 것이라 새로 시작한다.
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                Room? previous;
-                Room? current = SquadRoom(squad, out previous);
+                Room? current = SquadRoom(squad);
                 if (current != null && replace != null && current.Match.Code == replace.ToUpperInvariant() && Present(current) == 0)
                 {
-                    // 모두 떠난 작전을 두고 새 작전을 시작한다. 떠난 대원의 몸은 재접속 유예 동안 그 방에 남지만 분대의 작전은 아니다.
-                    // 그 방에는 연결이 없으므로 다음 작전을 알릴 곳도 없다.
-                    _squads.TryRemove(new KeyValuePair<string, Room>(squad, current));
+                    // 모두 떠난 작전을 두고 새 작전을 시작한다. 떠난 대원의 몸은 재접속 유예 동안 그 방에 남는다. 그 방에는 연결이 없으므로
+                    // 다음 작전을 알릴 곳도 없다. 분대 등록부에서는 여기서 떼지 않고 새 작전에 첫 대원이 든 뒤 덮어쓴다. 먼저 떼면 새 방을
+                    // 만들지 못했을 때(주소당 방 수 429, 서버가 가득 참 503) 분대가 남은 작전까지 잃어, 로비가 "진행 중인 작전 없음"이 되고
+                    // 남은 작전에 참가할 길도 사라졌다(PR #48 재리뷰 1).
                     current = null;
                 }
                 if (current != null)
                 {
+                    Guest? back = Rejoin(current, rejoin);
+                    if (back != null)
+                    {
+                        return back;
+                    }
                     Guest? joined = JoinRoom(current, request, out failure);
                     if (joined != null)
                     {
@@ -858,10 +873,7 @@ public sealed class RoomHost : BackgroundService
                 }
                 // 첫 대원이 든 뒤에 분대의 작전으로 올린다. 그 전에 올리면 상태를 묻는 로비가 아무도 없는 작전을 볼 수 있다.
                 _squads[squad] = room;
-                if (previous != null)
-                {
-                    AnnounceNext(previous, room.Match.Code);
-                }
+                AnnounceNext(squad, room);
                 return guest;
             }
             failure = EntryFailure.Unavailable;
@@ -877,8 +889,7 @@ public sealed class RoomHost : BackgroundService
         {
             return null;
         }
-        Room? previous;
-        Room? room = SquadRoom(SquadSecret.Key(secret!), out previous);
+        Room? room = SquadRoom(SquadSecret.Key(secret!));
         if (room == null)
         {
             return new SquadStatus(null);
@@ -910,10 +921,10 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    // 분대의 지금 작전(등록되어 있고 끝나지 않은 방)을 돌려준다. 없으면 null이고, 분대의 마지막 작전이 끝난 채 남아 있으면 previous에 담는다.
-    private Room? SquadRoom(string squad, out Room? previous)
+    // 분대의 지금 작전(등록되어 있고 끝나지 않은 방)을 돌려준다. 없으면 null이다. 분대의 끝난 작전들은 새 작전을 시작할 때
+    // AnnounceNext가 방 목록에서 찾는다.
+    private Room? SquadRoom(string squad)
     {
-        previous = null;
         if (!_squads.TryGetValue(squad, out Room? room))
         {
             return null;
@@ -928,7 +939,6 @@ public sealed class RoomHost : BackgroundService
             }
             if (room.Match.Phase == "ended")
             {
-                previous = room;
                 return null;
             }
             return room;
@@ -962,21 +972,53 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    // 끝난 분대 작전의 연결들에 분대가 시작한 다음 작전의 방 코드를 알린다. 결과 화면에서 한 번 눌러 따라가게 한다.
-    // 방 코드로 들어온 사람도 받는다. 분대 주소(비밀)는 보내지 않는다. 나중에 다시 접속한 연결에는 Attach가 알린다.
-    private void AnnounceNext(Room previous, string code)
+    // 분대의 지금 작전에 rejoin 토큰의 대원이 아직 있으면 그 대원의 참가 정보를 돌려준다. 없거나(유예가 끝나 빠짐, 다른 작전의 토큰,
+    // 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원도 기록도 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
+    private Guest? Rejoin(Room room, string? rejoin)
     {
-        lock (previous.Gate)
+        if (rejoin == null)
         {
-            if (!IsRegistered(previous))
+            return null;
+        }
+        lock (room.Gate)
+        {
+            if (!IsRegistered(room) || room.Match.Phase == "ended")
             {
-                return;
+                return null;
             }
-            previous.Next = code;
-            byte[] message = NextMessage(code);
-            foreach (KeyValuePair<string, Peer> entry in previous.Peers)
+            if (!room.Tokens.TryGetValue(rejoin, out Player? player) || !room.Match.Players.Contains(player))
             {
-                entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                return null;
+            }
+            return new Guest(room.Match.Code, player.Id, rejoin);
+        }
+    }
+
+    // 분대가 새 작전을 시작하면, 아직 남아 있는 그 분대의 끝난 작전 모두에 새 작전의 방 코드를 적고 그 연결들에 알린다.
+    // 결과 화면에서 한 번 눌러 따라가게 한다. 방 코드로 들어온 사람도 받는다. 분대 주소(비밀)는 보내지 않는다. 나중에 다시 접속한 연결에는
+    // Attach가 알린다. 바로 앞의 끝난 작전에만 적으면, 더 앞의 결과 화면에 머문 사람이 그 사이에 끝났거나 버려진 작전의 코드를 쥐고 있다가
+    // 끝난 방(409)이나 떠난 몸만 선 방에 들어갔다(PR #48 재리뷰 4). 분대 잠금 안에서 부르므로 분대 잠금 → 방 잠금 차례다.
+    private void AnnounceNext(string squad, Room next)
+    {
+        string code = next.Match.Code;
+        byte[] message = NextMessage(code);
+        foreach (Room room in _rooms.Values)
+        {
+            if (room == next || room.Squad != squad)
+            {
+                continue;
+            }
+            lock (room.Gate)
+            {
+                if (!IsRegistered(room) || room.Match.Phase != "ended")
+                {
+                    continue;
+                }
+                room.Next = code;
+                foreach (KeyValuePair<string, Peer> entry in room.Peers)
+                {
+                    entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                }
             }
         }
     }

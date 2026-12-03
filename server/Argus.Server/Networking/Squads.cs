@@ -85,14 +85,18 @@ public sealed class SquadEntry
     // 로비가 본, 아무도 없는 분대의 작전 코드다. 그 작전이 아직 분대의 작전이고 여전히 아무도 없을 때만 새 작전으로 바꾼다.
     // 그 사이에 누가 들어갔거나 다른 작전으로 바뀌었으면 보통 참가처럼 분대의 지금 작전에 들어간다. 둘이 함께 눌러도 한 작전에 모인다.
     public string? Replace { get; }
+    // 이 사람이 분대의 작전에 남겨 둔 대원의 복구 토큰이다(방에서 막 나온 탭). 분대의 지금 작전에 그 대원이 아직 있으면 새로 참가하지 않고
+    // 그 대원으로 돌아간다(가득 찬 작전이어도). 다른 작전의 토큰이면 보통처럼 들어간다. 어느 작전인지는 서버가 정한다(PR #48 재리뷰 3).
+    public string? Token { get; }
 
-    public SquadEntry(string? squad, string? name, string[]? slots = null, string? layout = null, string? replace = null)
+    public SquadEntry(string? squad, string? name, string[]? slots = null, string? layout = null, string? replace = null, string? token = null)
     {
         Squad = squad;
         Name = name;
         Slots = slots;
         Layout = layout;
         Replace = replace;
+        Token = token;
     }
 }
 
