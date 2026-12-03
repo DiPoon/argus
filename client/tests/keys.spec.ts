@@ -1,12 +1,12 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
-  actionOf, assign, clearAt, codesOf, defaultBindings, inputLabel, keyInput, parseBindings, refusal, type Action, type Bindings,
+  actionOf, assign, clearAt, codesOf, defaultBindings, inputLabel, keyInput, parseBindings, refusal, withRo, type Action, type Bindings,
 } from '../src/keys';
 import type { Player, Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
 
-// 키 설정(이슈 #44)이다. 앞의 다섯 검사는 keys.ts의 계산만 보므로 브라우저 없이 돈다. 나머지는 이슈의 장면을 실제 화면과 서버로 본다.
+// 키 설정(이슈 #44)이다. 앞의 여섯 검사는 keys.ts의 계산만 보므로 브라우저 없이 돈다. 나머지는 이슈의 장면을 실제 화면과 서버로 본다.
 
 // 키 설정 전에는 코드에 박혀 있던 키다. 기본값은 이것과 같아야 한다(이슈 #44 "기본 키를 바꾸지 않는다").
 const builtIn: Record<Action, string[]> = {
@@ -83,6 +83,18 @@ test('key names follow the keyboard layout where the browser tells it, and fall 
   // AZERTY 자판이면 그 자판의 글자다(KeyQ는 A, KeyW는 Z, Digit1은 &). 글쇠가 아닌 키는 정해 둔 이름 그대로다.
   const azerty = new Map([['KeyQ', 'a'], ['KeyW', 'z'], ['Digit1', '&'], ['Semicolon', 'm'], ['Space', ' ']]);
   expect(['KeyQ', 'KeyW', 'Digit1', 'Semicolon', 'Space', 'Mouse0'].map(input => inputLabel(input, azerty))).toEqual(['A', 'Z', '&', 'M', 'Space', '좌클릭']);
+  // 대문자는 로케일을 타지 않고, 대문자가 한 글자가 아니면 원래 글자다. 독일 자판의 ß가 SS로, 터키어 환경의 i가 İ로 보이지 않는다(PR #45 재리뷰 5).
+  const german = new Map([['Minus', 'ß'], ['KeyI', 'i']]);
+  expect(['Minus', 'KeyI'].map(input => inputLabel(input, german))).toEqual(['ß', 'I']);
+});
+
+test('key names take 로 or 으로 by the sound they end with', () => {
+  // 받침이 없거나 ㄹ이면 "로", 그 밖의 받침이면 "으로"다(PR #45 재리뷰 4). "로"로 박아 두었을 때 "우클릭로", "키 없음로"가 됐다.
+  expect(['좌클릭', '우클릭', '휠 클릭', '키 없음', '마우스4', 'Space', 'Shift', 'Enter', 'Home', 'PgDn', 'E', 'L', 'M', 'N', 'R', '1', '3', '0', 'Num 6', 'Num 7', '↑']
+    .map(withRo)).toEqual(['좌클릭으로', '우클릭으로', '휠 클릭으로', '키 없음으로', '마우스4로', 'Space로', 'Shift로', 'Enter로', 'Home으로', 'PgDn으로', 'E로', 'L로', 'M으로',
+      'N으로', 'R로', '1로', '3으로', '0으로', 'Num 6으로', 'Num 7로', '↑로']);
+  // 여러 이름을 이은 글은 마지막 이름으로 고른다(첫 방문 화면의 "좌클릭·E·N으로 받아칩니다").
+  expect(['좌클릭·E·N', '좌클릭·우클릭·Space', 'Num .', 'Num Enter'].map(withRo)).toEqual(['좌클릭·E·N으로', '좌클릭·우클릭·Space로', 'Num .으로', 'Num Enter로']);
 });
 
 // 아래는 화면과 서버로 보는 검사다.
@@ -155,15 +167,17 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   expect(me.player!.slots[3]).toBe('dash');
   await expect(page.locator('#skill-bar .skill-slot[data-slot="4"] kbd')).toHaveText('Shift / 4');
   // 붙은 키(Shift)만 기본 동작을 막는다. 아무 동작에도 없는 Q는 브라우저에 그대로 둔다(예전에도 붙은 키만 막았다).
-  const prevented = (code: string) => page.evaluate(code => {
-    const event = new KeyboardEvent('keydown', { code, cancelable: true });
+  const prevented = (code: string, init: KeyboardEventInit = {}) => page.evaluate(([code, init]) => {
+    const event = new KeyboardEvent('keydown', { ...init, code, cancelable: true });
     window.dispatchEvent(event);
     window.dispatchEvent(new KeyboardEvent('keyup', { code }));
     return event.defaultPrevented;
-  }, code);
+  }, [code, init] as const);
   expect(await prevented('KeyQ')).toBe(false);
-  expect(await prevented('ShiftLeft')).toBe(true);
+  expect(await prevented('ShiftLeft', { shiftKey: true })).toBe(true);
   await expect.poll(() => me.player?.mana).toBe(23);
+  // Ctrl·Cmd·Alt와 함께 누른 키는 붙은 키(4)라도 막지 않고 누름으로 치지 않는다. 브라우저 단축키다(PR #45 재리뷰 2). 아래에서 넷째 칸 누름 수로 본다.
+  for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) expect(await prevented('Digit4', { [modifier]: true }), modifier).toBe(false);
   // Q는 아무 일도 하지 않는다.
   await page.keyboard.press('KeyQ');
   await page.waitForTimeout(400);
@@ -197,6 +211,37 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   await page.keyboard.press('ShiftRight');
   await expect.poll(() => me.player?.mana).toBe(21);
   expect(me.pressedCount(4)).toBe(3);
+  // Windows는 두 Shift를 함께 쥐었다 떼면 먼저 뗀 쪽의 keyup을 보내지 않는다고 알려져 있다. 왼쪽을 누른 채 오른쪽을 누르고, 왼쪽부터 떼면
+  // 오른쪽의 keyup(shiftKey 거짓)만 온다. 그때 둘 다 뗀 것으로 쳐서 넷째 칸이 눌린 채 남지 않는다(PR #45 재리뷰 1). Playwright는 이 차례를 만들지
+  // 못해 이벤트를 직접 보낸다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  const key = (type: string, init: KeyboardEventInit) => page.evaluate(([type, init]) => { window.dispatchEvent(new KeyboardEvent(type, init)); }, [type, init] as const);
+  // 두 keydown을 한 차례에 보낸다. 오른쪽은 왼쪽이 아직 보내지지 않은 동안의 겹친 누름이라 새 누름이 아니다(pressSlot).
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', key: 'Shift', shiftKey: true }));
+  });
+  await expect.poll(() => me.player?.mana).toBe(20);
+  await key('keyup', { code: 'ShiftRight', key: 'Shift', shiftKey: false });
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
+  expect(me.pressedCount(4)).toBe(4);
+  // NumLock을 켠 Windows에서 Shift를 쥔 채 숫자판 키를 누르면, Windows가 그 앞뒤로 Shift를 뗐다 누른 것처럼 끼워 넣는다(숫자판 키는 방향으로 온다).
+  // 끼워 넣은 Shift keydown은 새 누름이 아니다. 쥐고 있던 Shift라 대시가 한 번 더 나가지 않는다(재리뷰 1).
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await key('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  await expect.poll(() => me.player?.mana).toBe(19);
+  await page.evaluate(() => {
+    const send = (type: string, init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent(type, init));
+    send('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+    send('keydown', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    send('keyup', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    send('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  });
+  await page.waitForTimeout(500);
+  expect(me.pressedCount(4)).toBe(5);
+  expect(me.player!.mana).toBe(19);
+  await key('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
   expect(me.errors).toEqual([]);
 });
 
@@ -384,15 +429,18 @@ test('every place that shows keys shows the keys as moved, including the welcome
   await rebind(page, 'slot2', 0, 'KeyE');
   await rebind(page, 'slot4', 0, 'Shift');
   await rebind(page, 'up', 0, 'KeyI');
+  // 받침이 있는 이름(N, M)으로 끝나게 해 조사 "으로"를 본다(PR #45 재리뷰 4). M을 쓰던 지도는 D와 맞바뀐다.
+  await rebind(page, 'slot3', 0, 'KeyN');
+  await rebind(page, 'right', 0, 'KeyM');
   await closeKeys(page);
   // 로비의 장비 칸이다. 칸마다 그 칸의 키를 적는다.
-  await expect(page.locator('.slot-keys')).toHaveText(['좌클릭 또는 1', 'E 또는 2', 'Space 또는 3', 'Shift 또는 4']);
+  await expect(page.locator('.slot-keys')).toHaveText(['좌클릭 또는 1', 'E 또는 2', 'N 또는 3', 'Shift 또는 4']);
   // 첫 방문 화면이다. 훈련을 마치지 않은 다른 탭(같은 브라우저라 키 설정은 같다)에서 본다.
   const fresh = await page.context().newPage();
   await fresh.addInitScript(() => localStorage.removeItem('argus-tutorial'));
   await fresh.goto('/');
   await expect(fresh.locator('#welcome')).toBeVisible();
-  await expect(fresh.locator('#welcome')).toContainText('키보드(IASD)로 걷고, 좌클릭·E·Space로 받아칩니다.');
+  await expect(fresh.locator('#welcome')).toContainText('키보드(IASM)로 걷고, 좌클릭·E·N으로 받아칩니다.');
   await fresh.close();
 
   // 훈련장의 안내와 기술 막대, 지도 아래 조작 안내다.
@@ -402,9 +450,9 @@ test('every place that shows keys shows the keys as moved, including the welcome
   await page.locator('#deploy').click();
   await expect.poll(() => wire.player?.state, { timeout: 8000 }).toBe('alive');
   const guide = page.locator('#tutorial-guide');
-  await expect(guide).toContainText('IASD로 걷습니다');
-  await expect(page.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', 'E / 2', 'Space / 3', 'Shift / 4']);
-  await expect(page.locator('#controls')).toHaveText('IASD 이동 · 좌클릭 타격 · E 받아치기 · Space 잡기 · Shift 자유 슬롯 · M 지도');
+  await expect(guide).toContainText('IASM으로 걷습니다');
+  await expect(page.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', 'E / 2', 'N / 3', 'Shift / 4']);
+  await expect(page.locator('#controls')).toHaveText('IASM 이동 · 좌클릭 타격 · E 받아치기 · N 잡기 · Shift 자유 슬롯 · D 지도');
   // 받아치기 단계의 안내는 예고한 손을 이기는 내 칸과 그 키를 알린다. 화면이 받는 스냅샷에 마나와, 타격을 예고하는 병사를 곁에 넣는다.
   wire.change = data => {
     const me = data.players.find(p => p.id === data.you)!;
@@ -515,6 +563,11 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
     await page.keyboard.press(key);
     await expect(page.locator('#key-message')).toContainText(reason);
     await expect(page.locator('#key-message')).toHaveClass(/refused/);
+    await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
+  }
+  // Ctrl·Alt와 함께 누른 키는 붙이지 않고 계속 기다린다. 브라우저 단축키의 둘째 키가 붙어 말없이 맞바뀌지 않는다(PR #45 재리뷰 6).
+  for (const combo of ['Control+KeyE', 'Alt+KeyE']) {
+    await page.keyboard.press(combo);
     await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
   }
   // Esc는 고르기만 그만둔다. 설정 화면은 열려 있고, 한 번 더 누르면 닫힌다.
@@ -639,6 +692,21 @@ test('opening the key settings in an operation stops the player, and keys presse
   await page.keyboard.press('Space');
   await expect.poll(() => me.player?.mana).toBe(mana - 1);
   await expect(page.locator('#key-dialog')).toBeHidden();
+  // 포커스가 버튼에 있으면 Enter는 그 버튼을 누른다. Enter를 1번 칸에 붙여도 막지 않는다. 막으면 Space(기본값)와 함께 키보드로 버튼을 누를 길이
+  // 없었다(PR #45 재리뷰 3). 포커스가 버튼에 없으면 Enter는 붙은 기술이다.
+  await openKeys(page);
+  await rebind(page, 'slot1', 1, 'Enter');
+  await closeKeys(page);
+  await expect.poll(() => me.player?.busy).toBe(0);
+  const casts = me.pressedCount(1);
+  await page.locator('#key-settings').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  await closeKeys(page);
+  await page.waitForTimeout(300);
+  expect(me.pressedCount(1)).toBe(casts);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => me.pressedCount(1)).toBe(casts + 1);
   expect(me.errors).toEqual([]);
 });
 
@@ -695,7 +763,7 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
     expect(await outside(page, '.key-cell', '.key-cell'), `${width}px 설정 화면`).toEqual([]);
     // 고르는 중의 글("키를 누르세요")도 키 상자 안에 한 줄로 들어간다.
     await cell(page, 'slot1', 0).click();
-    expect(await outside(page, '.key-cell.capturing', '.key-cell'), `${width}px 고르는 칸`).toEqual([]);
+    expect(await outside(page, '.key-cell.capturing', '.key-cell'), `${width}px 고르는 키 상자`).toEqual([]);
     await page.keyboard.press('Escape');
     const dialog = await page.evaluate(() => {
       const box = document.querySelector('#key-dialog')!.getBoundingClientRect();
