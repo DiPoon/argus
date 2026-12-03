@@ -34,6 +34,9 @@ internal static class SquadTests
         tests.Add(new TestCase("Only members who leave count as gone, so a member whose connection drops keeps the operation from being replaced", DropIsNotLeaving));
         tests.Add(new TestCase("A member going back by squad address or room code counts as present at once, before connecting", ReturnCountsAtOnce));
         tests.Add(new TestCase("An operation that ends after the squad moved on hears of the squad's current operation", LateEndFollowsSquad));
+        tests.Add(new TestCase("A newcomer by room code to a room the squad has left lands in the squad's current operation", CodeJoinFollowsSquad));
+        tests.Add(new TestCase("A join by room code and a replace pressed at the same moment end up in one operation", CodeJoinAndReplaceTogether));
+        tests.Add(new TestCase("A member who leaves while the connection is down can tell the server without a connection", LeaveWithoutConnection));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -926,5 +929,126 @@ internal static class SquadTests
         ExpectNext(aPeerAgain, c.Room);
         host.Detach(again, aAgain, aPeerAgain);
         host.Detach(second, bPlayer, bPeer);
+    }
+
+    // 방 코드로 새로 들어오는 사람이 고른 분대의 방을 분대가 이미 떠났으면(끝났거나 모두 나가기로 떠남) 분대의 지금 작전에 넣는다. 끝난 작전의 결과 화면에서
+    // next로 받은 코드를 누른 사이에 분대가 그 작전을 바꿨으면, 떠난 몸만 선 방에 혼자 들어갔다(PR #48 4차 리뷰 1). 자기 몸으로 돌아가는 것은 그 방이다.
+    private static void CodeJoinFollowsSquad()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        // 작전 W가 끝났고, 분대에는 아직 다음 작전이 없다. 끝난 방에는 방 코드로 들어갈 수 없다.
+        Guest a = Enter(host, Alpha, "A");
+        (Room ended, Player aPlayer, Peer aPeer) = host.Attach(a.Room, a.Token)!.Value;
+        Land(host, ended, aPlayer);
+        Wipe(host, ended, aPlayer);
+        EntryFailure failure;
+        Check(host.Join(a.Room, Quiet("C")) == null, "끝난 방에 방 코드로 들어갔습니다");
+        // B가 다음 작전 X를 시작했다가 나가기로 떠났고, D가 그 작전을 바꿔 Y를 시작했다.
+        Guest b = Enter(host, Alpha, "B");
+        (Room deserted, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
+        LeaveOperation(host, deserted, bPlayer, bPeer);
+        Guest d = Enter(host, Alpha, "D", b.Room);
+        Check(d.Room != b.Room, "모두 떠난 작전을 바꾸지 않았습니다");
+        // 떠난 X의 코드로 들어오는 사람은 분대의 지금 작전 Y에 든다. 끝난 W의 코드도 같다.
+        Guest? viaDeserted = host.Join(b.Room, Quiet("C1"), out failure);
+        Check(viaDeserted != null, $"떠난 방의 코드로 들어가지 못했습니다: {failure}");
+        Equal(viaDeserted!.Room, d.Room);
+        Guest? viaEnded = host.Join(a.Room, Quiet("C2"), out failure);
+        Check(viaEnded != null, $"끝난 방의 코드로 들어가지 못했습니다: {failure}");
+        Equal(viaEnded!.Room, d.Room);
+        Equal(Operation(host, Alpha)!.Players, 3);
+        // 떠난 X에 남긴 자기 몸으로는 그 방에 돌아간다. 사람이 고른 방이다. 그 뒤에는 X에 있는 대원이 있으므로 방 코드로 X에 든다.
+        Guest? bBack = host.Join(b.Room, new EntryRequest("B", null, null, b.Token), out failure);
+        Check(bBack != null, $"자기 몸으로 돌아가지 못했습니다: {failure}");
+        Equal(bBack!.Room, b.Room);
+        Equal(bBack.Token, b.Token);
+        Guest? withB = host.Join(b.Room, Quiet("E"), out failure);
+        Check(withB != null, $"사람이 있는 방에 방 코드로 들어가지 못했습니다: {failure}");
+        Equal(withB!.Room, b.Room);
+        // 분대가 없는 방(방 코드로 만든 방)은 그대로다.
+        Guest? plain = host.Create(Quiet("solo"));
+        Check(plain != null, "방 코드 방을 만들지 못했습니다");
+        Equal(host.Join(plain!.Room, Quiet("friend"))!.Room, plain.Room);
+        host.Detach(ended, aPlayer, aPeer);
+    }
+
+    // 모두 떠난 작전을 한 사람은 바꾸고(replace) 한 사람은 그 방 코드로 들어오는 것을 거의 함께 한다. 바꾸기가 아무도 없는 것을 본 뒤 새 방을
+    // 만드는 사이에 방 코드 참가가 끼어든다. 방 코드 참가가 분대 잠금을 거치지 않았을 때는 옛 방에 들어가, 분대가 새 방으로 옮긴 뒤 혼자 남았다
+    // (PR #48 4차 리뷰 1). 그 틈은 짧아 두 스레드를 함께 출발시켜서는 잘 끼어들지 않으므로, 새 방의 시드를 뽑는 순간(분대 잠금 안, 바꾸기를 정한 뒤)에
+    // 방 코드 참가를 다른 스레드로 시작하고 0.2초 기다린다. 분대 잠금이 있으면 참가는 그동안 기다렸다가 바꾸기가 끝난 뒤 분대의 새 작전에 든다.
+    private static void CodeJoinAndReplaceTogether()
+    {
+        TestSeeds seeds = new TestSeeds();
+        RoomHost? shared = null;
+        string? code = null;
+        Guest? joined = null;
+        Exception? error = null;
+        Thread? joiner = null;
+        Func<byte[]> drawSeed = () =>
+        {
+            byte[] seed = seeds.Next();
+            if (seeds.Issued == 2)
+            {
+                joiner = new Thread(() =>
+                {
+                    try
+                    {
+                        joined = shared!.Join(code!, Quiet("joiner"));
+                    }
+                    catch (Exception caught)
+                    {
+                        error = caught;
+                    }
+                });
+                joiner.Start();
+                joiner.Join(TimeSpan.FromMilliseconds(200));
+            }
+            return seed;
+        };
+        using RoomHost host = NewHost(null, true, drawSeed);
+        shared = host;
+        Guest gone = Enter(host, Alpha, "gone");
+        code = gone.Room;
+        (Room room, Player player, Peer peer) = host.Attach(gone.Room, gone.Token)!.Value;
+        LeaveOperation(host, room, player, peer);
+        Guest replaced = Enter(host, Alpha, "replacer", gone.Room);
+        Check(joiner != null, "바꾸기가 새 방을 만들지 않았습니다");
+        joiner!.Join();
+        if (error != null)
+        {
+            throw new Exception("방 코드 참가가 예외로 끝났습니다", error);
+        }
+        Check(joined != null, "방 코드로 들어가지 못했습니다");
+        Check(replaced.Room != gone.Room, "모두 떠난 작전을 바꾸지 않았습니다");
+        // 둘은 분대의 새 작전에 모인다. 떠난 몸만 선 옛 방에는 아무도 새로 들지 않았다.
+        Equal(joined!.Room, replaced.Room);
+        Equal(Operation(host, Alpha)!.Players, 2);
+        lock (room.Gate)
+        {
+            Equal(room.Match.Players.Count, 1);
+        }
+    }
+
+    // 연결이 끊겨 재접속을 기다리는 동안 "작전에서 나가기"를 누르면 leave 메시지를 보낼 연결이 없다. 토큰으로 HTTP에 알려 떠난 것으로 센다(PR #48 4차 리뷰 3).
+    private static void LeaveWithoutConnection()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest a = Enter(host, Alpha, "A");
+        (Room room, Player player, Peer peer) = host.Attach(a.Room, a.Token)!.Value;
+        host.Detach(room, player, peer);
+        Equal(Operation(host, Alpha)!.Present, 1);
+        // 다른 방의 토큰이나 모르는 토큰은 아무 일도 하지 않는다.
+        Guest other = Enter(host, Bravo, "B");
+        host.MarkLeft(a.Room, other.Token);
+        host.MarkLeft(a.Room, "0123456789abcdef");
+        host.MarkLeft("ZZZZZZ", a.Token);
+        Equal(Operation(host, Alpha)!.Present, 1);
+        // 그 방의 토큰이면 떠난 것으로 센다. 방 코드는 대소문자를 가리지 않는다.
+        host.MarkLeft(a.Room.ToLowerInvariant(), a.Token);
+        Equal(Operation(host, Alpha)!.Present, 0);
+        Guest fresh = Enter(host, Alpha, "C", a.Room);
+        Check(fresh.Room != a.Room, "나가기를 알린 작전을 바꾸지 않았습니다");
     }
 }
