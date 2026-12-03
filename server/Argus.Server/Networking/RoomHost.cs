@@ -721,7 +721,18 @@ public sealed class RoomHost : BackgroundService
             {
                 return back;
             }
-            return JoinRoom(SquadFollow(room), request, out failure);
+            Room target = SquadFollow(room);
+            // 분대의 지금 작전으로 옮겼으면 그 작전에 남겨 둔 자기 대원으로도 돌아가 본다. 요청한 방에만 해 보면 옮긴 작전에 자기 몸이 있어도
+            // 새 대원이 되어, 한 사람이 두 자리를 차지하고 다른 분대원이나 자신이 가득 참(409)을 받았다(PR #48 5차 리뷰 3).
+            if (target != room)
+            {
+                back = Rejoin(target, request.Token);
+                if (back != null)
+                {
+                    return back;
+                }
+            }
+            return JoinRoom(target, request, out failure);
         }
     }
 
@@ -1077,6 +1088,9 @@ public sealed class RoomHost : BackgroundService
     // 다른 작전의 토큰, 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원의 상태와 기록은 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
     // 나간 표시만 지워, 접속(hello)이 닿기 전에도 그 대원을 있는 대원으로 센다. 지우지 않으면 돌아가는 사이에 그 작전이 모두 떠난 작전으로 보여
     // 거의 같은 때 누른 다른 분대원의 바꾸기가 통과해 분대가 갈라졌다(PR #48 3차 리뷰 1). 새 참가(JoinRoom)가 곧바로 세는 것과 같다.
+    // 돌려줄 때 그 대원의 복구 토큰을 새로 내고 옛 토큰을 지운다. 나가기를 누를 때 연결이 없어 보낸 HTTP 나가기(MarkLeft(code, token))가 죽은 망에
+    // 묶였다가 돌아간 뒤에 닿으면, 다시 싸우는 대원을 떠난 것으로 적어 분대가 갈라졌다(5차 리뷰 1). 옛 토큰은 이제 아무 대원도 가리키지 않으므로 그 알림은
+    // 아무 일도 하지 않는다. "살아 있는 연결이 있으면 버림"은 쓰지 않았다. 서버가 아직 끊김을 모르는 반쯤 열린 연결이 남아 있으면 제때 온 나가기까지 버린다.
     private Guest? Rejoin(Room room, string? rejoin)
     {
         if (rejoin == null)
@@ -1094,7 +1108,10 @@ public sealed class RoomHost : BackgroundService
                 return null;
             }
             room.LeftPlayers.Remove(player.Id);
-            return new Guest(room.Match.Code, player.Id, rejoin);
+            string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            room.Tokens.Remove(rejoin);
+            room.Tokens[token] = player;
+            return new Guest(room.Match.Code, player.Id, token);
         }
     }
 
