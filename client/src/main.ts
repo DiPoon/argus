@@ -466,30 +466,32 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
   $('lobby-error').textContent = $('welcome-error').textContent = '';
   for (const button of entryButtons) button.disabled = true;
   try {
-    // 들어가려는 방에 이 탭의 대원이 이미 있으면(그 방에 있다가 분대 주소를 연 탭, 그 작전에서 방금 나온 탭) 새로 참가하지 않고 그 대원으로 돌아간다.
-    // 한 사람이 두 자리를 차지하지 않는다. 분대의 작전이면 로비가 본 그 작전의 방이다(바꾸기는 그 작전을 두고 새로 시작하므로 빼고, 다른 분대로
-    // 들어가는 결과 화면의 다음 작전도 뺀다. 로비가 본 작전은 브라우저가 기억하는 분대의 것이다).
-    const target = inputCode ?? (squadEntry && squadSecret === undefined && replace === undefined && squadOp ? squadOp.room : undefined);
-    const own = target === undefined ? undefined : ownGuest(target);
+    // 방 코드로 들어가려는 방에 이 탭의 대원이 이미 있으면(그 방에서 방금 나온 탭) 새로 참가하지 않고 그 대원으로 돌아간다.
+    // 한 사람이 두 자리를 차지하지 않는다. 방 코드는 사람이 고른 방이라 그 방이 맞다.
+    const own = inputCode === undefined ? undefined : ownGuest(inputCode);
     if (own) {
       const returning = savedGuest()?.room !== own.room;
       guest = own;
       sessionStorage.setItem('argus-guest', JSON.stringify(own));
       sessionStorage.removeItem(leftKey);
       rememberTutorialRoom(own.room);
-      if (squadEntry) { squadRoom = { room: own.room, squad: squad! }; sessionStorage.setItem(squadRoomKey, JSON.stringify(squadRoom)); }
-      else rememberSquadRoom(own.room);
+      rememberSquadRoom(own.room);
       squadNote = '';
       // 나왔던 몸이라 로비에서 고친 호출명과 장비는 쓰지 않는다. 그렇다고 알린다.
       if (returning) toast('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
       await openOperation();
       return;
     }
+    // 분대의 작전은 어느 작전인지를 서버가 분대 잠금 안에서 정한다. 이 탭이 남겨 둔 대원(방금 나온 작전, 그 방에 있다가 분대 주소를 연 탭)의
+    // 토큰을 함께 보내, 그 대원이 분대의 지금 작전에 있으면 서버가 그 대원을 돌려준다. 로비가 본 작전(squadOp)으로 클라이언트가 정하면,
+    // 몇 초 묵은 그 값 때문에 분대가 다른 작전으로 옮겨 간 뒤에도 옛 작전의 몸으로 돌아갔다(PR #48 재리뷰 3).
+    const left = squadEntry ? leftGuest() : undefined;
+    const mine = squadEntry ? left ?? savedGuest() : undefined;
     const response = await fetch(inputCode ? `/api/rooms/${inputCode}/join` : squadEntry ? '/api/squads/enter' : '/api/rooms', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         // 분대 비밀은 주소(경로)가 아니라 본문으로 보낸다. 서버 로그와 프록시 기록에 주소가 남는다.
-        ...(squadEntry ? { squad, ...(replace ? { replace } : {}) } : {}),
+        ...(squadEntry ? { squad, ...(replace ? { replace } : {}), ...(mine ? { token: mine.token } : {}) } : {}),
         name: $<HTMLInputElement>('callsign').value || '대원',
         slots: [chosenSkill('slot-1'), chosenSkill('slot-2'), chosenSkill('slot-3'), chosenSkill('free-slot')],
         // 튜토리얼은 서버 설정 없이 받는 훈련장(tutorial)이다.
@@ -520,7 +522,9 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     }
     guest = await response.json() as Guest;
     sessionStorage.setItem('argus-guest', JSON.stringify(guest));
-    // 다른 방에 들어갔다. 방금 나온 방의 대원으로 돌아갈 일은 이제 없다.
+    // 서버가 방금 나온 작전의 그 대원을 돌려줬다. 나왔던 몸이라 로비에서 고친 호출명과 장비는 쓰지 않는다. 그렇다고 알린다.
+    if (left && guest.token === left.token) toast('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    // 들어갔다. 방금 나온 방의 대원으로 돌아갈 일은 이제 없다(돌아갔거나 다른 방이다).
     sessionStorage.removeItem(leftKey);
     // 훈련을 시작하면 마친 것으로 적는다. 중간에 나가거나 창을 닫아도 다음 방문은 로비다(로비의 훈련 버튼으로 다시 할 수 있다).
     tutorialRoom = tutorial ? guest.room : undefined;
@@ -1358,17 +1362,43 @@ function pumpInput() {
 pumpInput();
 window.setInterval(() => send({ type: 'ping', sent: performance.now() }), 2000);
 
+// 주소의 분대 주소(#squad=비밀)를 읽어 그 분대를 기억하고 주소창에서 뺀다(이슈 #46). 브라우저마다 분대 하나라, 다른 분대를 기억하고 있었으면
+// 바꾼다. 옛 분대의 링크는 그대로 남아 있으므로 다시 열면 돌아간다. 처음 열 때와, 열려 있는 탭의 주소창에 링크를 붙여 넣었을 때(hashchange) 쓴다.
+// 다른 분대에서 바꿨으면 true다. 부르는 쪽이 알린다.
+function takeSquadLink(link: { secret?: string; malformed: boolean }) {
+  if (link.secret !== undefined || link.malformed) history.replaceState(history.state, '', withoutSquadLink(location.href));
+  if (link.secret === undefined) return false;
+  const before = rememberedSquad();
+  rememberSquad(link.secret);
+  return before !== undefined && before !== link.secret;
+}
+// 열려 있는 탭의 주소창에 분대 주소를 붙여 넣으면 페이지를 다시 읽지 않고 # 뒤만 바뀐다(hashchange). 처음 열 때만 읽으면 아무 일도 없고
+// 비밀이 주소창과 방문 기록에 남았다(PR #48 재리뷰 2). 처음 열 때와 같이 기억하고 주소창에서 뺀 뒤, 로비면 그 분대를 곧바로 묻는다.
+// 작전 중이면 작전은 그대로 둔다. 링크를 붙여 넣었다고 싸우던 작전에서 끌어내지 않는다. 바뀐 분대는 로비에서 시작하는 작전부터 쓴다
+// (결과 화면의 다음 작전은 그 방에 들어갈 때 쓴 분대로 간다).
+window.addEventListener('hashchange', () => {
+  const link = readSquadLink(location.hash);
+  if (link.secret === undefined && !link.malformed) return;
+  const switched = takeSquadLink(link);
+  // 첫 방문 화면이면 처음 열 때처럼 로비를 보인다. 분대의 작전에 곧바로 합류하게 하려는 것이다.
+  if (!$('welcome').hidden && !connecting) { $('welcome').hidden = true; $('lobby').hidden = false; }
+  if ($('lobby').hidden) {
+    if (link.malformed) toast('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    else if (switched) toast('받은 링크의 분대로 바꿨습니다 · 로비에서 시작하는 작전부터');
+    return;
+  }
+  $('lobby-error').textContent = link.malformed ? '분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.' : '';
+  if (link.secret === undefined) return;
+  // 다시 알 때까지 주된 버튼을 막는다(renderSquad). 옛 분대의 작전을 보인 채 새 분대로 들어가지 않게 한다.
+  squadOp = undefined;
+  if (switched) showSquadNote('받은 링크의 분대로 바꿨습니다'); else renderSquad();
+  void refreshSquad();
+});
+
 const saved = savedGuest();
 const invite = readInvite(location.search);
-// 분대 주소(#squad=비밀)로 왔으면 그 분대를 기억하고 주소창에서 뺀다(이슈 #46). 브라우저마다 분대 하나라, 다른 분대를 기억하고 있었으면 바꾸고 알린다.
-// 옛 분대의 링크는 그대로 남아 있으므로 다시 열면 돌아간다.
 const squadInvite = readSquadLink(location.hash);
-if (squadInvite.secret !== undefined || squadInvite.malformed) history.replaceState(history.state, '', withoutSquadLink(location.href));
-if (squadInvite.secret !== undefined) {
-  const before = rememberedSquad();
-  rememberSquad(squadInvite.secret);
-  if (before !== undefined && before !== squadInvite.secret) showSquadNote('받은 링크의 분대로 바꿨습니다');
-}
+if (takeSquadLink(squadInvite)) showSquadNote('받은 링크의 분대로 바꿨습니다');
 // 초대가 없거나 모양이 틀렸으면 주소의 ?room을 바로 뺀다.
 if (invite.room === undefined) showInvite();
 // 분대 주소를 열었으면 있던 방으로 저절로 돌아가지 않고 로비에서 분대의 작전을 보인다. 그 작전이 이 탭의 방이면 참가를 누를 때 돌아간다(enter).
