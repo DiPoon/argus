@@ -1,5 +1,5 @@
 import './style.css';
-import { slotBit, slotMask, tickMilliseconds } from './movement';
+import { slotMask, tickMilliseconds } from './movement';
 import { World } from './world';
 import { Minimap } from './minimap';
 import { handIcon } from './rps';
@@ -189,7 +189,8 @@ if (touchMode) {
   new ResizeObserver(() => document.body.style.setProperty('--map-top', `${mapTop.offsetTop + mapTop.offsetHeight}px`)).observe(mapTop);
 }
 
-// 게임 소리다(이슈 #35). 무엇을 울릴지는 스냅샷으로 정하고(cues.ts, connect의 스냅샷 처리), 내가 누른 기술의 확인음은 누른 순간에 낸다(pressSlot).
+// 게임 소리다(이슈 #35). 무엇을 울릴지는 스냅샷으로 정하고(cues.ts, connect의 스냅샷 처리), 내가 누른 기술의 확인음은 서버가 쉬고 있을 때만 누른
+// 순간에 내고 그 밖에는 서버가 알린 그 누름의 결과로 낸다(pressSound·settleQueuedPresses).
 // 브라우저는 사용자의 누름 안에서만 소리를 켤 수 있어 첫 누름이나 키에서 켠다. 켬·끔과 크기는 PC는 위쪽 줄(로비에서도 보인다), 터치 화면은
 // 위쪽 줄이 없어 ☰ 서랍(옆 패널)에 있다. PC 옆 패널에 두면 높이 900px 화면에서 버그 제보·작전에서 나가기가 아래로 밀려 스크롤해야 보였다.
 const sound = new Sound();
@@ -351,7 +352,12 @@ function pressSlot(slot: number) {
     spendSlot(slot);
   }
   pressedSinceSend.push(slot);
-  if (pressedSinceSend.length > maxPressesPerInput) pressedSinceSend.shift();
+  // 넘쳐 버린 누름은 서버에 가지 않는다. 그 슬롯의 누름이 이 간격에 더 없으면 그 누름의 기다리는 자리도 지운다. 남기면 나중에 같은 슬롯을
+  // 누를 때 그 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, 54e1a01).
+  if (pressedSinceSend.length > maxPressesPerInput) {
+    const dropped = pressedSinceSend.shift()!;
+    if (!pressedSinceSend.includes(dropped)) forgetUnsent(dropped);
+  }
   // 소리를 고르다 예외가 나도 누름은 그대로 적는다. 부르는 곳은 이 함수가 끝난 뒤에 누르고 있는 버튼을 적으므로(keys·mouseButtons·
   // touch.pointers), 예외가 새면 버튼이 뗀 것으로 가서 기운이 곧바로 끊긴다(PR #42 리뷰, be47593).
   try { pressSound(slot); } catch { /* 이 누름의 소리만 빠진다. */ }
@@ -387,6 +393,14 @@ function pressSound(slot: number) {
 // 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
 const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
 const queuedPresses: { slot: number; before: number; seq?: number; cue: Cue }[] = [];
+// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 이미 보낸 누름의 자리는 순번을 적어 남긴다.
+function forgetUnsent(slot?: number) {
+  for (const queued of [...queuedPresses]) {
+    if (slot !== undefined && queued.slot !== slot) continue;
+    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
+    if (queued.seq === undefined) queuedPresses.splice(queuedPresses.indexOf(queued), 1);
+  }
+}
 function settleQueuedPresses() {
   const player = me();
   if (!player || !snapshot) return;
@@ -476,11 +490,8 @@ function renderToast() {
 function clearInput() {
   keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
   // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치운다. 남겨 두면 나중에 같은 슬롯을 누를 때 그 누름의 순번을 가져가
-  // 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a). 이미 보낸 누름의 자리는 순번을 적어 남긴다.
-  for (const queued of [...queuedPresses]) {
-    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
-    if (queued.seq === undefined) queuedPresses.splice(queuedPresses.indexOf(queued), 1);
-  }
+  // 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a).
+  forgetUnsent();
   // 조이스틱과 기술 버튼을 쥔 손가락은 비우지 않는다. 포인터를 잡아 두므로 뗀 것은 늘 알 수 있다.
   // 비우면 움직이지 않는 손가락은 새 이벤트가 오지 않아 되살릴 길이 없다. 누르고 있던 이동 키는 자동 반복으로 되살아난다.
   // 누르고 있던 기술 키도 자동 반복으로 keys에 되살아나지만, 그런 키는 떼었다 다시 눌러야 하는 키로 둔다(keydown의 revived).

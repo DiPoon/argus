@@ -229,7 +229,8 @@ export class Sound {
     }
   }
 
-  // 내가 누른 기술의 확인음이다. 서버의 결과를 기다리지 않고 누른 순간에 낸다. 상성마다 높이가 다르고 상성 없는 기술(대시)은 바람 소리다.
+  // 내가 누른 기술의 확인음이다. 언제 낼지는 main.ts가 정한다(서버가 쉬고 있을 때만 누른 순간에, 그 밖에는 서버가 알린 그 누름의 결과로,
+  // pressSound·settleQueuedPresses). 상성마다 높이가 다르고 상성 없는 기술(대시)은 바람 소리다.
   private press(kind: Affinity, tone: (wave: Wave, from: number, start: number, duration: number, peak: number, to?: number) => void,
     noise: (filter: BiquadFilterType, frequency: number, start: number, duration: number, peak: number, to?: number) => void) {
     if (kind === 'strike') tone('triangle', 900, 0, .035, .12);
