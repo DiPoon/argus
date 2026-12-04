@@ -58,7 +58,10 @@ export class Sound {
   }
 
   // 사용자의 누름이나 키 안에서 부른다. 소리 장치를 만들거나 멈춘 것을 다시 켠다. 꺼 두었으면 아무것도 하지 않는다.
-  unlock() {
+  // resuming은 소리를 켤 때(setEnabled)다. 그때는 장치가 running으로 보여도 resume을 부른다. 끈 바로 뒤 다시 켜면 앞서 건 suspend가 아직 끝나지
+  // 않아 state가 running인 엔진이 있다(WebKit. 2026-12-05에 잼, Chromium은 suspend를 부르는 순간 바뀜). 건너뛰면 곧이어 그 suspend가 끝나, 버튼은
+  // 켬인데 다음 누름까지 소리가 나지 않았다(PR #42 리뷰, db998fb). resume은 앞의 suspend 뒤로 줄을 서므로 마지막에 켜진 상태가 된다.
+  unlock(resuming = false) {
     if (!this.enabled) return;
     if (!this.context) {
       const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -91,7 +94,7 @@ export class Sound {
     }
     // 멈춘 것(suspended)만이 아니라 아이폰이 전화·알림으로 끊어 둔 것(interrupted)도 다시 켠다. running·closed 말고는 모두 부른다(PR #42 리뷰 4).
     const state = this.context.state as string;
-    if (state !== 'running' && state !== 'closed') {
+    if (state !== 'closed' && (resuming || state !== 'running')) {
       this.wokeAt = performance.now();
       void this.context.resume().catch(() => undefined);
     }
@@ -109,7 +112,7 @@ export class Sound {
     this.enabled = on;
     this.save({ on });
     if (!on) { this.stopAll(); this.waking = []; }
-    if (on) this.unlock();
+    if (on) this.unlock(true);
     // running일 때만 멈추면, 막 만들어 켜지는 중(suspended에서 비동기로 running이 됨)에 끈 장치가 곧이어 켜져 작전 내내 돌았다(PR #42 리뷰, c1d5077.
     // 실제 브라우저에서는 재지 않음). suspend는 앞의 resume 뒤로 줄을 서므로 마지막에 멈춘 상태가 된다.
     else if (this.context && this.context.state !== 'closed') void this.context.suspend().catch(() => undefined);

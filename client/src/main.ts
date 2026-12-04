@@ -1132,7 +1132,10 @@ window.addEventListener('keydown', event => {
   if (!guest || (event.target instanceof HTMLInputElement && event.target.type !== 'range')) return;
   // 소리 크기 막대에 포커스가 있으면 방향키·Home·End·PageUp·PageDown은 막대를 움직인다. 게임 키로 막으면 작전 중에 키보드로 크기를 고칠
   // 수 없었다(PR #42 리뷰 6). 포인터로 만진 막대는 놓을 때 포커스를 빼므로 방향키가 대원을 걷게 한다. WASD는 언제나 대원을 움직인다.
-  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+  // 이미 대원의 키로 쥐고 있던 방향키(keys)의 자동 반복은 막대로 넘기지 않는다. →를 쥐고 걷다가 막대를 마우스로 끄는 동안(포커스가 막대에 있음)
+  // 반복마다 크기가 5씩 올라 1초 안에 100이 됐다(PR #42 리뷰 db998fb, 2026-12-05 Chromium·WebKit에서 재현).
+  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && !keys.has(event.code) &&
+    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyM', 'Space', 'Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(event.code)) event.preventDefault();
   const pressed = slotFromCode(event.code);
   // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다.
