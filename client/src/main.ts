@@ -1224,7 +1224,9 @@ $('again').addEventListener('click', () => {
   leave();
   if (training) return;
   if (squad !== undefined) void enter(undefined, false, undefined, squad, true);
-  else if (next !== undefined) void enter(next);
+  // 방 코드로 들어와 다음 작전을 받았으면 그 방의 참가를 로비에 앞세운 뒤 들어간다. 참가가 실패하면(가득 참 409, 참가 제한 429) 로비에 남는데,
+  // leave()가 받은 코드를 비운 뒤라 그 코드가 사라졌다(PR #48 7차 리뷰 3). 409면 초대는 치우되 방 코드는 입력란에 남고, 429면 초대째 남는다.
+  else if (next !== undefined) { showInvite(next); void enter(next); }
 });
 // 로비에서 장비를 바꾼 뒤 다음 작전으로 간다. 분대 주소로 들어간 방이면 로비의 주된 버튼이 그 분대의 작전이다. 방 코드로 들어와 분대원이
 // 시작한 다음 작전을 받았으면 그 방의 참가를 로비에 앞세운다(showInvite). 남기지 않았을 때는 leave()가 받은 방 코드를 비워, 로비의 주된 버튼이
