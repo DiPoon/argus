@@ -374,7 +374,7 @@ function pressSound(slot: number, repeat: boolean) {
   // 같은 입력 간격 안에 이미 누른 슬롯이면 앞의 누름이 소리를 맡는다(repeat, pressSlot이 넘친 누름을 버리기 전에 본다).
   if (repeat) return;
   const confirm = { kind: 'press', pan: 0, gain: 1, affinity: definition.kind } as const;
-  const entry = { slot, before: pressSequence[slot], cue: confirm, heard: false };
+  const entry: QueuedPress = { slot, cue: confirm, heard: false };
   // 서버가 알린 마지막 상태(스냅샷)에서 쓰는 기술도 기다리는 누름도 없고, 앞의 누름을 실은 입력은 모두 확인됐고(ack), 이 입력 간격의 누름이 이것
   // 하나뿐이면 바로 낸다. 이 누름은 그 스냅샷보다 뒤에 서버에 닿으므로, 언제 닿든 서버는 닿은 첫 틱에 이 누름으로 기술을 시작하거나 마나가
   // 모자라 버린다. 결과가 닿는 틱에 달리지 않는다. 마나는 그동안 보급으로만 늘므로, 보급 직후 0.1초쯤은 막힌 소리가 틀릴 수 있다.
@@ -393,16 +393,17 @@ function pressSound(slot: number, repeat: boolean) {
   // 끝내거나(완벽 대응·끊김) 누름을 버리거나 같은 슬롯의 새 누름이 대신할 수 있어, 누른 순간에는 알 수 없다. 그 확인음은 기술이 시작한 뒤 0.1초쯤 늦다.
   queuedPresses.push(entry);
 }
-// 누른 순간에 결과를 알 수 없는 누름의 소리다(pressSound). 누른 차례대로 둔다. before는 누를 때 그 슬롯의 마지막으로 보낸 누름의 순번이라 이 누름을
-// 실은 입력의 순번(seq)은 그보다 크다. 서버가 알린 그 누름의 결과(수신자별 값 presses: 순번과 슬롯으로 가림)로 정한다. 시작했으면 확인음,
+// 누른 순간에 결과를 알 수 없는 누름의 소리다(pressSound). 누른 차례대로 둔다. seq는 이 누름을 실은 입력의 순번이고, 그 입력을 보낸 자리에서
+// 붙인다(sendInput). 서버가 알린 그 누름의 결과(수신자별 값 presses: 순번과 슬롯으로 가림)로 정한다. 시작했으면 확인음,
 // 버려졌으면 막힌 소리, 같은 슬롯의 다른 누름이 대신했으면(replaced) 소리 없이 지운다. 대신한 누름의 결과로 소리가 난다. 슬롯마다 시작한 마지막
 // 순번 하나로 정했을 때는 같은 슬롯을 거듭 누르면 앞 누름의 결과로 뒤 누름의 소리가 빠지거나 둘이 났다(PR #42 리뷰 dc88a8a·5dd28f0).
 // 서버가 그 입력을 확인했는데(ack) 결과도 없고 그 슬롯이 기다리지도 않으면 결과가 1초 안에 오지 않은 것이라(스냅샷이 오래 끊김) 소리 없이 지운다.
 // 바로 소리를 낸 누름(heard)은 결과로 소리를 더 내지 않는다. 그 누름을 같은 슬롯의 뒤 누름이 대신했으면 기술은 뒤 누름으로 한 번 나가므로 뒤 누름도
 // 소리를 내지 않게 넘긴다. 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
 const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
-const queuedPresses: { slot: number; before: number; seq?: number; cue: Cue; heard: boolean }[] = [];
-// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 이미 보낸 누름의 자리는 순번을 적어 남긴다. 버린 누름은 서버에 닿지
+type QueuedPress = { slot: number; seq?: number; cue: Cue; heard: boolean };
+const queuedPresses: QueuedPress[] = [];
+// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 순번(seq)이 붙은 자리는 이미 보낸 것이라 남긴다. 버린 누름은 서버에 닿지
 // 않으므로 막힌 소리를 한 번 낸다. 쉬고 있어 누른 순간에 확인음을 낸 누름(heard)도 같다. 그 확인음을 바로잡는다. 바로 낸 누름만 소리 없이
 // 지웠을 때는, 보내지 못한 같은 누름이 앞 기술이 있었는지에 따라 막힌 소리와 확인음으로 반대로 들렸다(PR #42 리뷰, 8c12dd8).
 // 부르는 곳: 연결이 끊겨 입력을 보내지 못함(sendControl), 입력을 비움(clearInput: 포커스를 잃음·창이 숨음·연결이 닫힘·작전이 끝남), 넘친
@@ -412,7 +413,6 @@ function forgetUnsent(slot?: number) {
   let forgot = false;
   for (const queued of [...queuedPresses]) {
     if (slot !== undefined && queued.slot !== slot) continue;
-    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
     if (queued.seq !== undefined) continue;
     queuedPresses.splice(queuedPresses.indexOf(queued), 1);
     forgot = true;
@@ -423,7 +423,6 @@ function settleQueuedPresses() {
   const player = me();
   if (!player || !snapshot) return;
   for (const queued of [...queuedPresses]) {
-    if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
     if (queued.seq === undefined) continue;
     const outcome = snapshot.presses?.find(press => press.seq === queued.seq && press.slot === queued.slot);
     if (!outcome) {
@@ -484,9 +483,12 @@ function send(value: object) {
 function sendInput(x: number, y: number, aim: number, held: number[], pressed: number[] = []) {
   const seq = sequence++;
   if (!send({ type: 'input', seq, moveX: x, moveY: y, aim, held, pressed })) return false;
-  // 보낸 누름의 순번은 예측보다 먼저 적는다. 이 값이 기다리는 자리와 서버의 결과를 잇는다(settleQueuedPresses). 예측이 예외를 내 이 줄에 닿지
-  // 못하면, 다음에 같은 슬롯을 누를 때 앞 자리와 새 자리가 같은 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, 8c12dd8).
+  // 보낸 누름의 순번은 보낸 자리에서 바로 적고, 그 누름의 기다리는 자리(queuedPresses)에도 붙인다. 이 순번이 자리와 서버의 결과를 잇는다
+  // (settleQueuedPresses). 예측(recordInput)보다 먼저 한다. 뒤에서 순번을 짐작해 붙였을 때는, 예측이 예외를 내 그 차례가 건너뛰어지면 다음 입력의
+  // 같은 슬롯 누름과 앞 자리가 같은 순번을 가져가 확인음이 둘 났다(PR #42 리뷰 8c12dd8·b19ae2f). 보내지 않은 자리는 모두 이 입력의 누름이다.
+  // 넘쳐 버린 누름의 자리는 그 슬롯이 이 입력에 남을 때만 남아 있다(pressSlot).
   for (const slot of pressed) pressSequence[slot] = seq;
+  for (const queued of queuedPresses) if (queued.seq === undefined && pressed.includes(queued.slot)) queued.seq = seq;
   world?.recordInput(seq, x, y, { aim, held: slotMask(held), pressed });
   return true;
 }
