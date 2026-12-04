@@ -493,6 +493,41 @@ test('a member by room code keeps the next operation when going to the lobby fro
   } finally { await first.close(); await second.close(); }
 });
 
+test('a member by room code whose join to the next operation fails keeps that room code in the lobby', async ({ browser }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    // 방 코드로 들어온 사람이다. 작전을 실제로 끝내지 않고 스냅샷을 작전 종료로 바꾸고, 분대원이 다음 작전을 시작했다는 알림을 넣는다.
+    const charlie = await second.newPage();
+    let ending = false;
+    let told = false;
+    await charlie.routeWebSocket(/\/ws$/, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => {
+        if (ending && typeof message === 'string') {
+          const data = JSON.parse(message);
+          if (data.type === 'snapshot') message = JSON.stringify({ ...data, phase: 'ended', result: 'success' });
+          ws.send(message);
+          if (!told) { told = true; ws.send(JSON.stringify({ type: 'next', room: 'ZZZZZ2' })); }
+          return;
+        }
+        ws.send(message);
+      });
+    });
+    await joinByCode(charlie, room, 'Charlie');
+    ending = true;
+    await expect(charlie.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 그 작전은 그 사이에 가득 찼다. 참가가 409로 실패해도 받은 방 코드는 로비의 입력란에 남아, 자리가 나면 다시 누를 수 있다(PR #48 7차 리뷰 3).
+    await charlie.route('**/api/rooms/ZZZZZ2/join', route => route.fulfill({ status: 409, json: { error: '들어갈 수 없는 방입니다.' } }));
+    await charlie.locator('#again').click();
+    await expect(charlie.locator('#lobby')).toBeVisible();
+    await expect(charlie.locator('#lobby-error')).toHaveText('들어갈 수 없는 방입니다.');
+    await expect(charlie.locator('#room-input')).toHaveValue('ZZZZZ2');
+  } finally { await first.close(); await second.close(); }
+});
+
 test('leaving while the connection is down still tells the server, so the operation counts as everyone left', async ({ page }) => {
   // 페이지와 서버 사이의 WebSocket을 가운데서 잇다가 끊는다. 끊은 뒤의 재접속은 받지 않는다.
   let down = false;
