@@ -1550,7 +1550,7 @@ body { --touch-skills-edge-w:104px }
 .touch-entry .field-label { margin:4px 0 0 }
 /* 터치 로비의 분대 줄은 머리글 자리를 쓴다. 한 줄 높이를 넘지 않게 두어 로비가 가장 낮은 가로 화면(533×320) 한 장에 그대로 들어간다.
    분대를 기억하지 않으면 원래 머리글(ARGUS · 협동 전투) 모양 그대로다. 분대 줄일 때(known)만 자간을 빼고(머리글의 자간 2px로는 분대 작전 줄이
-   좁은 왼쪽 칸에서 꺾인다) 남은 작전에 참가 글 버튼이 붙을 자리를 둔다. */
+   좁은 왼쪽 열에서 꺾인다) 남은 작전에 참가 글 버튼이 붙을 자리를 둔다. */
 .touch-entry .squad-status.known { letter-spacing:0; flex-wrap:wrap; gap:0 }
 .touch-entry input { padding:9px 10px }
 .touch-entry .primary { width:100%; padding:11px 14px; margin-top:4px }

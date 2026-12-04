@@ -1182,11 +1182,14 @@ $('deploy').addEventListener('click', () => {
 $('leave').addEventListener('click', () => {
   const left = guest && tutorialRoom !== guest.room && !(snapshot?.room === guest.room && snapshot.phase === 'ended') ? guest : undefined;
   const squad = left && squadRoom?.room === left.room ? squadRoom.squad : undefined;
-  // 연결이 끊겨 재접속을 기다리는 동안이면 leave() 안의 leave 메시지가 가지 않는다. HTTP로 알린다. 알리지 않으면 그 작전이 재접속 유예 동안
-  // 있는 대원 하나로 남아, 다른 분대원이 아무도 없는 작전에 들어갔다(PR #48 4차 리뷰 3). 창을 닫은 것과 달리 사람이 나가겠다고 누른 경우다.
-  const quiet = guest && socket?.readyState !== WebSocket.OPEN ? guest : undefined;
+  // leave() 안의 leave 메시지와 함께 HTTP로도 늘 알린다. 연결이 끊겨 재접속을 기다리는 동안에는 메시지가 가지 않고(PR #48 4차 리뷰 3), 망이 바뀐
+  // 휴대폰의 끊긴 연결은 브라우저에서 한동안 OPEN으로 남아 메시지가 죽은 연결의 버퍼에만 들어간다(6차 리뷰 1. 클라이언트는 pong이 끊겨도 연결을
+  // 닫지 않는다). 알리지 못하면 그 작전이 재접속 유예 동안 있는 대원 하나로 남아, 다른 분대원이 떠난 몸만 선 작전에 혼자 들어갔다. 서버는 같은
+  // 알림을 두 번 받아도 결과가 같고, 돌아갈 때 토큰을 새로 내므로 늦게 닿아도 다시 싸우는 대원을 떠난 것으로 적지 않는다(5차 리뷰 1).
+  // 창을 닫은 것과 달리 사람이 나가겠다고 누른 경우라 이 버튼에서만 보낸다.
+  const leaving = guest;
   leave();
-  if (quiet) void fetch(`/api/rooms/${quiet.room}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: quiet.token }), keepalive: true }).catch(() => { /* 알리지 못하면 재접속 유예가 끝날 때 빠진다. */ });
+  if (leaving) void fetch(`/api/rooms/${leaving.room}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: leaving.token }), keepalive: true }).catch(() => { /* 알리지 못하면 재접속 유예가 끝날 때 빠진다. */ });
   if (left) sessionStorage.setItem(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at: Date.now() }));
 });
 // 버그 제보는 누른 순간의 틱을 서버 기록에 찍는다. 내용은 그 뒤에 화면 안 입력란으로 받아 그 제보에 덧붙인다.
