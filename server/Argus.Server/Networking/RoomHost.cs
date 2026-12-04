@@ -31,6 +31,10 @@ public sealed class Peer
 {
     public long Connection { get; }
     public bool Replaced { get; set; }
+    // 그 대원이 이 연결 밖에서 돌아갔다(RoomHost.Rejoin). 이 연결이 늦게 보낸 leave 메시지는 버린다. 나가기를 누른 옛 연결이 느린 망에 있어
+    // leave가 늦게 닿는 사이 사용자가 다른 망으로 같은 대원에 돌아가면, 새 연결이 붙기 전에 닿은 그 leave가 돌아간 대원을 다시 떠난 것으로 적어
+    // 다른 분대원의 바꾸기가 통과했다(PR #48 7차 리뷰 2). 방 잠금 안에서 읽고 쓴다.
+    public bool Retired { get; set; }
     public Channel<OutgoingMessage> Outgoing { get; }
     // 오류 안내와 pong을 보내는 통로다. 스냅샷은 느린 연결에서 오래된 것부터 버려도 되지만 이 메시지들은
     // 버려지면 안 되므로 따로 둔다. 읽지 않는 연결이 ping만 쏟아 서버 메모리를 늘리지 못하도록 용량은 둔다.
@@ -230,6 +234,12 @@ public sealed class Room
     // 그 대원이 다시 접속하거나(Attach) 그 대원으로 돌아가면(Rejoin) 뺀다. 들어 있는지만 보고 순회하지 않는다. 게임 진행에 쓰지 않아 기록하지 않는다.
     // 방 잠금 안에서 읽고 쓴다.
     public HashSet<string> LeftPlayers { get; } = new HashSet<string>();
+    // 돌아갈 때(RoomHost.Rejoin) 바꾼 옛 복구 토큰 → 그 대원이다. 같은 옛 토큰으로 다시 오면 다시 바꾸지 않고 그 대원의 지금 토큰을 돌려준다.
+    // 돌아가기의 답(새 토큰)이 망에서 사라지거나 답을 받기 전에 새로 고치면, 클라이언트에는 옛 토큰만 남는다. 표가 없을 때는 다시 누르면 새 대원으로
+    // 들어가, 넷이던 작전은 가득 참(409)이고 셋 이하면 한 사람의 몸이 둘이었다(PR #48 7차 리뷰 1). 이 표는 돌아가기에만 쓴다. 접속(Attach)과
+    // HTTP 나가기(MarkLeft)는 지금 토큰만 받으므로 옛 토큰의 늦은 나가기는 여전히 아무 일도 하지 않는다(5차 리뷰 1). 대원이 빠지면 함께 치운다
+    // (RemoveExpiredTokens). 방 잠금 안에서 읽고 쓴다.
+    public Dictionary<string, Player> Rotated { get; } = new Dictionary<string, Player>();
 
     // RoomHost가 비밀 시드로 만든 Match를 받는다. 검사는 시드를 정해 만든 Match를 넘긴다.
     public Room(Match match, string? address)
@@ -1064,12 +1074,26 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림은 버린다.
+    // 그 대원의 지금 복구 토큰이다. 돌아갈 때마다 옛 토큰을 지우므로 대원마다 하나다. 방 잠금 안에서 부른다.
+    private static string? CurrentToken(Room room, Player player)
+    {
+        foreach (KeyValuePair<string, Player> entry in room.Tokens)
+        {
+            if (entry.Value == player)
+            {
+                return entry.Key;
+            }
+        }
+        return null;
+    }
+
+    // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림과,
+    // 그 대원이 이 연결 밖에서 돌아간 뒤(Peer.Retired) 늦게 닿은 알림은 버린다.
     public void MarkLeft(Room room, Player player, Peer peer)
     {
         lock (room.Gate)
         {
-            if (!IsRegistered(room) || player.Connection != peer.Connection)
+            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired)
             {
                 return;
             }
@@ -1105,14 +1129,41 @@ public sealed class RoomHost : BackgroundService
             {
                 return null;
             }
-            if (!room.Tokens.TryGetValue(rejoin, out Player? player) || !room.Match.Players.Contains(player))
+            Player? player;
+            bool repeated = false;
+            if (!room.Tokens.TryGetValue(rejoin, out player))
+            {
+                // 이미 바꾼 옛 토큰으로 다시 왔다. 같은 대원의 지금 토큰을 돌려준다(7차 리뷰 1).
+                if (!room.Rotated.TryGetValue(rejoin, out player))
+                {
+                    return null;
+                }
+                repeated = true;
+            }
+            if (!room.Match.Players.Contains(player))
             {
                 return null;
             }
             room.LeftPlayers.Remove(player.Id);
+            if (repeated)
+            {
+                // 지금 붙어 있는 연결이 있으면 바꾼 새 토큰으로 붙은 연결이라 건드리지 않는다. 옛 연결은 처음 바꿀 때 이미 표시했다.
+                string? current = CurrentToken(room, player);
+                if (current == null)
+                {
+                    return null;
+                }
+                return new Guest(room.Match.Code, player.Id, current);
+            }
+            // 그 대원에게 남은 옛 연결이 보낼 늦은 leave는 버린다(7차 리뷰 2). 새 연결이 붙으면 이 연결은 교체된다(Attach).
+            if (room.Peers.TryGetValue(player.Id, out Peer? old))
+            {
+                old.Retired = true;
+            }
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             room.Tokens.Remove(rejoin);
             room.Tokens[token] = player;
+            room.Rotated[rejoin] = player;
             return new Guest(room.Match.Code, player.Id, token);
         }
     }
@@ -1509,6 +1560,19 @@ public sealed class RoomHost : BackgroundService
         for (int i = 0; i < expired.Count; i++)
         {
             room.Tokens.Remove(expired[i]);
+        }
+        // 빠진 대원의 바꾼 옛 토큰도 치운다.
+        List<string> rotated = new List<string>();
+        foreach (KeyValuePair<string, Player> entry in room.Rotated)
+        {
+            if (!room.Match.Players.Contains(entry.Value))
+            {
+                rotated.Add(entry.Key);
+            }
+        }
+        for (int i = 0; i < rotated.Count; i++)
+        {
+            room.Rotated.Remove(rotated[i]);
         }
     }
 
