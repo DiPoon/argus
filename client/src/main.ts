@@ -5,7 +5,7 @@ import { Minimap } from './minimap';
 import { handIcon } from './rps';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
-import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
+import { codesOf, historyShortcut, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
 import { KeySettings } from './keysettings';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill } from './types';
 
@@ -140,7 +140,7 @@ const welcome = `<main id="welcome" class="welcome" hidden>
       <h2>훈련부터 해 보세요</h2>
       <p>적이 가위바위보처럼 손을 예고합니다. 예고 안에서 이기는 손을 누르면 그 순간 쓰러집니다.</p>
       <p class="welcome-rps">${(['strike', 'block', 'channel'] as const).map(kind => `<span class="skill-${kind}">${handIcon(kind)}${affinityNames[kind]}</span>`).join(' &lt; ')} &lt; <span class="skill-strike">${handIcon('strike')}타격</span></p>
-      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '키보드(<span id="welcome-move"></span>)로 걷고, <span id="welcome-skills"></span> 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
+      <p>${touchMode ? '화면 왼쪽 아래를 끌어 걷고, 오른쪽 아래의 버튼으로 받아칩니다.' : '<span id="welcome-device">키보드</span>(<span id="welcome-move"></span>)로 걷고, <span id="welcome-skills"></span> 받아칩니다.'} 2분 남짓한 훈련에서 이동, 보급, 세 손, 탈출을 익힙니다.</p>
       <div class="welcome-actions"><button id="tutorial-start" class="primary">훈련 시작 <span>↗</span></button><button id="tutorial-skip" class="secondary">건너뛰고 로비로</button></div>
       <p id="welcome-error" class="error" role="alert"></p>
     </section>
@@ -216,6 +216,10 @@ function showKeys() {
   for (const element of document.querySelectorAll<HTMLElement>('.slot-keys')) element.innerHTML = slotKeys(Number(element.dataset.slot), ' 또는 ');
   if (!touchMode) {
     $('welcome-move').textContent = moveText();
+    // 이동에 마우스 버튼을 붙였으면 "키보드·마우스(…)"다. "키보드(휠 클릭 A S D)"는 휠 클릭이 키보드 키처럼 읽혔다(PR #45 넷째 리뷰 4).
+    // 바꾸지 않은 사람에게는 예전 글("키보드(WASD)") 그대로다.
+    const mouseMoves = moveActions.some(action => mouseButtonOf(keySettings.bindings[action].find(Boolean) ?? '') >= 0);
+    $('welcome-device').textContent = mouseMoves ? '키보드·마우스' : '키보드';
     // 받아치는 키 셋 뒤의 조사는 마지막 키 이름의 받침으로 고른다(withRo, PR #45 재리뷰 4). "키보드(…)로"의 "로"는 키보드에 붙어 늘 "로"다.
     $('welcome-skills').textContent = withRo([1, 2, 3].map(slot => firstKey(slotAction(slot))).join('·'));
   }
@@ -771,6 +775,9 @@ function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
   // 걷는 키 뒤의 조사는 마지막(오른쪽으로 걷기) 키 이름의 받침으로 고른다(withRo, PR #45 재리뷰 4).
   const walk = touchMode ? '화면 왼쪽 아래를 누른 채 끌면 걷습니다.'
     : `${moveActions.map(action => `<kbd>${escape(firstKey(action))}</kbd>`).join('')}${ro(firstKey('right'))} 걷습니다.`;
+  // 읽어 줄 글의 걷는 키는 조작 안내처럼 moveText로 쓴다. 한 글자가 아닌 이름을 빈칸으로 띄운다. 안내 상자의 <kbd>를 그대로 지우면
+  // "Num 8Num 4Num 5Num 6으로 걷습니다"처럼 붙어 읽혔다(PR #45 넷째 리뷰 3).
+  const walkSay = touchMode ? walk : `${moveText()}${ro(firstKey('right'))} 걷습니다.`;
   if (p.mana < 1) {
     // 기술마다 드는 마나는 터치 화면에서 빼고 알린다. 기술 버튼마다 적혀 있고, 가장 작은 세로 화면(320×568)에서 한 줄 길면 대원을 덮었다.
     // 다시 채울 때는 캠프 상자의 대기(같은 대원은 18초)와 남은 횟수를 알린다. 상자가 비었는데 "다시 채우세요"만 되풀이하지 않는다(PR #41 리뷰 2).
@@ -779,7 +786,7 @@ function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
     // 가장 작은 세로 화면(320×568)에서 한글·CI 실행기 글꼴로 대원을 덮었다(PR #41 재리뷰 가).
     if (!tutorialSupplied) {
       const supply = `캠프 옆 청록색 보급 상자에 닿으면 마나가 찹니다.${touchMode ? '' : ' 기술마다 마나 1을 씁니다.'}`;
-      return step(2, '이동과 보급', hurt ? [supply] : [walk, supply], [plain(walk), plain(supply)]);
+      return step(2, '이동과 보급', hurt ? [supply] : [walk, supply], [walkSay, plain(supply)]);
     }
     const camp = s.supplies.find(supply => supply.kind === 'camp');
     let line = '캠프 보급 상자에서 다시 채우세요.';
@@ -1069,8 +1076,15 @@ window.addEventListener('keydown', event => {
   // 숫자판 키가 방향으로 왔다(NumLock이 켜져 있는데 Shift 때문에 뒤집힘). Windows가 Shift를 뗀 것처럼 끼워 넣은 뒤다.
   if (numpadDigit(event.code) && event.getModifierState('NumLock') && !event.shiftKey && event.key.length > 1) numpadShift = true;
   else if (!shiftCodes.includes(event.code)) numpadShift = false;
+  if (!guest || event.target instanceof HTMLInputElement) return;
+  // 기록을 옮기는 브라우저 단축키(Alt+←, Cmd+[ 등)는 그 키를 동작에 붙였으면 기본 동작을 막는다. 게임 키로는 치지 않는다. 막지 않으면 방향키로
+  // 걷는 사람이 엄지를 Alt·Cmd에 얹은 채 ←를 누를 때 작전 화면을 떠났다(PR #45 넷째 리뷰 1). 키 설정 화면이 열려 있어도 같다.
+  if (historyShortcut(event)) {
+    if (keySettings.actionOf(keyInput(event.code))) event.preventDefault();
+    return;
+  }
   // 키 설정 화면이 열린 동안의 키는 그 화면이 받는다(키 고르기, Tab, Esc). 열 때 누르고 있던 입력은 비웠다(onOpen).
-  if (!guest || keySettings.isOpen || event.target instanceof HTMLInputElement) return;
+  if (keySettings.isOpen) return;
   // Ctrl·Cmd·Alt와 함께 누른 키는 게임 키로 치지 않고 막지도 않는다. 브라우저 단축키(Ctrl+R 새로 고침, Ctrl+F 찾기)다. 막고 누름으로 치면
   // 1번 칸을 R에 붙인 사람이 Ctrl+R로 새로 고치려다 타격이 나갔다(PR #45 재리뷰 2. 예전에도 Ctrl+S·Ctrl+D가 그랬다).
   if (event.ctrlKey || event.metaKey || event.altKey) return;

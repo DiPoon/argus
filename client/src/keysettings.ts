@@ -1,6 +1,6 @@
 import {
   actionOf, assign, clearAt, copyBindings, defaultBindings, inputLabel, keyInput, mouseButtonOf, mouseInput, parseBindings, refusal, sameBindings,
-  type Action, type Bindings, type LayoutMap,
+  historyShortcut, type Action, type Bindings, type LayoutMap,
 } from './keys';
 
 // 키 설정 화면과 저장이다(이슈 #44). 키보드·마우스로 하는 PC 화면에만 연다. 터치 화면은 버튼으로 조작하므로 여는 버튼이 없다(main.ts).
@@ -221,7 +221,12 @@ export class KeySettings {
     if (event.code === 'Tab') { this.stopCapture(); return; }
     // Ctrl·Alt·Cmd와 함께 누른 키는 브라우저 단축키다. 붙이지도 막지도 않고 계속 기다린다. Ctrl+R의 R이 그 자리에 붙어, R을 쓰던 동작과 말없이
     // 맞바뀌었다(PR #45 재리뷰 6). Ctrl·Alt·Cmd 자체를 누르면 아래에서 고를 수 없는 까닭을 알린다.
-    if (!/^(Control|Alt|Meta|OS)/.test(event.code) && (event.ctrlKey || event.altKey || event.metaKey)) { this.pendingShift = false; return; }
+    // 다만 기록을 옮기는 단축키(Alt+← 등)는 막는다. 고르다가 페이지를 떠나지 않게 한다(넷째 리뷰 1).
+    if (!/^(Control|Alt|Meta|OS)/.test(event.code) && (event.ctrlKey || event.altKey || event.metaKey)) {
+      this.pendingShift = false;
+      if (historyShortcut(event)) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     if (event.repeat) return;
     // Shift는 뗄 때 붙인다(keyup). 그 사이에 다른 키가 오면 Shift는 붙이지 않는다(Shift+Tab, Shift+E는 Tab·E).
