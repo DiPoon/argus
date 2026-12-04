@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
-  actionOf, assign, clearAt, codesOf, defaultBindings, inputLabel, keyInput, parseBindings, refusal, withRo, type Action, type Bindings,
+  actionOf, assign, clearAt, codesOf, defaultBindings, historyShortcut, inputLabel, keyInput, parseBindings, refusal, withRo, type Action, type Bindings,
 } from '../src/keys';
 import type { Player, Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
@@ -58,6 +58,12 @@ test('saved keys that are malformed, refused or used twice fall back to the defa
 });
 
 test('keys that the browser or the system takes are refused with a reason, and the two Shift keys are one key', () => {
+  // 기록을 옮기는 단축키(뒤로·앞으로 가기)다. 붙은 키가 이것을 이루면 기본 동작만 막는다(PR #45 넷째 리뷰 1). 다른 조합(Ctrl+←, Alt+E, Cmd+R)은 아니다.
+  const shortcut = (code: string, altKey: boolean, metaKey: boolean) => historyShortcut({ code, altKey, metaKey });
+  expect([shortcut('ArrowLeft', true, false), shortcut('ArrowRight', true, false), shortcut('ArrowLeft', false, true), shortcut('ArrowRight', false, true),
+    shortcut('BracketLeft', false, true), shortcut('BracketRight', false, true), shortcut('Home', true, false)]).toEqual([true, true, true, true, true, true, true]);
+  expect([shortcut('ArrowLeft', false, false), shortcut('ArrowUp', true, false), shortcut('BracketLeft', true, false), shortcut('KeyE', true, false),
+    shortcut('KeyR', false, true), shortcut('Home', false, true)]).toEqual([false, false, false, false, false, false]);
   for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Backspace', 'Backspace'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
     ['AltRight', 'Alt'], ['MetaLeft', 'Windows 키'], ['CapsLock', '켜고 끄는'], ['NumLock', '켜고 끄는'], ['Lang1', '입력기'], ['HangulMode', '입력기'],
     ['PrintScreen', '운영체제'], ['ContextMenu', '운영체제'], ['BrowserBack', '고를 수 없습니다'], ['MediaPlayPause', '고를 수 없습니다'], ['', '고를 수 없습니다']]) {
@@ -109,6 +115,8 @@ test('key names take 로 or 으로 by the sound they end with', () => {
   expect(['좌클릭·E·N', '좌클릭·우클릭·Space', 'Num .', 'Num Enter'].map(withRo)).toEqual(['좌클릭·E·N으로', '좌클릭·우클릭·Space로', 'Num .으로', 'Num Enter로']);
   // /(Slash 키)는 키 이름이다. "슬래시로"다. 구분자로 나눴을 때 그 앞 이름(우클릭)으로 골라 "우클릭·/으로"가 됐다(PR #45 셋째 리뷰 7).
   expect(['/', '좌클릭·우클릭·/', 'Num /'].map(withRo)).toEqual(['/로', '좌클릭·우클릭·/로', 'Num /로']);
+  // ¥(일본 자판의 IntlYen)는 "엔"이라 "으로"다(넷째 리뷰 5).
+  expect(['¥', '좌클릭·우클릭·¥'].map(withRo)).toEqual(['¥으로', '좌클릭·우클릭·¥으로']);
 });
 
 // 아래는 화면과 서버로 보는 검사다.
@@ -192,6 +200,11 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   await expect.poll(() => me.player?.mana).toBe(23);
   // Ctrl·Cmd·Alt와 함께 누른 키는 붙은 키(4)라도 막지 않고 누름으로 치지 않는다. 브라우저 단축키다(PR #45 재리뷰 2). 아래에서 넷째 칸 누름 수로 본다.
   for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) expect(await prevented('Digit4', { [modifier]: true }), modifier).toBe(false);
+  // 다만 붙은 키(방향키)가 기록을 옮기는 단축키를 이루면 기본 동작을 막는다. 막지 않으면 Alt+←(Windows·리눅스), Cmd+←(macOS Chrome)로 작전
+  // 화면을 떠났다(PR #45 넷째 리뷰 1). 붙지 않은 키(Cmd+[)는 브라우저에 그대로 둔다.
+  expect(await prevented('ArrowLeft', { altKey: true })).toBe(true);
+  expect(await prevented('ArrowRight', { metaKey: true })).toBe(true);
+  expect(await prevented('BracketLeft', { metaKey: true })).toBe(false);
   // Q는 아무 일도 하지 않는다.
   await page.keyboard.press('KeyQ');
   await page.waitForTimeout(400);
@@ -351,6 +364,13 @@ test('a mouse button moved onto walking walks again when held through a fall and
   await cell(page, 'up', 0).click({ button: 'middle' });
   await expect(cell(page, 'up', 0)).toHaveText('휠 클릭');
   await closeKeys(page);
+  // 이동에 마우스 버튼이 있으면 첫 방문 화면은 "키보드·마우스(…)로 걷고"다. "키보드(휠 클릭 A S D)"는 휠 클릭이 키보드 키처럼 읽혔다(PR #45 넷째
+  // 리뷰 4). 훈련을 마치지 않은 다른 탭(같은 브라우저라 키 설정은 같다)에서 본다.
+  const fresh = await page.context().newPage();
+  await fresh.addInitScript(() => localStorage.removeItem('argus-tutorial'));
+  await fresh.goto('/');
+  await expect(fresh.locator('#welcome')).toContainText('키보드·마우스(휠 클릭 A S D)로 걷고');
+  await fresh.close();
   await land(page, () => wire.player);
   const map = await centerOf(page, '#canvas-host canvas');
   await page.mouse.move(map.x - 200, map.y);
@@ -516,6 +536,12 @@ test('every place that shows keys shows the keys as moved, including the welcome
   await closeKeys(page);
   await expect(guide).toContainText("IAS'로 걷습니다");
   await expect(live).toContainText("IAS'로 걷습니다");
+  // 한 글자가 아닌 이름이 있으면 읽어 줄 글은 이름 사이를 띄운다. 안내 상자의 <kbd>를 지운 글을 그대로 읽으면 "Num 8AS'로"처럼 붙었다(넷째 리뷰 3).
+  await openKeys(page);
+  await rebind(page, 'up', 0, 'Numpad8');
+  await closeKeys(page);
+  await expect(guide).toContainText("Num 8AS'로 걷습니다");
+  await expect(live).toContainText("Num 8 A S '로 걷습니다");
   // 받아치기 단계의 안내는 예고한 손을 이기는 내 칸과 그 키를 알린다. 화면이 받는 스냅샷에 마나와, 타격을 예고하는 병사를 곁에 넣는다.
   wire.change = data => {
     const me = data.players.find(p => p.id === data.you)!;
@@ -633,6 +659,14 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
     await page.keyboard.press(combo);
     await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
   }
+  // 기록을 옮기는 단축키(Alt+←)도 붙이지 않되, 고르다가 페이지를 떠나지 않게 기본 동작을 막는다(PR #45 넷째 리뷰 1).
+  expect(await page.evaluate(() => {
+    const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', altKey: true, cancelable: true });
+    window.dispatchEvent(event);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowLeft', key: 'ArrowLeft' }));
+    return event.defaultPrevented;
+  })).toBe(true);
+  await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
   // Esc는 고르기만 그만둔다. 설정 화면은 열려 있고, 한 번 더 누르면 닫힌다.
   await page.keyboard.press('Escape');
   await expect(cell(page, 'slot3', 1)).toHaveText('3');
