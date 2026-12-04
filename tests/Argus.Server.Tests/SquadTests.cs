@@ -37,6 +37,7 @@ internal static class SquadTests
         tests.Add(new TestCase("A newcomer by room code to a room the squad has left lands in the squad's current operation", CodeJoinFollowsSquad));
         tests.Add(new TestCase("A join by room code and a replace pressed at the same moment end up in one operation", CodeJoinAndReplaceTogether));
         tests.Add(new TestCase("A member who leaves while the connection is down can tell the server without a connection", LeaveWithoutConnection));
+        tests.Add(new TestCase("Going back with the same old token again returns the same member and token, and a late leave from the old connection is ignored", RepeatedReturn));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -740,6 +741,11 @@ internal static class SquadTests
         // 돌려줄 때 토큰을 새로 낸다. 옛 토큰으로는 더 접속할 수 없다(PR #48 5차 리뷰 1).
         Check(back.Token != members[0].Token, "돌아간 대원의 토큰을 바꾸지 않았습니다");
         Check(host.Attach(members[0].Room, members[0].Token) == null, "옛 토큰으로 다시 접속했습니다");
+        // 답이 망에서 사라져 같은 옛 토큰으로 다시 눌러도 같은 대원과 같은 새 토큰이다. 새 대원이면 가득 참이었다(7차 리뷰 1).
+        Guest? again = host.EnterSquad(Alpha, Quiet("p0"), null, members[0].Token, null, out failure);
+        Check(again != null, $"같은 옛 토큰으로 다시 돌아가지 못했습니다: {failure}");
+        Equal(again!.Id, members[0].Id);
+        Equal(again.Token, back.Token);
         (Room returned, Player returnedPlayer, Peer returnedPeer) = host.Attach(back.Room, back.Token)!.Value;
         Equal(returnedPlayer.Id, members[0].Id);
         host.Detach(returned, returnedPlayer, returnedPeer);
@@ -891,6 +897,10 @@ internal static class SquadTests
         Check(cBack != null, $"가득 찬 방에 남겨 둔 대원으로 돌아가지 못했습니다: {failure}");
         Equal(cBack!.Id, c.Id);
         Check(cBack.Token != c.Token, "돌아간 대원의 토큰을 바꾸지 않았습니다");
+        Guest? cAgain = host.Join(c.Room, new EntryRequest("C", null, null, c.Token), out failure);
+        Check(cAgain != null, $"같은 옛 토큰으로 방 코드로 다시 돌아가지 못했습니다: {failure}");
+        Equal(cAgain!.Id, c.Id);
+        Equal(cAgain.Token, cBack.Token);
         lock (bravo.Gate)
         {
             Equal(bravo.Match.Players.Count, Rules.MaxPlayers);
@@ -987,6 +997,46 @@ internal static class SquadTests
         Check(plain != null, "방 코드 방을 만들지 못했습니다");
         Equal(host.Join(plain!.Room, Quiet("friend"))!.Room, plain.Room);
         host.Detach(ended, aPlayer, aPeer);
+    }
+
+    // 돌아가기는 몇 번 보내도 같다. 휴대폰에서 나온 뒤 "남은 작전에 참가"를 눌렀는데 답(새 토큰)이 망에서 사라지거나 받기 전에 새로 고치면,
+    // 화면에는 옛 토큰만 남는다. 다시 누르면 같은 대원과 같은 새 토큰이어야 한다. 새 대원이 되면 한 사람의 몸이 둘이었다(PR #48 7차 리뷰 1).
+    // 또 나가기를 누른 옛 연결이 느린 망에 있어 그 leave가 늦게 닿으면, 그 사이 다른 망으로 돌아간 대원을 다시 떠난 것으로 적지 않는다(7차 리뷰 2).
+    private static void RepeatedReturn()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest a = Enter(host, Alpha, "A");
+        Guest b = Enter(host, Alpha, "B");
+        (Room room, Player aPlayer, Peer oldPeer) = host.Attach(a.Room, a.Token)!.Value;
+        (Room same, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
+        LeaveOperation(host, same, bPlayer, bPeer);
+        // A는 나가기를 눌렀지만 그 연결의 leave는 아직 닿지 않았다(느린 망). A는 다른 망으로 남은 작전에 참가를 누른다. 답을 받지 못해 한 번 더 누른다.
+        EntryFailure failure;
+        Guest? first = host.EnterSquad(Alpha, Quiet("A"), null, a.Token, null, out failure);
+        Check(first != null, $"돌아가지 못했습니다: {failure}");
+        Guest? second = host.EnterSquad(Alpha, Quiet("A"), null, a.Token, null, out failure);
+        Check(second != null, $"같은 옛 토큰으로 다시 돌아가지 못했습니다: {failure}");
+        Equal(second!.Id, a.Id);
+        Equal(second.Token, first!.Token);
+        lock (room.Gate)
+        {
+            Equal(room.Match.Players.Count, 2);
+        }
+        // 옛 연결의 leave가 이제 닿는다. 돌아간 대원을 떠난 것으로 적지 않으므로, B가 새 작전 시작을 눌러도 A의 작전에 든다.
+        host.MarkLeft(room, aPlayer, oldPeer);
+        Equal(Operation(host, Alpha)!.Present, 1);
+        Guest bAgain = Enter(host, Alpha, "B2", a.Room);
+        Equal(bAgain.Room, a.Room);
+        // 새 토큰으로 붙은 연결의 leave는 듣는다.
+        (Room again, Player aAgain, Peer newPeer) = host.Attach(second.Room, second.Token)!.Value;
+        host.MarkLeft(again, aAgain, newPeer);
+        lock (again.Gate)
+        {
+            Check(again.LeftPlayers.Contains(a.Id), "새 연결의 나가기를 듣지 않았습니다");
+        }
+        host.Detach(again, aAgain, newPeer);
+        host.Detach(room, aPlayer, oldPeer);
     }
 
     // 모두 떠난 작전을 한 사람은 바꾸고(replace) 한 사람은 그 방 코드로 들어오는 것을 거의 함께 한다. 바꾸기가 아무도 없는 것을 본 뒤 새 방을
