@@ -518,6 +518,27 @@ test('leaving while the connection is down still tells the server, so the operat
   await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
 });
 
+test('leaving while a dead connection still looks open also tells the server over HTTP', async ({ page }) => {
+  // 페이지와 서버 사이의 WebSocket을 가운데서 잇다가, 연결은 연 채 오가는 글만 버린다. 망이 바뀐 휴대폰에서 죽은 연결이 브라우저에 OPEN으로
+  // 남은 것과 같다. 그 사이 누른 나가기의 leave 메시지는 서버에 닿지 않는다.
+  let dead = false;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(message => { if (!dead) server.send(message); });
+    server.onMessage(message => { if (!dead) ws.send(message); });
+  });
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  await expect.poll(async () => (await statusOf(page, secret)).operation?.present).toBe(1);
+  dead = true;
+  // 연결 상태와 관계없이 HTTP로도 알린다. 연결이 OPEN일 때 보내지 않았을 때는 그 작전이 재접속 유예 동안 있는 대원 하나로 남았다(PR #48 6차 리뷰 1).
+  const told = page.waitForRequest(request => request.url().endsWith(`/api/rooms/${room}/leave`));
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await told;
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+});
+
 test('a squad the browser cannot store replaces the stored one instead of falling back to it', async ({ page, baseURL }) => {
   const old = newSquadSecret();
   await page.goto(linkOf(baseURL, old));
