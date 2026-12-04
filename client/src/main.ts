@@ -402,18 +402,22 @@ function pressSound(slot: number, repeat: boolean) {
 // 소리를 내지 않게 넘긴다. 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
 const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
 const queuedPresses: { slot: number; before: number; seq?: number; cue: Cue; heard: boolean }[] = [];
-// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 이미 보낸 누름의 자리는 순번을 적어 남긴다. unsent면 연결이 끊겨
-// 입력을 보내지 못한 것이라, 아직 소리를 내지 않은 누름이 있으면 막힌 소리를 한 번 낸다.
-function forgetUnsent(slot?: number, unsent = false) {
-  let silent = false;
+// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 이미 보낸 누름의 자리는 순번을 적어 남긴다. 버린 누름은 서버에 닿지
+// 않으므로 막힌 소리를 한 번 낸다. 쉬고 있어 누른 순간에 확인음을 낸 누름(heard)도 같다. 그 확인음을 바로잡는다. 바로 낸 누름만 소리 없이
+// 지웠을 때는, 보내지 못한 같은 누름이 앞 기술이 있었는지에 따라 막힌 소리와 확인음으로 반대로 들렸다(PR #42 리뷰, 8c12dd8).
+// 부르는 곳: 연결이 끊겨 입력을 보내지 못함(sendControl), 입력을 비움(clearInput: 포커스를 잃음·창이 숨음·연결이 닫힘·작전이 끝남), 넘친
+// 누름(pressSlot). 작전이 끝났거나 살아 있지 않으면 서버가 누름을 받지 않으므로 소리를 내지 않는다(pressSound와 같은 조건). 작전이 끝나는
+// 스냅샷 바로 앞(보내기 전 33ms 안)에 누른 누름이 여기에 든다.
+function forgetUnsent(slot?: number) {
+  let forgot = false;
   for (const queued of [...queuedPresses]) {
     if (slot !== undefined && queued.slot !== slot) continue;
     if (queued.seq === undefined && pressSequence[queued.slot] > queued.before) queued.seq = pressSequence[queued.slot];
     if (queued.seq !== undefined) continue;
     queuedPresses.splice(queuedPresses.indexOf(queued), 1);
-    if (!queued.heard) silent = true;
+    forgot = true;
   }
-  if (unsent && silent) sound.play(blocked);
+  if (forgot && snapshot?.phase === 'active' && me()?.state === 'alive') sound.play(blocked);
 }
 function settleQueuedPresses() {
   const player = me();
@@ -480,8 +484,10 @@ function send(value: object) {
 function sendInput(x: number, y: number, aim: number, held: number[], pressed: number[] = []) {
   const seq = sequence++;
   if (!send({ type: 'input', seq, moveX: x, moveY: y, aim, held, pressed })) return false;
-  world?.recordInput(seq, x, y, { aim, held: slotMask(held), pressed });
+  // 보낸 누름의 순번은 예측보다 먼저 적는다. 이 값이 기다리는 자리와 서버의 결과를 잇는다(settleQueuedPresses). 예측이 예외를 내 이 줄에 닿지
+  // 못하면, 다음에 같은 슬롯을 누를 때 앞 자리와 새 자리가 같은 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, 8c12dd8).
   for (const slot of pressed) pressSequence[slot] = seq;
+  world?.recordInput(seq, x, y, { aim, held: slotMask(held), pressed });
   return true;
 }
 function status(text: string, connected = false) { $('connection').innerHTML = `<i class="${connected ? 'online' : ''}"></i> ${escape(text)}`; }
@@ -511,8 +517,8 @@ function renderToast() {
 }
 function clearInput() {
   keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
-  // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치운다. 남겨 두면 나중에 같은 슬롯을 누를 때 그 누름의 순번을 가져가
-  // 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a).
+  // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치우고 막힌 소리를 낸다(forgetUnsent). 남겨 두면 나중에 같은 슬롯을 누를 때
+  // 그 누름의 순번을 가져가 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a).
   forgetUnsent();
   // 조이스틱과 기술 버튼을 쥔 손가락은 비우지 않는다. 포인터를 잡아 두므로 뗀 것은 늘 알 수 있다.
   // 비우면 움직이지 않는 손가락은 새 이벤트가 오지 않아 되살릴 길이 없다. 누르고 있던 이동 키는 자동 반복으로 되살아난다.
@@ -1253,7 +1259,7 @@ function sendControl() {
   world.control = { x, y, aim };
   // 연결이 끊긴 동안(재접속 중) 보내지 못한 누름은 서버에 닿지 않고 사라진다. 그 누름은 여기서 막힌 소리를 낸다. 누른 순간에 연결을 보고 냈을
   // 때는, 새 연결이 막 열리는 사이(33ms 안)에 누른 누름이 막힌 소리를 내고도 실려 가 기술이 나갔다(PR #42 리뷰 c1d5077·fc340bd).
-  if (!sendInput(x, y, aim, heldSlots(), pressed)) forgetUnsent(undefined, true);
+  if (!sendInput(x, y, aim, heldSlots(), pressed)) forgetUnsent();
 }
 // 입력은 서버의 틱과 같은 빠르기(초당 30번)로 보낸다. 클라이언트 예측이 보낸 입력 하나를 한 틱으로 치기 때문이다.
 // setInterval(…, 1000 / 30)은 브라우저가 33ms로 내려 초당 30.3번이 되고 예측이 조금씩 앞서므로, 보낼 시각을 1/30초씩 더해 정한다.
