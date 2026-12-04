@@ -887,8 +887,18 @@ public sealed partial class Match
 
     // 누름 하나의 결과를 적는다. 화면은 누른 순간에 결과를 알 수 없는 누름(앞 기술 뒤에서 기다리는 누름 등)의 소리를 이것으로 고른다.
     // 기간이 지난 것과 상한을 넘는 오래된 것은 여기서 지운다.
+    // 한 입력의 같은 슬롯에는 결과를 하나만 적는다. 쥐고 기다리는 누름에 같은 입력의 누름이 두 번 합쳐지면(pressed에 같은 슬롯이 둘,
+    // 그 슬롯을 쥔 채 보냄) replaced가 두 번 적혀, 상한을 채워 다른 누름의 결과를 1초보다 먼저 밀어냈다(PR #42 리뷰, 8c12dd8).
     private void RecordPress(Player player, int slot, long sequence, string result)
     {
+        for (int i = 0; i < player.PressOutcomes.Count; i++)
+        {
+            PressOutcome recorded = player.PressOutcomes[i];
+            if (recorded.Sequence == sequence && recorded.Slot == slot)
+            {
+                return;
+            }
+        }
         player.PressOutcomes.Add(new PressOutcome(sequence, slot, result, Tick));
         while (player.PressOutcomes.Count > MaxPressOutcomes || player.PressOutcomes[0].Tick <= Tick - PressOutcomeTicks)
         {
