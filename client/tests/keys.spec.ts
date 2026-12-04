@@ -527,8 +527,8 @@ test('every place that shows keys shows the keys as moved, including the welcome
   await expect(guide).toContainText('IASM으로 걷습니다');
   await expect(page.locator('#skill-bar kbd')).toHaveText(['좌클릭 / 1', 'E / 2', 'N / 3', 'Shift / 4']);
   await expect(page.locator('#controls')).toHaveText('IASM 이동 · 좌클릭 타격 · E 받아치기 · N 잡기 · Shift 자유 슬롯 · D 지도');
-  // 화면 읽기 프로그램에 읽어 줄 글(#tutorial-live)은 키 이름을 글자 그대로 읽는다. 키 이름은 escape한 HTML이라, 안내 상자의 HTML에서 태그만
-  // 지웠을 때는 '가 "&#39;"로 남았다(PR #45 셋째 리뷰 3). 오른쪽으로 걷기를 '(Quote)로 옮겨 본다.
+  // 화면 읽기 프로그램에 읽어 줄 글(#tutorial-live)은 키 이름을 글자 그대로 읽는다. 걷는 키는 조작 안내처럼 moveText로 쓴다. 오른쪽으로 걷기를
+  // '(Quote. escape하면 &#39;)로 옮겨 본다. 받아치기 단계의 키 이름은 아래에서 본다.
   const live = page.locator('#tutorial-live');
   await expect(live).toContainText('IASM으로 걷습니다');
   await openKeys(page);
@@ -553,6 +553,13 @@ test('every place that shows keys shows the keys as moved, including the welcome
     return data;
   };
   await expect(guide).toContainText('타격 예고 → 받아치기 E / 2');
+  // 받아치기 단계의 읽어 줄 글은 안내 HTML에서 태그를 지우고 엔티티를 글자로 되돌린 글이다. 2번 칸의 둘째 키를 '로 옮긴다(오른쪽으로 걷기의 '와
+  // 맞바뀐다). 태그만 지웠을 때는 '를 "&#39;"로, AZERTY의 &를 "&amp;"로 읽었다(PR #45 셋째 리뷰 3).
+  await openKeys(page);
+  await rebind(page, 'slot2', 1, 'Quote');
+  await closeKeys(page);
+  await expect(guide).toContainText("타격 예고 → 받아치기 E / '");
+  await expect(live).toContainText("받아치기 E / '");
   expect(errors).toEqual([]);
 });
 
