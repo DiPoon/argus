@@ -655,6 +655,13 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await cell(page, 'map', 1).click({ button: 'right' });
   await expect(cell(page, 'map', 1)).toHaveText('우클릭');
   await expect(cell(page, 'slot2', 0)).toHaveText('없음');
+  // 붙인 버튼을 뗀 뒤에 click만 오는 누름(keydown·mousedown이 없다. 화면 읽기 프로그램의 누름)은 고르기를 시작한다. 다음 keydown·mousedown까지
+  // 삼켰을 때는 키를 붙인 뒤 다른 상자를 처음 누를 때 아무 일도 없었다(PR #45 셋째 리뷰 6). 우클릭은 뗄 때 키 상자에 click이 오지 않아, 뗀 것
+  // (mouseup)으로만 삼키기가 풀린다. 좌클릭은 뗄 때 오는 click을 삼키며 풀린다. 붙인 키를 뗀 뒤는 아래에서 본다.
+  await cell(page, 'down', 1).dispatchEvent('click');
+  await expect(cell(page, 'down', 1)).toHaveText('키를 누르세요');
+  await page.keyboard.press('Escape');
+  await expect(cell(page, 'down', 1)).toHaveText('↓');
   // 다른 곳을 누르면 고르기를 그만두고 아무것도 바꾸지 않는다(그 누름을 좌클릭으로 고르지 않는다).
   await cell(page, 'slot3', 0).click();
   await page.locator('.key-help').click();
@@ -665,12 +672,6 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await cell(page, 'slot2', 0).click();
   await expect(cell(page, 'slot2', 0)).toHaveText('좌클릭');
   await expect(cell(page, 'slot1', 0)).toHaveText('없음');
-  // 붙인 버튼을 뗀 뒤에 click만 오는 누름(keydown·mousedown이 없다. 화면 읽기 프로그램의 누름)은 고르기를 시작한다. 다음 keydown·mousedown까지
-  // 삼켰을 때는 키를 붙인 뒤 다른 상자를 처음 누를 때 아무 일도 없었다(PR #45 셋째 리뷰 6). 붙인 키를 뗀 뒤는 아래에서 본다.
-  await cell(page, 'down', 1).dispatchEvent('click');
-  await expect(cell(page, 'down', 1)).toHaveText('키를 누르세요');
-  await page.keyboard.press('Escape');
-  await expect(cell(page, 'down', 1)).toHaveText('↓');
   // 키 상자를 더블클릭하면 고르기를 시작할 뿐이다. 둘째 누름을 좌클릭으로 붙이지 않는다. 붙였을 때는 좌클릭을 쓰던 칸과 말없이 맞바뀌었다
   // (PR #45 셋째 리뷰 4).
   await cell(page, 'down', 0).dblclick();
