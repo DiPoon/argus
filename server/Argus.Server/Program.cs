@@ -34,8 +34,8 @@ internal static class Program
         app.MapGet("/health", Health);
         app.MapPost("/api/rooms", CreateRoom).RequireRateLimiting("entry");
         app.MapPost("/api/rooms/{code}/join", JoinRoom).RequireRateLimiting("entry");
-        // 연결 없이 나가기를 알린다. 방을 만들거나 자리를 차지하지 않으므로 분대 상태 조회와 같은 한도를 쓴다.
-        app.MapPost("/api/rooms/{code}/leave", LeaveRoom).RequireRateLimiting("squad");
+        // 연결 없이 나가기를 알린다. 방을 만들거나 자리를 차지하지 않으므로 참가 제한을 먹지 않는다. 분대 상태 조회와도 따로 센다(정책 leave).
+        app.MapPost("/api/rooms/{code}/leave", LeaveRoom).RequireRateLimiting("leave");
         // 분대 주소(이슈 #46). 들어가기는 방 만들기·참가와 같은 제한을 받고, 로비가 되풀이해 묻는 상태는 따로 센다.
         app.MapPost("/api/squads/status", GetSquadStatus).RequireRateLimiting("squad");
         app.MapPost("/api/squads/enter", EnterSquad).RequireRateLimiting("entry");
@@ -85,6 +85,10 @@ internal static class Program
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy("entry", context => GetEntryPartition(context, entriesPerMinute));
         options.AddPolicy("squad", context => GetSquadPartition(context, SquadLimits.ChecksPerMinute(entriesPerMinute)));
+        // 나가기는 분대 상태 조회와 같은 수를 받지만 따로 센다. 같이 세면 한 공인 주소 뒤에 로비가 열 개쯤 열려 있을 때(통신사 CGNAT 뒤의 휴대폰,
+        // 한 집의 여러 탭) 5초마다의 상태 조회가 한도를 채워, 그동안 누른 나가기가 429로 버려졌다(PR #48 6차 리뷰 2). 클라이언트는 그 실패를 모르고,
+        // 그 작전은 재접속 유예 동안 있는 대원 하나로 남는다. 나가기는 토큰이 맞아야만 효과가 있어 남용할 여지가 작다.
+        options.AddPolicy("leave", context => GetSquadPartition(context, SquadLimits.ChecksPerMinute(entriesPerMinute)));
     }
 
     // 방 만들기와 참가를 합쳐 한 주소에서 1분에 받는 횟수다. 같은 기계(127.0.0.1)와 사설망도 센다. 같은 기계의 역방향 프록시

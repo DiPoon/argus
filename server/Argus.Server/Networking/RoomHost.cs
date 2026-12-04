@@ -418,7 +418,9 @@ public sealed class RoomHost : BackgroundService
     // 방이 사라지면 그 방을 가리키던 값도 지운다(ForgetSquad). 그래서 진행 중인 작전이 없는 분대에 대해서는 아무것도 쥐지 않는다.
     private readonly ConcurrentDictionary<string, Room> _squads = new ConcurrentDictionary<string, Room>();
     // 같은 분대의 작전 요청을 한 줄로 세우는 잠금이다. 둘이 거의 함께 눌러도 분대의 작전은 하나만 생긴다.
-    // 분대마다 잠금을 만들어 두면 쉬는 분대의 값이 남으므로, 정해 둔 수의 잠금을 분대의 값으로 나눠 쓴다.
+    // 분대마다 잠금을 만들어 두면 쉬는 분대의 값이 남으므로, 정해 둔 수의 잠금을 분대의 값으로 나눠 쓴다. 그래서 다른 분대의 새 작전을 대개
+    // 기다리지 않지만, 해시가 같은 잠금에 걸린 분대끼리는 한쪽이 새 방의 맵을 만들고 기록 파일을 여는 동안(최악 십수 ms) 다른 쪽의 들어가기와
+    // 그 분대의 방에 방 코드로 들어오는 참가가 기다린다(PR #48 6차 리뷰 3). 64개로 나누면 동시에 새 작전을 여는 분대가 몇 안 되는 한 드물다.
     // 잠금 차례: 분대 잠금 → (방 잠금 | 생성 잠금). 방 잠금이나 생성 잠금을 쥔 채 분대 잠금을 잡는 길은 없다.
     private readonly object[] _squadGates = CreateSquadGates(64);
 
