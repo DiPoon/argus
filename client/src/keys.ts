@@ -106,7 +106,7 @@ export function parseBindings(saved: string | null): Bindings {
 // 입력의 이름이다. 글쇠는 그 사람 자판의 글자로 보인다(layout: navigator.keyboard.getLayoutMap()의 결과, KeyboardEvent.code → 글자).
 // AZERTY 자판이면 KeyQ가 A로, KeyW가 Z로 보인다. 그 함수가 없는 브라우저(Firefox·Safari)나 안전하지 않은 주소(사설 주소의 http)에서는
 // 자리 이름(미국 자판의 글자)으로 보인다. 글쇠가 아닌 키는 정해 둔 이름이다.
-export type LayoutMap = { get(code: string): string | undefined };
+export type LayoutMap = { get(code: string): string | undefined; forEach(callback: (typed: string, code: string) => void): void };
 const named: Record<string, string> = {
   Mouse0: '좌클릭', Mouse1: '휠 클릭', Mouse2: '우클릭', Mouse3: '마우스4', Mouse4: '마우스5',
   Space: 'Space', Shift: 'Shift', Enter: 'Enter', Insert: 'Insert', Home: 'Home', End: 'End',
@@ -120,16 +120,27 @@ const positions: Record<string, string> = {
   Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Backquote: '`',
   Comma: ',', Period: '.', Slash: '/', IntlBackslash: '<>', IntlRo: 'Ro', IntlYen: '¥',
 };
+// 자판이 준 글자를 키캡처럼 대문자로 보인다. 대문자는 로케일을 타지 않게 바꾼다(터키어 환경에서 미국 자판의 i가 İ가 되지 않게, PR #45 재리뷰 5).
+// 그대로 두는 글자: 숫자 줄의 글자(AZERTY의 é·è·ç·à)는 키캡에도 소문자다. 대문자가 한 글자가 아니면(독일 자판의 ß가 SS) 원래 글자다.
+// 그 자판의 다른 키와 대문자가 같아지는 글자(그리스어 자판의 ς·σ가 둘 다 Σ, 터키어 Q 자판의 ı·i가 둘 다 I)는 두 키 모두 자판이 준 글자 그대로
+// 둔다. 두 키가 같은 이름이면 다른 동작에 붙였을 때 가릴 수 없다(셋째 리뷰 2). 터키어 키캡은 ı 자리가 I, i 자리가 İ라, 한쪽만 I로 바꾸면 다른
+// 키를 가리킨다. 그리스어·러시아어·독일어 자판의 다른 글자(Σ, Й, Ü)는 키캡처럼 대문자다.
+function keycap(input: string, typed: string, layout: LayoutMap) {
+  if (/^Digit[0-9]$/.test(input)) return typed;
+  const upper = typed.toUpperCase();
+  if ([...upper].length !== 1) return typed;
+  let shared = false;
+  layout.forEach((other, code) => {
+    if (code !== input && other !== typed && other.toUpperCase() === upper) shared = true;
+  });
+  return shared ? typed : upper;
+}
 export function inputLabel(input: string, layout?: LayoutMap): string {
   if (named[input]) return named[input];
   if (/^Numpad[0-9]$/.test(input)) return `Num ${input.slice(6)}`;
-  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다. 대문자는 로케일을 타지 않게 바꾸고(터키어 환경의 i가 İ가 되지
-  // 않게), 바꾼 것이 한 글자가 아니면 원래 글자를 쓴다(독일 자판의 ß가 SS가 되지 않게, PR #45 재리뷰 5).
+  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다.
   const typed = layout?.get(input);
-  if (typed && [...typed].length === 1 && typed.trim()) {
-    const upper = typed.toUpperCase();
-    return [...upper].length === 1 ? upper : typed;
-  }
+  if (layout && typed && [...typed].length === 1 && typed.trim()) return keycap(input, typed, layout);
   if (/^Key[A-Z]$/.test(input)) return input.slice(3);
   if (/^Digit[0-9]$/.test(input)) return input.slice(5);
   return positions[input] ?? input;
@@ -138,10 +149,11 @@ export function inputLabel(input: string, layout?: LayoutMap): string {
 // 키 이름 뒤에 붙는 조사 "로/으로"다. 이름을 읽은 소리의 끝 받침으로 고른다. 받침이 없거나 ㄹ이면 "로", 그 밖의 받침이면 "으로"다
 // (좌클릭으로, 키 없음으로, Space로, M으로, 3으로). "로"로 박아 두었을 때 "우클릭로", "키 없음로"가 됐다(PR #45 재리뷰 4).
 // 글자로 끝나지 않는 이름(기호, 화살표)은 "로"로 둔다.
-// 여러 이름을 이은 글("좌클릭·E·N")도 받으므로 마지막 낱말을 본다.
+// 여러 이름을 이은 글("좌클릭·E·N")도 받으므로 마지막 낱말을 본다. 낱말은 ·와 빈칸으로만 나눈다. /는 키 이름(Slash 키, 슬래시로)이라,
+// 구분자로 두었을 때 "/"를 지우고 그 앞 이름으로 골라 "우클릭·/으로"가 됐다(셋째 리뷰 7).
 const roWords: Record<string, string> = { Home: '으로', PgUp: '으로', PgDn: '으로', '.': '으로' };
 export function ro(text: string): string {
-  const label = text.split(/[·\s/]/).filter(Boolean).at(-1) ?? text;
+  const label = text.split(/[·\s]/).filter(Boolean).at(-1) ?? text;
   if (roWords[label]) return roWords[label];
   const last = [...label].at(-1) ?? '';
   const code = last.charCodeAt(0);

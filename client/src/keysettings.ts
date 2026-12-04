@@ -43,9 +43,13 @@ export class KeySettings {
   private layout: LayoutMap | undefined;
   private readonly dialog: HTMLDialogElement;
   private readonly cells: HTMLButtonElement[] = [];
-  // 방금 키를 붙였다. 그 키를 누른 동작이 키 상자의 click으로 이어지면(Space를 뗄 때, 마우스 버튼을 뗄 때) 고르기가 다시 시작되므로, 다음
-  // keydown·mousedown 전에 오는 click은 어느 상자의 것이든 삼킨다. 포커스가 다른 상자에 남는 브라우저에서는 그 상자에서 click이 난다(리뷰 1).
+  // 방금 키를 붙였다. 그 키를 누른 동작이 키 상자의 click으로 이어지면(Space를 뗄 때, 마우스 버튼을 뗄 때) 고르기가 다시 시작되므로, 그 click은
+  // 어느 상자의 것이든 삼킨다. 포커스가 다른 상자에 남는 브라우저에서는 그 상자에서 click이 난다(리뷰 1). 삼키는 것은 붙인 입력(swallowRelease)을
+  // 뗄 때까지다. 뗀 동작의 click은 같은 차례에 바로 이어 오므로, 뗀 뒤 한 차례(setTimeout 0) 뒤에 푼다. 다음 keydown·mousedown이 와도 푼다.
+  // 다음 누름이 올 때까지 두었을 때는 keydown·mousedown 없이 click만 보내는 누름(화면 읽기 프로그램)이 한 번 삼켜졌다(PR #45 셋째 리뷰 6).
   private swallowClick = false;
+  private swallowRelease = '';
+  private swallowTurn = 0;
   // 고르는 중에 누른 Shift다. Shift+Tab으로 고르기를 그만두려는 사람에게 Shift가 먼저 붙지 않도록, 다른 키 없이 Shift를 뗐을 때 붙인다(리뷰 8).
   private pendingShift = false;
   // 고르는 중에 누르기 시작한 휠 클릭·옆 버튼이다. 그 누름이 고르기를 끝내도(상자 밖을 누름) 뗄 때의 기본 동작까지 막는다(리뷰 2).
@@ -83,6 +87,8 @@ export class KeySettings {
     window.addEventListener('keyup', event => { if (this.dialog.open) this.keyup(event); }, { capture: true });
     this.dialog.addEventListener('close', () => { this.stopCapture(); this.onClose(); });
     this.dialog.addEventListener('mousedown', event => this.mousedown(event));
+    // 붙인 마우스 버튼을 뗐다. 설정 화면 밖에서 떼도 받도록 창에서 받는다.
+    window.addEventListener('mouseup', event => { if (this.dialog.open) this.released(mouseInput(event.button)); }, { capture: true });
     // 키 상자 위의 우클릭은 메뉴 대신 우클릭으로 고른다.
     this.dialog.addEventListener('contextmenu', event => { if ((event.target as Element).closest('.key-cell')) event.preventDefault(); });
     // 옆 버튼(뒤로·앞으로)은 브라우저가 페이지를 떠나는 데 쓰고, 가운데 버튼은 자동 스크롤과 링크 새 탭에 쓴다. 고르는 중에 누르기 시작했거나
@@ -195,7 +201,7 @@ export class KeySettings {
     const old = before[target.action][target.index];
     this.capturing = undefined;
     this.pendingShift = false;
-    this.swallowClick = true;
+    this.swallowUntilReleased(input);
     this.set(assign(before, target.action, target.index, input));
     const moved = from && from !== target.action ? ` · ${actionNames[from]}: ${old ? this.label(old) : '없음'}(맞바꿈)` : '';
     this.say(`${actionNames[target.action]}: ${this.label(input)}${moved}`);
@@ -225,7 +231,7 @@ export class KeySettings {
     // Delete와 Backspace는 그 상자를 비운다. macOS 자판의 delete(⌫)는 code가 Backspace라, Delete만 받으면 맥에서는 비우려다 Backspace가 붙었다(리뷰 3).
     if (event.code === 'Delete' || event.code === 'Backspace') {
       this.capturing = undefined;
-      this.swallowClick = true;
+      this.swallowUntilReleased(keyInput(event.code));
       this.set(clearAt(this.bindings, target.action, target.index));
       this.say(`${actionNames[target.action]} ${places[target.index]} 키를 비웠습니다.`);
       return;
@@ -234,9 +240,25 @@ export class KeySettings {
   }
 
   private keyup(event: KeyboardEvent) {
+    this.released(keyInput(event.code));
     if (!this.capturing || !this.pendingShift || !shiftCodes.includes(event.code)) return;
     event.preventDefault();
     this.choose('Shift');
+    // Shift는 뗄 때 붙였으므로 이어지는 click이 없다.
+    this.released('Shift');
+  }
+
+  // 붙인 입력을 뗄 때까지 키 상자의 click을 삼킨다(swallowClick).
+  private swallowUntilReleased(input: string) {
+    this.swallowClick = true;
+    this.swallowRelease = input;
+    this.swallowTurn += 1;
+  }
+  // 그 입력을 뗐다. 붙인 입력이면 이어지는 click(같은 차례에 온다)이 지난 뒤에 삼키기를 푼다. 그 사이 다른 입력을 붙였으면 두고 간다.
+  private released(input: string) {
+    if (!this.swallowClick || input !== this.swallowRelease) return;
+    const turn = this.swallowTurn;
+    setTimeout(() => { if (this.swallowTurn === turn) this.swallowClick = false; }, 0);
   }
 
   // 고르는 중에 그 상자 위에서 누른 마우스 버튼을 붙인다. 다른 곳을 누르면 고르기를 그만두고 그 누름은 그대로 둔다(닫기, 기본값 버튼).
@@ -246,6 +268,9 @@ export class KeySettings {
     if (!target) return;
     if (!target.cell.contains(event.target as Node)) { this.stopCapture(); return; }
     event.preventDefault();
+    // 고르기를 시작한 클릭에 이어 누른 좌클릭(더블클릭의 둘째 누름)은 붙이지 않는다. 버릇처럼 키 상자를 더블클릭하면 좌클릭이 그 자리에 붙어 1번 칸과
+    // 맞바뀌었다(PR #45 셋째 리뷰 4). 좌클릭을 고르려면 잠시 뒤 한 번 더 누른다. 그 누름의 click은 고르기를 다시 시작할 뿐이다.
+    if (event.button === 0 && event.detail > 1) return;
     this.pendingShift = false;
     if (mouseButtonOf(mouseInput(event.button)) < 0) { this.say('이 마우스 버튼은 고를 수 없습니다.', true); return; }
     this.choose(mouseInput(event.button));

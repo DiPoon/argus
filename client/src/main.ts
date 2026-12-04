@@ -354,8 +354,13 @@ function pressSlot(slot: number) {
 // 앞의 시전에 다 쓴 키도 여기에 든다(spendSlot). 같은 슬롯을 다른 입력으로 새로 눌렀을 때, 시전이 끝난 뒤에도 누르고 있던 키다.
 const staleKeys = new Set<string>();
 // 사망 등으로 살아 있는 상태를 벗어날 때 부른다. 마우스는 syncButtons가 새로 눌린 버튼만 받으므로 비우기만 하면 된다.
+// 기술 칸에 붙은 버튼만 비운다. 이동에 붙인 버튼은 키보드의 이동 키처럼 쥐고 있으면 다시 투입한 뒤에도 걷는다. 모두 비웠을 때는 쥔 버튼의 비트가
+// pointerButtons에 남아 새 누름도 생기지 않아, 쥔 채 다시 투입하면 걷지 않았다(PR #45 셋째 리뷰 5).
 function releaseSkills() {
-  mouseButtons.clear(); pressedSinceSend = []; releaseTouchSkills();
+  for (const button of [...mouseButtons]) {
+    if (slotOf(keySettings.actionOf(mouseInput(button))) > 0) mouseButtons.delete(button);
+  }
+  pressedSinceSend = []; releaseTouchSkills();
   for (const code of keys) if (slotFromCode(code) > 0) staleKeys.add(code);
 }
 // 버튼을 겹쳐 누르거나 뗄 때 브라우저는 pointerdown·pointerup 대신 pointermove로만 알린다.
@@ -733,7 +738,13 @@ const tutorialDrills = 3;
 // 터치 화면은 자리가 좁아(가장 좁은 가로 화면에서 폭 180px 안팎) 줄을 줄인다.
 // html은 안내 상자에 그릴 글, say는 화면 읽기 프로그램에 읽어 줄 글이다. say에는 0.1초마다 바뀌는 수(투입 초읽기, 탈출 초, 보급 대기 초)를
 // 넣지 않는다. 안내 상자를 live 영역으로 두었을 때 스냅샷마다 다시 읽혔다(PR #41 리뷰 4).
-const plain = (html: string) => html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+// 안내 상자의 HTML을 읽을 글로 바꾼다. 태그를 지우고 엔티티를 글자로 되돌린다. 키 이름은 escape한 HTML이라, 태그만 지웠을 때는 AZERTY의 &(숫자 1
+// 자리)를 "&amp;"로, '를 "&#39;"로 읽었다(PR #45 셋째 리뷰 3). template의 내용은 문서에 붙지 않아 그림을 불러오거나 스크립트를 돌리지 않는다.
+const plain = (html: string) => {
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  return (box.content.textContent ?? '').replace(/\s+/g, ' ').trim();
+};
 function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
   const kills = s.players.reduce((sum, member) => sum + member.kills, 0);
   // 막 체력을 잃었으면 그 까닭을 보인다. 받아치기 단계에서는 늘 있는 손해 줄을 이 줄로 바꾸고, 다른 단계에서는 덧붙인다. 덧붙이는 단계는
@@ -1038,6 +1049,15 @@ function forgetShiftUnlessHeld(event: KeyboardEvent) {
   if (event.shiftKey) return;
   for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
 }
+// 작전 중 마우스로 누른 버튼·링크에는 포커스를 남기지 않는다. Chromium·Firefox(Windows·리눅스)는 누른 버튼에 포커스를 남기고, 포커스가 버튼에
+// 있으면 Enter는 그 버튼을 누르는 키다(keydown). Enter를 동작에 붙인 사람이 "버그 제보"나 "초대 링크 복사"를 마우스로 누른 뒤 Enter로 싸우면
+// 타격 대신 그 버튼이 되풀이됐다(PR #45 셋째 리뷰 1). 키보드로 누른 click은 detail이 0이라 Tab으로 버튼에 간 사람의 Enter는 그대로다.
+// 버튼이 포커스를 다른 곳(입력란)으로 옮겼으면 두고, 키 설정 화면이 열린 동안(고르는 키 상자에 포커스를 준다)도 둔다. 닫을 때 따로 뺀다(onClose).
+document.addEventListener('click', event => {
+  if (!guest || keySettings.isOpen || event.detail === 0 || !(event.target instanceof Element)) return;
+  const pressed = event.target.closest('button, a[href]');
+  if (pressed instanceof HTMLElement && document.activeElement === pressed) pressed.blur();
+});
 // NumLock을 켠 Windows에서 Shift를 쥔 채 숫자판 키를 누르면, Windows가 그 키 앞뒤로 Shift를 뗐다 누른 것처럼 끼워 넣는다. 숫자판 키는 숫자 대신
 // 방향(ArrowUp 등)으로 오고 그때 shiftKey는 거짓이다. 그 숫자판 키를 뗀 직후에 오는 Shift keydown은 새 누름이 아니라 쥐고 있던 Shift다(재리뷰 1).
 // 다른 운영체제(리눅스)는 Shift를 뗐다 누른 것처럼 보내지 않고 숫자판 키의 shiftKey가 참이라 여기에 걸리지 않는다.
