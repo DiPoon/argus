@@ -366,7 +366,9 @@ test('without the clipboard API the link is copied through a selection, and a co
   const link = linkTo(baseURL, code);
   const copied = () => page.evaluate(() => (window as unknown as { copied: string[] }).copied);
   const button = page.getByRole('button', { name: /초대 링크 복사/ });
-  await button.click();
+  // 키보드로 버튼에 가서 누른다(Tab으로 간 것처럼 포커스를 주고 Enter). 복사한 뒤 커서가 그 버튼으로 돌아와야 하는 사람이다.
+  await button.focus();
+  await page.keyboard.press('Enter');
   // 주소 전체를 골라 복사했다. 입력란은 읽기 전용이고 글자가 16px이다. 고른 범위도 주소 전체로 정했다.
   const entry = `읽기 전용:16px:${link}`;
   await expect.poll(copied).toEqual([entry]);
@@ -375,10 +377,14 @@ test('without the clipboard API the link is copied through a selection, and a co
   // 쓰고 난 입력란은 남지 않고, 커서는 누른 버튼으로 돌아온다.
   expect(await page.locator('textarea').count()).toBe(0);
   await expect(button).toBeFocused();
-  // 클립보드에 쓸 권한이 없어 실패했을 때도 같은 방법으로 복사한다.
+  // 클립보드에 쓸 권한이 없어 실패했을 때도 같은 방법으로 복사한다. 이번에는 마우스로 누른다. 작전 중 마우스로 누른 버튼에는 포커스를 남기지
+  // 않는다(Enter를 동작에 붙인 사람의 Enter가 그 버튼을 되풀이했다, PR #45 셋째 리뷰 1). 복사한 입력란에도 커서가 남지 않는다.
   await page.evaluate(() => { (window as unknown as { clipboardRejects: boolean }).clipboardRejects = true; });
   await button.click();
   await expect.poll(copied).toEqual([entry, entry]);
+  expect(await page.locator('textarea').count()).toBe(0);
+  await expect(button).not.toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
   // 그것도 안 되면 방 코드를 보인다. 긴 주소는 알림에 띄워도 옮겨 적을 수 없다.
   await page.evaluate(() => { (window as unknown as { copyWorks: boolean }).copyWorks = false; });
   await button.click();
