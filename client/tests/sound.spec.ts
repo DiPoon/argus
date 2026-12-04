@@ -693,6 +693,18 @@ test('the volume slider takes the arrow keys only while it has the focus, and le
   await page.mouse.move(box.x + box.width / 2, box.y + 200);
   await page.mouse.up();
   await expect(slider).not.toBeFocused();
+  // →를 쥐고 걷는 중에 막대를 마우스로 누르고 있다(끄는 중이라 포커스가 막대에 있다). 쥐고 있던 →의 자동 반복은 대원의 키라 막대는 그대로다.
+  // 막대로 넘겼을 때는 반복마다 크기가 5씩 올랐다(PR #42 리뷰, db998fb).
+  await page.keyboard.down('ArrowRight');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(slider).toBeFocused();
+  const dragged = await slider.inputValue();
+  for (let i = 0; i < 4; i++) await page.keyboard.down('ArrowRight');
+  await expect(slider).toHaveValue(dragged);
+  await page.mouse.up();
+  await page.keyboard.up('ArrowRight');
+  await expect(slider).not.toBeFocused();
   await slider.fill(clicked);
   // 키보드로(소리 버튼에서 Tab으로) 막대에 다시 오면 방향키는 막대를 움직인다(PR #42 리뷰 6).
   await page.locator('#sound-toggle').focus();
@@ -758,7 +770,7 @@ test('the volume slider takes the arrow keys only while it has the focus, and le
   await slider.fill('30');
 });
 
-test('turning the sound off while the audio device is still starting leaves it stopped', async ({ page }) => {
+test('turning the sound off while the audio device is still starting leaves it stopped, and back on before it stops leaves it running', async ({ page }) => {
   // 첫 누름이 소리 버튼이면 그 누름의 pointerdown에서 장치를 만들어 켜기 시작하고, click에서 끈다. 그때 장치는 아직 켜지는 중(suspended)이다.
   // running일 때만 멈추면 곧이어 켜진 장치가 작전 내내 돌았다(PR #42 리뷰, c1d5077). 가짜 장치는 켜기에 30ms 걸린다.
   await recordAudio(page);
@@ -769,7 +781,17 @@ test('turning the sound off while the audio device is still starting leaves it s
   const log = await audioLog(page);
   expect(log.contexts).toBe(1);
   expect(log.suspends).toBeGreaterThan(0);
-  expect(await page.evaluate(() => (window as unknown as { audioLog: { context: { state: string } } }).audioLog.context.state)).toBe('suspended');
+  const state = () => page.evaluate(() => (window as unknown as { audioLog: { context: { state: string } } }).audioLog.context.state);
+  expect(await state()).toBe('suspended');
+  // 다시 켠 뒤, 켜진 장치를 끈 바로 그 처리 안에서 다시 켰다. 앞서 건 suspend가 끝나기 전이라 장치는 아직 running으로 보인다(WebKit은 suspend가
+  // 끝나야 state가 바뀐다, 2026-12-05에 잼. 가짜 장치도 같다). 켜는 쪽이 마지막이므로 장치는 켜진 채 남는다. running이면 resume을 건너뛰었을 때는
+  // 곧이어 앞의 suspend가 끝나 버튼은 켬인데 장치가 멈춰 있었다(PR #42 리뷰, db998fb).
+  await page.locator('#sound-toggle').click();
+  await expect.poll(state).toBe('running');
+  await page.evaluate(() => { const toggle = document.getElementById('sound-toggle')!; toggle.click(); toggle.click(); });
+  await expect(page.locator('#sound-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await page.waitForTimeout(300);
+  expect(await state()).toBe('running');
 });
 
 test('a sound that throws does not stop the notices or the skill being held', async ({ page }) => {
