@@ -601,6 +601,45 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
+  // 쉬는 중에 3번을 눌러 바로 확인음이 났는데, 그 입력을 보내기 전에 창이 포커스를 잃었다(blur). 그 누름은 서버에 가지 않으므로 막힌 소리로
+  // 바로잡는다. 바로 낸 누름만 소리 없이 지웠을 때는 기술이 나가지 않았는데 확인음만 들렸다(PR #42 리뷰, 8c12dd8).
+  scene(2.5, () => ({ done: true }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentBlurred = pressesOf(3).length;
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3', key: '3' }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit3', key: '3' }));
+    window.dispatchEvent(new Event('blur'));
+  });
+  await expect.poll(async () => (await heardSince(start)).blocked).toBe(true);
+  expect((await heardSince(start)).confirmed).toEqual([700]);
+  expect(pressesOf(3)).toHaveLength(sentBlurred);
+  await settle();
+
+  // 앞 기술 중에 2번을 누른 바로 뒤, 그 입력을 보내기 전에 작전이 끝나는 스냅샷이 왔다. 끝난 뒤에는 서버가 누름을 받지 않으므로 보내지 못한
+  // 누름에도 막힌 소리를 내지 않는다. 그 틈(33ms)을 정해진 차례로 만들려고, 누른 처리 안에서 작전이 끝난 스냅샷을 연결에 바로 넣는다
+  // (liveSocket은 위 CONNECTING 장면에서 잡은 연결이다). 넣기 전에 서버의 스냅샷을 잡아 두어, 확인하는 동안 작전 중 스냅샷이 끝난 화면을
+  // 되돌리지 않게 한다(WebKit에서는 결과 상자를 보기 전에 다음 스냅샷이 되돌렸다). 놓아주면 다시 작전 중이다.
+  scene(2.5, () => ({}));
+  await page.waitForTimeout(400);
+  wire.holding = true;
+  await page.waitForTimeout(200);
+  start = (await audioLog(page)).sounds.length;
+  const endedNow = JSON.stringify({ ...wire.snapshot!, phase: 'ended', result: 'success' });
+  await page.evaluate(ended => {
+    const socket = (window as unknown as { liveSocket: WebSocket }).liveSocket;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', key: '2' }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit2', key: '2' }));
+    socket.dispatchEvent(new MessageEvent('message', { data: ended }));
+  }, endedNow);
+  await expect(page.locator('#result')).toBeVisible();
+  await page.waitForTimeout(300);
+  expect((await heardSince(start)).blocked).toBe(false);
+  wire.release();
+  await settle();
+  await expect(page.locator('#result')).toBeHidden();
+
   // 2번을 쥐고 기다리는 동안 작전이 끝났다. 기다리던 누름은 소리 없이 버린다(작전 종료 뒤에는 서버가 누름을 받지 않는다, PR #42 리뷰 f6aa71e).
   scene(2.5, pressed => (pressed(2).length === 0 ? {} : { waiting: [2] }));
   await page.waitForTimeout(400);
@@ -803,49 +842,56 @@ test('two tabs keep each other\'s sound settings, and a held key does not pile u
   // 탭 A에서 크기를 낮춘 뒤 먼저 열려 있던 탭 B에서 끄면 A의 크기가 남는다. 이 탭이 쥔 값으로 통째로 썼을 때는 크기가 되돌아갔다
   // (PR #42 리뷰, 572ee03).
   const context = await browser.newContext();
-  const a = await context.newPage();
-  const b = await context.newPage();
-  await recordAudio(a);
-  await recordAudio(b);
-  await a.goto(quietRoom);
-  await b.goto(quietRoom);
-  await a.locator('#sound-volume-top').fill('20');
-  await b.locator('#sound-toggle').click();
-  expect(await b.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .2 });
-  // 거꾸로 B가 끈 뒤 A가 크기를 고쳐도 꺼 둔 것이 남는다.
-  await a.locator('#sound-volume-top').fill('30');
-  expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .3 });
-  await b.locator('#sound-toggle').click();
-  expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: true, volume: .3 });
-  // 소리 장치가 켜지지 못하는 환경(켜기가 끝나지 않음)에서 키를 쥐고 있어도, 자동 반복마다 켜기를 다시 부르지 않는다(PR #42 리뷰, 572ee03).
-  await a.evaluate(() => { (window as unknown as { audioLog: AudioLog }).audioLog.stuck = true; });
-  await a.locator('.build-tag').click();
-  const resumes = (await audioLog(a)).resumes;
-  await a.keyboard.down('KeyW');
-  for (let i = 0; i < 10; i++) await a.keyboard.down('KeyW');
-  await a.keyboard.up('KeyW');
-  expect((await audioLog(a)).resumes).toBe(resumes + 1);
-  await context.close();
+  // 단언이 실패해도 컨텍스트를 닫는다. 남으면 워커가 끝날 때까지 그 페이지의 연결이 방을 붙잡아 둔다(PR #42 리뷰, 8c12dd8).
+  try {
+    const a = await context.newPage();
+    const b = await context.newPage();
+    await recordAudio(a);
+    await recordAudio(b);
+    await a.goto(quietRoom);
+    await b.goto(quietRoom);
+    await a.locator('#sound-volume-top').fill('20');
+    await b.locator('#sound-toggle').click();
+    expect(await b.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .2 });
+    // 거꾸로 B가 끈 뒤 A가 크기를 고쳐도 꺼 둔 것이 남는다.
+    await a.locator('#sound-volume-top').fill('30');
+    expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .3 });
+    await b.locator('#sound-toggle').click();
+    expect(await a.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: true, volume: .3 });
+    // 소리 장치가 켜지지 못하는 환경(켜기가 끝나지 않음)에서 키를 쥐고 있어도, 자동 반복마다 켜기를 다시 부르지 않는다(PR #42 리뷰, 572ee03).
+    await a.evaluate(() => { (window as unknown as { audioLog: AudioLog }).audioLog.stuck = true; });
+    await a.locator('.build-tag').click();
+    const resumes = (await audioLog(a)).resumes;
+    await a.keyboard.down('KeyW');
+    for (let i = 0; i < 10; i++) await a.keyboard.down('KeyW');
+    await a.keyboard.up('KeyW');
+    expect((await audioLog(a)).resumes).toBe(resumes + 1);
+  } finally {
+    await context.close();
+  }
 });
 
 test('a phone keeps the sound switch and volume in the menu drawer', async ({ browser }) => {
   // 터치 화면은 위쪽 줄(PC의 소리 조절)이 없다. ☰ 서랍의 아래쪽에서 끄고 켜고 크기를 고친다.
   const context = await browser.newContext({ viewport: { width: 533, height: 320 }, hasTouch: true, isMobile: true });
-  const page = await context.newPage();
-  await recordAudio(page);
-  await page.goto(quietRoom);
-  await expect(page.locator('#sound-toggle')).toBeHidden();
-  await page.locator('#create').click();
-  await expect(page.locator('#mission-state')).toHaveText('투입 대기');
-  await page.evaluate(() => document.fullscreenElement ? document.exitFullscreen() : undefined);
-  await page.locator('#touch-menu').click();
-  await page.locator('#sound-side').scrollIntoViewIfNeeded();
-  await expect(page.locator('#sound-side')).toBeVisible();
-  await page.locator('#sound-side').click();
-  await expect(page.locator('#sound-side')).toHaveText('소리 끔');
-  await page.locator('#sound-volume').fill('80');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .8 });
-  await context.close();
+  try {
+    const page = await context.newPage();
+    await recordAudio(page);
+    await page.goto(quietRoom);
+    await expect(page.locator('#sound-toggle')).toBeHidden();
+    await page.locator('#create').click();
+    await expect(page.locator('#mission-state')).toHaveText('투입 대기');
+    await page.evaluate(() => document.fullscreenElement ? document.exitFullscreen() : undefined);
+    await page.locator('#touch-menu').click();
+    await page.locator('#sound-side').scrollIntoViewIfNeeded();
+    await expect(page.locator('#sound-side')).toBeVisible();
+    await page.locator('#sound-side').click();
+    await expect(page.locator('#sound-side')).toHaveText('소리 끔');
+    await page.locator('#sound-volume').fill('80');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('argus-sound')!))).toEqual({ on: false, volume: .8 });
+  } finally {
+    await context.close();
+  }
 });
 
 test.describe('on a real audio device', () => {

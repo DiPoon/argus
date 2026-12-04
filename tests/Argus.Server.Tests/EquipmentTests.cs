@@ -494,6 +494,10 @@ internal static class EquipmentTests
         pad.Press(4);
         long merged = player.LastSequence;
         Equal(Outcome(player, merged, 4), "replaced");
+        // 같은 입력에 4번을 두 번 실어 쥔 채 보낸다(서드파티 클라이언트가 보낼 수 있음). 두 번 합쳐져도 그 입력의 결과는 하나다.
+        pad.Send(new int[] { 4 }, new int[] { 4, 4 });
+        long doubled = player.LastSequence;
+        Equal(Outcome(player, doubled, 4), "replaced");
         pad.RunUntilBusyLeft(4, 1);
         pad.Play(4, 0);
         Equal(Outcome(player, held, 4), "started");
