@@ -64,6 +64,11 @@ test('keys that the browser or the system takes are refused with a reason, and t
     shortcut('BracketLeft', false, true), shortcut('BracketRight', false, true), shortcut('Home', true, false)]).toEqual([true, true, true, true, true, true, true]);
   expect([shortcut('ArrowLeft', false, false), shortcut('ArrowUp', true, false), shortcut('BracketLeft', true, false), shortcut('KeyE', true, false),
     shortcut('KeyR', false, true), shortcut('Home', false, true)]).toEqual([false, false, false, false, false, false]);
+  // NumLock을 끈 숫자판 4·6·7은 code가 Numpad4·6·7인 채 key가 ArrowLeft·ArrowRight·Home이다. 브라우저는 방향키·Home으로 받아 단축키가 된다(다섯째 리뷰 1).
+  // NumLock을 켠 숫자판 4(key 4)는 아니다.
+  const numpad = (code: string, key: string, altKey: boolean, metaKey: boolean) => historyShortcut({ code, key, altKey, metaKey });
+  expect([numpad('Numpad4', 'ArrowLeft', true, false), numpad('Numpad6', 'ArrowRight', false, true), numpad('Numpad7', 'Home', true, false),
+    numpad('Numpad4', '4', true, false)]).toEqual([true, true, true, false]);
   for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Backspace', 'Backspace'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
     ['AltRight', 'Alt'], ['MetaLeft', 'Windows 키'], ['CapsLock', '켜고 끄는'], ['NumLock', '켜고 끄는'], ['Lang1', '입력기'], ['HangulMode', '입력기'],
     ['PrintScreen', '운영체제'], ['ContextMenu', '운영체제'], ['BrowserBack', '고를 수 없습니다'], ['MediaPlayPause', '고를 수 없습니다'], ['', '고를 수 없습니다']]) {
@@ -101,6 +106,9 @@ test('key names follow the keyboard layout where the browser tells it, and fall 
   expect(['KeyI', 'Quote', 'KeyE', 'Semicolon'].map(input => inputLabel(input, turkish))).toEqual(['ı', 'i', 'E', 'Ş']);
   const russian = new Map([['KeyQ', 'й'], ['BracketLeft', 'х'], ['Backquote', 'ё']]);
   expect(['KeyQ', 'BracketLeft', 'Backquote'].map(input => inputLabel(input, russian))).toEqual(['Й', 'Х', 'Ё']);
+  // 자판의 두 자리가 똑같은 글자를 주면 자리 이름이다. ISO 키보드에 미국 자판을 쓰면 IntlBackslash도 \를 주어 Backslash와 둘 다 \로 보였다(다섯째 리뷰 4).
+  const isoUs = new Map([['IntlBackslash', '\\'], ['Backslash', '\\'], ['KeyA', 'a']]);
+  expect(['IntlBackslash', 'Backslash', 'KeyA'].map(input => inputLabel(input, isoUs))).toEqual(['<>', '\\', 'A']);
   // 숫자 줄의 글자는 키캡에도 소문자라 그대로다. AZERTY의 숫자 줄이 É·È·Ç·À로 보였다(셋째 리뷰 2).
   const french = new Map([['Digit2', 'é'], ['Digit7', 'è'], ['Digit9', 'ç'], ['Digit0', 'à'], ['KeyQ', 'a']]);
   expect(['Digit2', 'Digit7', 'Digit9', 'Digit0', 'KeyQ'].map(input => inputLabel(input, french))).toEqual(['é', 'è', 'ç', 'à', 'A']);
@@ -117,6 +125,8 @@ test('key names take 로 or 으로 by the sound they end with', () => {
   expect(['/', '좌클릭·우클릭·/', 'Num /'].map(withRo)).toEqual(['/로', '좌클릭·우클릭·/로', 'Num /로']);
   // ¥(일본 자판의 IntlYen)는 "엔"이라 "으로"다(넷째 리뷰 5).
   expect(['¥', '좌클릭·우클릭·¥'].map(withRo)).toEqual(['¥으로', '좌클릭·우클릭·¥으로']);
+  // ;·:는 "세미콜론"·"콜론"이라 "으로"다(다섯째 리뷰 5).
+  expect([';', ':', '좌클릭·우클릭·;'].map(withRo)).toEqual([';으로', ':으로', '좌클릭·우클릭·;으로']);
 });
 
 // 아래는 화면과 서버로 보는 검사다.
@@ -269,6 +279,40 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   expect(me.player!.mana).toBe(19);
   await key('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
   await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
+  // 사람이 Shift를 숫자판 키보다 먼저 떼면 Windows는 숫자판 키를 뗄 때 Shift를 끼워 넣지 않는다. 숫자판 keydown 뒤에 온 Shift keyup이 기다리던 표시를
+  // 지워, 숫자판 키를 뗀 뒤 곧바로 누른 Shift는 새 누름(대시)이다. 표시를 지우지 않았을 때는 무시되고 다시 눌러야 하는 키가 됐다(PR #45 다섯째 리뷰 3).
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await key('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  await expect.poll(() => me.player?.mana).toBe(18);
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.evaluate(() => {
+    const send = (type: string, init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent(type, init));
+    send('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+    send('keydown', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    send('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+    send('keyup', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    send('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  });
+  await expect.poll(() => me.player?.mana).toBe(17);
+  expect(me.pressedCount(4)).toBe(7);
+  await key('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+  // 끼워 넣은 Shift keydown은 숫자판 keyup에 바로 붙어 온다. 숫자판 키를 뗀 지 30ms가 지나 누른 Shift는 새 누름이다(다섯째 리뷰 3).
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await key('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  await expect.poll(() => me.player?.mana).toBe(16);
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.evaluate(async () => {
+    const send = (type: string, init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent(type, init));
+    send('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+    send('keydown', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    send('keyup', { code: 'Numpad8', key: 'ArrowUp', modifierNumLock: true });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    send('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  });
+  await expect.poll(() => me.player?.mana).toBe(15);
+  expect(me.pressedCount(4)).toBe(9);
+  await key('keyup', { code: 'ShiftLeft', key: 'Shift', shiftKey: false });
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
   expect(me.errors).toEqual([]);
 });
 
@@ -353,6 +397,7 @@ test('a mouse button pressed on the map before landing does not cast after landi
 });
 
 test('a mouse button moved onto walking walks again when held through a fall and a new landing, and a held skill button has to be pressed again', async ({ page }) => {
+  // 입력을 비운 뒤(창이 포커스를 잃음)와 키 설정 화면을 닫은 뒤도 본다(다섯째 리뷰 2).
   // 이동에 붙인 버튼은 키보드의 이동 키처럼 쥐고 있으면 다시 걷는다. 쓰러질 때 마우스 버튼을 모두 놓은 것으로 비웠을 때는 쥔 채 다시 투입해도
   // 걷지 않았다(PR #45 셋째 리뷰 5). 기술 칸의 버튼은 예전처럼 쓰러질 때 놓은 것이 되어, 다시 눌러야 한다.
   const wire = await relay(page);
@@ -393,6 +438,29 @@ test('a mouse button moved onto walking walks again when held through a fall and
   const after = wire.inputs.slice(fallen);
   expect(after.map(input => input.moveY)).toEqual(after.map(() => -1));
   expect(after.map(input => input.held)).toEqual(after.map(() => []));
+  // 입력을 비운 뒤(창이 포커스를 잃음)에도 쥔 이동 버튼은 다음 포인터 움직임에서 다시 걷는다. 키보드의 이동 키가 자동 반복으로 되살아나는 것과 같다.
+  // 기준값으로만 받았을 때는 쥐고 있어도 서 있었다(PR #45 다섯째 리뷰 2). 기술 칸의 좌클릭은 다시 눌러야 한다.
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(0);
+  const blurred = wire.inputs.length;
+  await page.mouse.move(map.x - 190, map.y);
+  await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(-1);
+  expect(wire.inputs.slice(blurred).map(input => input.held)).toEqual(wire.inputs.slice(blurred).map(() => []));
+  // 키 설정 화면이 열린 동안에는 쥔 이동 버튼으로 걷지 않는다(열 때 입력을 비워 대원이 멈춘다). 닫은 뒤 움직이면 다시 걷는다.
+  await page.locator('#key-settings').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(0);
+  const opened = wire.inputs.length;
+  await page.mouse.move(map.x - 180, map.y);
+  await page.mouse.move(map.x - 170, map.y);
+  await page.waitForTimeout(400);
+  const whileOpen = wire.inputs.slice(opened);
+  expect(whileOpen.map(input => input.moveY)).toEqual(whileOpen.map(() => 0));
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#key-dialog')).toBeHidden();
+  await page.mouse.move(map.x - 160, map.y);
+  await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(-1);
   await page.mouse.up({ button: 'left' });
   await page.mouse.up({ button: 'middle' });
   await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(0);
@@ -667,12 +735,15 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
     await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
   }
   // 기록을 옮기는 단축키(Alt+←)도 붙이지 않되, 고르다가 페이지를 떠나지 않게 기본 동작을 막는다(PR #45 넷째 리뷰 1).
-  expect(await page.evaluate(() => {
-    const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', altKey: true, cancelable: true });
-    window.dispatchEvent(event);
-    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowLeft', key: 'ArrowLeft' }));
-    return event.defaultPrevented;
-  })).toBe(true);
+  // NumLock을 끈 숫자판 4(key가 ArrowLeft)도 같다(다섯째 리뷰 1).
+  for (const [code, keyName] of [['ArrowLeft', 'ArrowLeft'], ['Numpad4', 'ArrowLeft']]) {
+    expect(await page.evaluate(([code, keyName]) => {
+      const event = new KeyboardEvent('keydown', { code, key: keyName, altKey: true, cancelable: true });
+      window.dispatchEvent(event);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code, key: keyName }));
+      return event.defaultPrevented;
+    }, [code, keyName] as const), code).toBe(true);
+  }
   await expect(cell(page, 'slot3', 1)).toHaveText('키를 누르세요');
   // Esc는 고르기만 그만둔다. 설정 화면은 열려 있고, 한 번 더 누르면 닫힌다.
   await page.keyboard.press('Escape');
