@@ -38,6 +38,7 @@ internal static class SquadTests
         tests.Add(new TestCase("A join by room code and a replace pressed at the same moment end up in one operation", CodeJoinAndReplaceTogether));
         tests.Add(new TestCase("A member who leaves while the connection is down can tell the server without a connection", LeaveWithoutConnection));
         tests.Add(new TestCase("Going back with the same old token again returns the same member and token, and a late leave from the old connection is ignored", RepeatedReturn));
+        tests.Add(new TestCase("A tab that reloads before the answer of going back connects with its old token to the same member and can still leave", ReturnAnswerLost));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -738,9 +739,11 @@ internal static class SquadTests
         Check(back != null, $"가득 찬 작전에서 나온 대원이 돌아가지 못했습니다: {failure}");
         Equal(back!.Room, members[0].Room);
         Equal(back.Id, members[0].Id);
-        // 돌려줄 때 토큰을 새로 낸다. 옛 토큰으로는 더 접속할 수 없다(PR #48 5차 리뷰 1).
+        // 돌려줄 때 토큰을 새로 낸다. 옛 토큰으로 늦게 닿은 나가기는 아무 일도 하지 않는다(PR #48 5차 리뷰 1). 옛 토큰의 접속은 받는다. 답을 받기
+        // 전에 새로 고친 탭이 그 토큰으로 접속하기 때문이다(9차 리뷰 1, ReturnAnswerLost).
         Check(back.Token != members[0].Token, "돌아간 대원의 토큰을 바꾸지 않았습니다");
-        Check(host.Attach(members[0].Room, members[0].Token) == null, "옛 토큰으로 다시 접속했습니다");
+        host.MarkLeft(members[0].Room, members[0].Token);
+        Equal(Operation(host, Alpha)!.Present, Rules.MaxPlayers);
         // 답이 망에서 사라져 같은 옛 토큰으로 다시 눌러도 같은 대원과 같은 새 토큰이다. 새 대원이면 가득 참이었다(7차 리뷰 1).
         Guest? again = host.EnterSquad(Alpha, Quiet("p0"), null, members[0].Token, null, out failure);
         Check(again != null, $"같은 옛 토큰으로 다시 돌아가지 못했습니다: {failure}");
@@ -1133,5 +1136,49 @@ internal static class SquadTests
         Equal(Operation(host, Alpha)!.Present, 0);
         Guest fresh = Enter(host, Alpha, "D", a.Room);
         Check(fresh.Room != a.Room, "나가기를 알린 작전을 바꾸지 않았습니다");
+    }
+
+    // 같은 탭이 분대 주소로 다시 열려 분대 작전에 참가를 누르면, 서버는 그 탭의 복구 토큰으로 같은 대원을 돌려주며 토큰을 새로 낸다. 그 답이 망에서
+    // 사라지거나 답을 받기 전에 새로 고치면, 탭의 복구 정보에는 옛 토큰만 남아 그 토큰으로 저절로 접속한다. 접속이 옛 토큰을 받지 않았을 때는 1008로
+    // 닫혀 탭이 복구 정보를 지우고, 몸은 재접속 유예 동안 남아 넷이던 작전은 가득 찼고 셋 이하면 한 사람의 몸이 둘이었다(PR #48 9차 리뷰 1).
+    private static void ReturnAnswerLost()
+    {
+        TestSeeds seeds = new TestSeeds();
+        using RoomHost host = NewHost(null, true, seeds.Next);
+        Guest a = Enter(host, Alpha, "A");
+        Guest b = Enter(host, Alpha, "B");
+        (Room room, Player aPlayer, Peer oldPeer) = host.Attach(a.Room, a.Token)!.Value;
+        EntryFailure failure;
+        Guest? lost = host.EnterSquad(Alpha, Quiet("A"), null, a.Token, null, out failure);
+        Check(lost != null, $"돌아가지 못했습니다: {failure}");
+        Equal(lost!.Id, a.Id);
+        Check(lost.Token != a.Token, "돌아갈 때 토큰을 새로 내지 않았습니다");
+
+        // 답을 받지 못한 탭이 새로 고쳐 옛 토큰으로 접속한다. 같은 대원에 붙고, 대원이 늘지 않는다.
+        (Room Room, Player Player, Peer Peer)? attached = host.Attach(a.Room, a.Token);
+        Check(attached != null, "돌아간 뒤 옛 토큰의 접속을 받지 않았습니다");
+        (Room same, Player again, Peer newPeer) = attached!.Value;
+        Equal(again.Id, a.Id);
+        Check(oldPeer.Replaced, "옛 연결을 교체하지 않았습니다");
+        lock (same.Gate)
+        {
+            Equal(same.Match.Players.Count, 2);
+        }
+        Equal(Operation(host, Alpha)!.Present, 2);
+
+        // 그 탭은 앞으로도 옛 토큰을 쓴다. 받지 못한 새 토큰의 나가기는 아무 일도 하지 않고, 그 탭의 HTTP 나가기는 듣는다.
+        host.MarkLeft(a.Room, lost.Token);
+        Equal(Operation(host, Alpha)!.Present, 2);
+        host.MarkLeft(a.Room, a.Token);
+        Equal(Operation(host, Alpha)!.Present, 1);
+
+        // 받지 못한 새 토큰으로 다시 돌아가기를 보내도 같은 대원이고, 답은 그 탭이 쓰는 토큰이다. 지금 토큰은 늘 하나다.
+        Guest? repeated = host.EnterSquad(Alpha, Quiet("A"), null, lost.Token, null, out failure);
+        Check(repeated != null, $"다시 돌아가지 못했습니다: {failure}");
+        Equal(repeated!.Id, a.Id);
+        Equal(repeated.Token, a.Token);
+        Equal(Operation(host, Alpha)!.Present, 2);
+        host.Detach(same, again, newPeer);
+        Check(b.Room == a.Room, "두 분대원이 같은 작전에 있지 않습니다");
     }
 }

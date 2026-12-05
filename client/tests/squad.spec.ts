@@ -405,6 +405,27 @@ test('going back to a squad operation by its room code returns to the same membe
   } finally { await context.close(); }
 });
 
+test('a tab that reloads before the answer of going back to its own member still gets back to that member', async ({ page, baseURL }) => {
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  // 작전 중인 탭에서 분대 링크를 다시 연다. 이 탭의 복구 정보가 있어도 로비가 분대의 작전을 보이고, 주된 버튼은 같은 대원으로 돌아간다.
+  await page.goto(linkOf(baseURL, secret));
+  await expect(page.locator('#create')).toBeEnabled();
+  // 누르면 서버는 같은 대원을 돌려주며 토큰을 새로 낸다. 그 답이 망에서 사라진다(요청은 서버에 닿고 답만 페이지에 오지 않는다).
+  let answered = false;
+  await page.route('**/api/squads/enter', async route => { await route.fetch(); answered = true; await route.abort(); });
+  await page.locator('#create').click();
+  await expect.poll(() => answered).toBe(true);
+  // 새로 고치면 복구 정보의 옛 토큰으로 저절로 접속한다. 서버가 그 토큰을 받지 않았을 때는 1008로 닫혀 복구 정보를 지웠고, 몸은 재접속 유예
+  // 동안 자리를 차지한 채 남았다(PR #48 9차 리뷰 1).
+  await page.unroute('**/api/squads/enter');
+  await page.reload();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(page.locator('#team-count')).toHaveText('1 / 4');
+  await expect(page.locator('#lobby-error')).toHaveText('');
+});
+
 test('an operation everyone left that is still full of their members says it is full and hides joining it', async ({ page, baseURL }) => {
   // 넷이 모두 나가기로 떠났고, 떠난 몸 넷이 재접속 유예 동안 자리를 차지한다. 서버의 답을 이렇게 바꿔 화면만 본다.
   const operation = { room: 'ABCDEF', players: 4, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 83.4 };
@@ -603,9 +624,11 @@ test('a squad the browser cannot store replaces the stored one instead of fallin
 });
 
 // 분대 주소로 들어간 작전을 끝난 것으로 보이게 하고, 분대원이 다음 작전 ZZZZZ2를 시작했다는 알림을 넣는다(실제로 끝내지 않는다).
+// 페이지 쪽 연결(route)을 남겨 두어 검사가 그 연결을 닫을 수 있다.
 async function fakeEndWithNext(page: Page) {
-  const state = { ending: false, told: false };
+  const state: { ending: boolean, told: boolean, route?: WebSocketRoute } = { ending: false, told: false };
   await page.routeWebSocket(/\/ws$/, ws => {
+    state.route = ws;
     const server = ws.connectToServer();
     server.onMessage(message => {
       if (state.ending && typeof message === 'string') {
@@ -662,6 +685,33 @@ test('after another tab switched squads, a failed next operation from the result
     await expect(page.locator('#lobby')).toHaveClass(/\binvited\b/);
     await expect(page.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
   } finally { await context.close(); }
+});
+
+test('a member by room code whose connection expires on the result screen keeps the next operation to join', async ({ browser }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    const alphaState = await fakeEndWithNext(alpha);
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const charlie = await second.newPage();
+    const state = await fakeEndWithNext(charlie);
+    await joinByCode(charlie, room, 'Charlie');
+    state.ending = true;
+    alphaState.ending = true;
+    await expect(charlie.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    await expect(alpha.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 결과 화면을 띄운 채 30초 넘게 끊겼다 돌아오면 끝난 방은 이미 지워져, 서버가 다시 붙는 연결을 1008로 닫는다. 지금 연결을 1008로 닫아
+    // 그 장면을 만든다. 방 코드로 들어온 사람은 받은 다음 작전의 참가가 로비에 남는다. 남지 않았을 때는 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
+    state.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
+    await expect(charlie.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.');
+    await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(charlie.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
+    // 분대 주소로 들어온 사람은 로비의 주된 버튼이 분대의 작전으로 가므로 받은 코드를 앞세우지 않는다.
+    alphaState.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
+    await expect(alpha.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.');
+    await expect(alpha.locator('#lobby')).not.toHaveClass(/\binvited\b/);
+  } finally { await first.close(); await second.close(); }
 });
 
 test('the next operation on the result screen follows the squad this tab entered, even after another tab switched squads', async ({ browser, baseURL }) => {
