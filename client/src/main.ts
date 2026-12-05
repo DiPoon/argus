@@ -377,7 +377,7 @@ function pressSound(slot: number, repeat: boolean) {
   const entry: QueuedPress = { slot, cue: confirm, heard: false };
   // 서버가 알린 마지막 상태(스냅샷)에서 쓰는 기술도 기다리는 누름도 없고, 앞의 누름을 실은 입력은 모두 확인됐고(ack), 이 입력 간격의 누름이 이것
   // 하나뿐이면 바로 낸다. 이 누름은 그 스냅샷보다 뒤에 서버에 닿으므로, 언제 닿든 서버는 닿은 첫 틱에 이 누름으로 기술을 시작하거나 마나가
-  // 모자라 버린다. 결과가 닿는 틱에 달리지 않는다. 마나는 그동안 보급으로만 늘므로, 보급 직후 0.1초쯤은 막힌 소리가 틀릴 수 있다.
+  // 모자라 버린다. 결과가 닿는 틱에 달리지 않는다.
   // 예측(World)으로 닿는 틱을 셈해 바로 냈을 때는, 입력이 예측보다 일찍 닿으면 앞 기술이 아직 끝나지 않아 짧게 누른 누름이 버려지는데 확인음이
   // 이미 났다(PR #42 리뷰 f6aa71e·dc88a8a·5dd28f0).
   // 바로 낸 누름도 자리를 둔다(heard). 다음 입력에 실린 같은 슬롯의 누름이 그 틱 전에 함께 닿으면(휴대폰에서 입력이 몰려 옴) 서버는 이 누름을
@@ -385,8 +385,11 @@ function pressSound(slot: number, repeat: boolean) {
   // 연결이 열려 있지 않으면(재접속 중) 바로 내지 않는다. 그 누름은 보낼 때 정한다(sendControl).
   const idle = socket?.readyState === WebSocket.OPEN && player.actions.length === 0 && (snapshot?.waiting ?? []).length === 0 &&
     pressedSinceSend.length === 1 && pressSequence.every(seq => seq <= player.ack);
-  if (idle) {
-    sound.play(player.mana >= definition.mana ? confirm : blocked);
+  // 바로 내는 것은 스냅샷의 마나가 충분할 때(확인음)뿐이다. 쉬는 동안 마나는 보급으로만 늘어 이때는 서버도 시작한다. 모자라 보여도 보급 상자가 막
+  // 채웠을 수 있어(그 스냅샷이 오기 전 0.1초와 지연) 서버의 결과로 정한다(버려졌으면 막힌 소리가 한 스냅샷쯤 늦게 난다). 막힌 소리를 바로 냈을
+  // 때는 착지 뒤 마나 0으로 상자에 들어서며 누른 기술이 나갔는데 막힌 소리만 났다(PR #42 리뷰, 6d8a19a).
+  if (idle && player.mana >= definition.mana) {
+    sound.play(confirm);
     entry.heard = true;
   }
   // 바로 내지 않은 누름은 서버가 그 누름을 처리한 결과로 정한다(settleQueuedPresses). 앞 기술 뒤에서 기다리는 동안 서버가 앞 기술을 일찍
