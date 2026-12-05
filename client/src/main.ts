@@ -751,7 +751,17 @@ function connect() {
     deployRequested = false;
     clearInput();
     // 초대 링크로 돌아가려던 방이면 로비가 그 방의 참가를 그대로 보인다(초대는 첫 스냅샷에서만 치운다).
-    if (event.code === 1008) { leave(); $('lobby-error').textContent = invitedRoom ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.'; return; }
+    if (event.code === 1008) {
+      // 끝난 방은 30초 뒤 지우므로(서버 Room.EndedRoomGrace), 결과 화면을 띄운 채 그보다 오래 끊겼다 돌아온 연결도 여기로 온다. leave()가 받은
+      // 다음 작전을 비우기 전에 붙잡아 로비에 남긴다. 남기지 않았을 때는 방 코드로 들어온 사람이 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
+      const next = nextRoom;
+      const squad = squadRoom?.room === guest.room ? squadRoom.squad : undefined;
+      const invited = invitedRoom !== undefined;
+      leave();
+      const kept = keepNext(next, squad);
+      $('lobby-error').textContent = kept ? '참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.' : invited ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.';
+      return;
+    }
     if (event.code === 4001) { leave(); $('lobby-error').textContent = '같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'; return; }
     status('재접속 중');
     if (lostAt === undefined) lostAt = Date.now();
@@ -1255,10 +1265,16 @@ $('result-lobby').addEventListener('click', () => {
   const room = snapshot?.room, next = nextRoom;
   const squad = room !== undefined && squadRoom?.room === room ? squadRoom.squad : undefined;
   leave();
-  // 분대 주소로 들어간 방이어도, 다른 탭이 그 사이 브라우저가 기억하는 분대를 바꿨으면 로비의 주된 버튼은 바뀐 분대를 가리킨다. 그때도 받은 다음
-  // 작전의 참가를 앞세운다. 앞세우지 않았을 때는 받은 코드가 사라지고 주된 버튼이 다른 분대의 작전에 들어갔다(PR #48 8차 리뷰 1).
-  if (next !== undefined && (squad === undefined || squad !== rememberedSquad())) showInvite(next);
+  keepNext(next, squad);
 });
+// 결과 화면에서 받은 다음 작전(next)을 로비의 참가로 남긴다. 방 코드로 들어온 방(squad가 없음)이거나, 분대 주소로 들어갔어도 다른 탭이 그 사이
+// 브라우저가 기억하는 분대를 바꾼 경우다. 그때 로비의 주된 버튼은 그 분대의 작전이 아니다(PR #48 5차 리뷰 2, 8차 리뷰 1). 앞세우지 않았을 때는
+// 받은 코드가 사라지고 주된 버튼이 다른 분대의 작전에 들어갔다. 남겼으면 참을 돌려준다.
+function keepNext(next: string | undefined, squad: string | undefined) {
+  if (next === undefined || (squad !== undefined && squad === rememberedSquad())) return false;
+  showInvite(next);
+  return true;
+}
 // 캔버스 밖에서 떼거나 움직여도 놓은 버튼은 반영한다. 새로 누르는 것은 캔버스 위에서만 받는다.
 // PC 화면의 손가락을 끌면 브라우저가 화면 밀기로 받아 pointerup 대신 pointercancel을 보낸다. 받지 않으면 기술이 눌린 채로 남는다.
 for (const type of ['pointerup', 'pointercancel'] as const) {
