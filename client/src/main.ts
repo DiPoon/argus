@@ -379,9 +379,21 @@ let pointerButtons = 0;
 let pointerBaseline = false;
 // onMap은 지도(캔버스)에서 받은 이벤트다. 새로 누르는 것은 지도에서만 받는다(투입 위치를 고르는 클릭은 빼고 부른다).
 function syncButtons(buttons: number, onMap: boolean, fresh = false) {
+  // 키 설정 화면이 열린 동안은 버튼을 맞추지 않는다. 열 때 입력을 비웠고(대원이 멈춘다), 닫은 뒤 처음 움직일 때 기준값을 받는다. 열린 동안 받으면
+  // 아래에서 쥔 이동 버튼이 되살아나 열린 화면 뒤에서 걷는다(키보드도 열린 동안의 키는 게임으로 가지 않는다).
+  if (keySettings.isOpen) return;
   if (pointerBaseline) {
     pointerBaseline = false;
-    if (!fresh) { pointerButtons = buttons; return; }
+    if (!fresh) {
+      pointerButtons = buttons;
+      // 쥔 버튼 가운데 이동에 붙은 것은 다시 쥔 것으로 친다. 키보드의 이동 키가 자동 반복으로 되살아나 다시 걷는 것과 같다. 기준값으로만 받았을
+      // 때는 연결이 끊겼다 이어지거나 창을 다녀온 뒤 쥐고 있어도 서 있었다(PR #45 다섯째 리뷰 2). 기술 칸·전체 지도의 버튼은 다시 눌러야 한다.
+      for (const [button, bit] of buttonBits.entries()) {
+        const action = keySettings.actionOf(mouseInput(button));
+        if ((buttons & bit) !== 0 && action && (moveActions as readonly Action[]).includes(action)) mouseButtons.add(button);
+      }
+      return;
+    }
     pointerButtons = 0;
   }
   for (const [button, bit] of buttonBits.entries()) {
@@ -1068,6 +1080,9 @@ document.addEventListener('click', event => {
 // NumLock을 켠 Windows에서 Shift를 쥔 채 숫자판 키를 누르면, Windows가 그 키 앞뒤로 Shift를 뗐다 누른 것처럼 끼워 넣는다. 숫자판 키는 숫자 대신
 // 방향(ArrowUp 등)으로 오고 그때 shiftKey는 거짓이다. 그 숫자판 키를 뗀 직후에 오는 Shift keydown은 새 누름이 아니라 쥐고 있던 Shift다(재리뷰 1).
 // 다른 운영체제(리눅스)는 Shift를 뗐다 누른 것처럼 보내지 않고 숫자판 키의 shiftKey가 참이라 여기에 걸리지 않는다.
+// 끼워 넣은 Shift keyup은 숫자판 keydown 앞에 온다. 숫자판 keydown 뒤에 온 Shift keyup은 사람이 Shift를 뗀 것이라, 숫자판 키를 뗄 때 끼워 넣을 것이
+// 없으므로 기다리는 표시를 지운다. 끼워 넣은 keydown은 숫자판 keyup에 바로 붙어 오므로 30ms 안만 본다. 100ms를 보면서 표시를 지우지 않았을 때는
+// Shift를 먼저 떼고 숫자판 키를 뗀 뒤 곧바로 누른 Shift(대시)가 무시됐다(다섯째 리뷰 3). 실제 Windows의 이벤트 차례와 시각은 재지 못했다.
 let numpadShift = false;
 let numpadShiftAt = -Infinity;
 const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
@@ -1096,7 +1111,7 @@ window.addEventListener('keydown', event => {
   if (action) event.preventDefault();
   const pressed = slotOf(action);
   // 숫자판 키 때문에 Windows가 끼워 넣은 Shift keydown이다. 쥐고 있던 Shift라 새 누름이 아니다.
-  const fakeShift = shiftCodes.includes(event.code) && numpadShift && event.timeStamp - numpadShiftAt < 100;
+  const fakeShift = shiftCodes.includes(event.code) && numpadShift && event.timeStamp - numpadShiftAt < 30;
   if (shiftCodes.includes(event.code)) numpadShift = false;
   // 자동 반복으로 처음 보는 키다. 입력을 비우기 전(창을 떠나기 전)부터, 또는 창 밖에서부터 누르고 있던 키다. 끼워 넣은 Shift도 같게 본다.
   const revived = (!keys.has(event.code) && event.repeat) || fakeShift;
@@ -1119,6 +1134,7 @@ window.addEventListener('keyup', event => {
   staleKeys.delete(event.code);
   forgetShiftUnlessHeld(event);
   if (numpadShift && numpadDigit(event.code)) numpadShiftAt = event.timeStamp;
+  if (shiftCodes.includes(event.code)) numpadShift = false;
 });
 // 이동 조이스틱: 왼쪽 아래를 누르면 그 자리가 가운데가 되고, 끄는 방향으로 걷는다. 가운데의 작은 흔들림은 멈춤으로 본다.
 // 이동은 키보드처럼 늘 같은 빠르기로 한다. 서버는 길이 1보다 짧은 이동을 그만큼 느리게 걷게 하므로 길이를 1로 맞춘다.

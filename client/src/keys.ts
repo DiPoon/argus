@@ -135,12 +135,21 @@ function keycap(input: string, typed: string, layout: LayoutMap) {
   });
   return shared ? typed : upper;
 }
+// 자판의 다른 자리가 이 글자를 똑같이 주는지다.
+function sharedByAnother(input: string, typed: string, layout: LayoutMap) {
+  let shared = false;
+  layout.forEach((other, code) => {
+    if (code !== input && other === typed) shared = true;
+  });
+  return shared;
+}
 export function inputLabel(input: string, layout?: LayoutMap): string {
   if (named[input]) return named[input];
   if (/^Numpad[0-9]$/.test(input)) return `Num ${input.slice(6)}`;
-  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다.
+  // 자판의 글자는 한 글자일 때만 쓴다. 빈 글자나 공백이면 자리 이름으로 보인다. 자판의 다른 자리가 똑같은 글자를 주면 두 키를 가릴 수 없으므로
+  // 자리 이름을 쓴다. ISO 키보드에 미국 자판을 쓰면 왼쪽 Shift 옆 키(IntlBackslash)도 \를 주어, Backslash와 둘 다 \로 보였다(다섯째 리뷰 4).
   const typed = layout?.get(input);
-  if (layout && typed && [...typed].length === 1 && typed.trim()) return keycap(input, typed, layout);
+  if (layout && typed && [...typed].length === 1 && typed.trim() && !sharedByAnother(input, typed, layout)) return keycap(input, typed, layout);
   if (/^Key[A-Z]$/.test(input)) return input.slice(3);
   if (/^Digit[0-9]$/.test(input)) return input.slice(5);
   return positions[input] ?? input;
@@ -149,18 +158,22 @@ export function inputLabel(input: string, layout?: LayoutMap): string {
 // 기록을 옮기는 브라우저 단축키(뒤로·앞으로 가기)다. Alt+←·→(Windows·리눅스), Cmd+←·→(macOS Chrome), Cmd+[·](macOS), Alt+Home(Windows의
 // 홈 페이지). 조합 키는 게임 키로 치지 않고 막지도 않지만, 이것만은 그 키를 동작에 붙였으면 기본 동작을 막는다. 방향키로 걷는 사람이 엄지를
 // Alt·Cmd에 얹은 채 ←를 누르면 작전 화면을 떠났다(PR #45 넷째 리뷰 1. 예전에는 붙은 키를 조합 키와 관계없이 막았다).
-export function historyShortcut(event: { code: string; altKey: boolean; metaKey: boolean }): boolean {
-  if ((event.altKey || event.metaKey) && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')) return true;
+// 방향키·Home은 code와 함께 key도 본다. NumLock을 끈 숫자판 4·6·7은 code가 Numpad4·6·7인 채 key가 ArrowLeft·ArrowRight·Home으로 오고,
+// 브라우저는 방향키·Home과 같은 키로 받아 단축키가 된다(다섯째 리뷰 1). key는 검사가 code만으로 부를 수 있게 선택 인자로 둔다.
+export function historyShortcut(event: { code: string; key?: string; altKey: boolean; metaKey: boolean }): boolean {
+  const is = (name: string) => event.code === name || event.key === name;
+  if ((event.altKey || event.metaKey) && (is('ArrowLeft') || is('ArrowRight'))) return true;
   if (event.metaKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) return true;
-  return event.altKey && event.code === 'Home';
+  return event.altKey && is('Home');
 }
 
 // 키 이름 뒤에 붙는 조사 "로/으로"다. 이름을 읽은 소리의 끝 받침으로 고른다. 받침이 없거나 ㄹ이면 "로", 그 밖의 받침이면 "으로"다
 // (좌클릭으로, 키 없음으로, Space로, M으로, 3으로). "로"로 박아 두었을 때 "우클릭로", "키 없음로"가 됐다(PR #45 재리뷰 4).
-// 글자로 끝나지 않는 이름(기호, 화살표)은 "로"로 둔다. 읽는 소리가 받침으로 끝나는 기호(., ¥는 "엔")는 roWords에 둔다(¥는 넷째 리뷰 5).
+// 글자로 끝나지 않는 이름(기호, 화살표)은 "로"로 둔다. 읽는 소리가 받침으로 끝나는 기호(., ¥는 "엔", ;·:는 "세미콜론"·"콜론")는 roWords에 둔다
+// (¥는 넷째 리뷰 5, ;·:는 다섯째 리뷰 5).
 // 여러 이름을 이은 글("좌클릭·E·N")도 받으므로 마지막 낱말을 본다. 낱말은 ·와 빈칸으로만 나눈다. /는 키 이름(Slash 키, 슬래시로)이라,
 // 구분자로 두었을 때 "/"를 지우고 그 앞 이름으로 골라 "우클릭·/으로"가 됐다(셋째 리뷰 7).
-const roWords: Record<string, string> = { Home: '으로', PgUp: '으로', PgDn: '으로', '.': '으로', '¥': '으로' };
+const roWords: Record<string, string> = { Home: '으로', PgUp: '으로', PgDn: '으로', '.': '으로', '¥': '으로', ';': '으로', ':': '으로' };
 export function ro(text: string): string {
   const label = text.split(/[·\s]/).filter(Boolean).at(-1) ?? text;
   if (roWords[label]) return roWords[label];
