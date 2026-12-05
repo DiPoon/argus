@@ -235,9 +235,10 @@ public sealed class Room
     // 방 잠금 안에서 읽고 쓴다.
     public HashSet<string> LeftPlayers { get; } = new HashSet<string>();
     // 돌아갈 때(RoomHost.Rejoin) 바꾼 옛 복구 토큰 → 그 대원이다. 같은 옛 토큰으로 다시 오면 다시 바꾸지 않고 그 대원의 지금 토큰을 돌려준다.
+    // 옛 토큰으로 접속(Attach)하면 그 토큰을 다시 지금 토큰으로 삼는다(9차 리뷰 1, 답을 받기 전에 새로 고친 탭).
     // 돌아가기의 답(새 토큰)이 망에서 사라지거나 답을 받기 전에 새로 고치면, 클라이언트에는 옛 토큰만 남는다. 표가 없을 때는 다시 누르면 새 대원으로
-    // 들어가, 넷이던 작전은 가득 참(409)이고 셋 이하면 한 사람의 몸이 둘이었다(PR #48 7차 리뷰 1). 이 표는 돌아가기에만 쓴다. 접속(Attach)과
-    // HTTP 나가기(MarkLeft)는 지금 토큰만 받으므로 옛 토큰의 늦은 나가기는 여전히 아무 일도 하지 않는다(5차 리뷰 1). 대원이 빠지면 함께 치운다
+    // 들어가, 넷이던 작전은 가득 참(409)이고 셋 이하면 한 사람의 몸이 둘이었다(PR #48 7차 리뷰 1). HTTP 나가기(MarkLeft)는 이 표를 보지 않고
+    // 지금 토큰만 받으므로, 돌아가기 전에 보낸 옛 토큰의 늦은 나가기는 여전히 아무 일도 하지 않는다(5차 리뷰 1). 대원이 빠지면 함께 치운다
     // (RemoveExpiredTokens). 방 잠금 안에서 읽고 쓴다.
     public Dictionary<string, Player> Rotated { get; } = new Dictionary<string, Player>();
 
@@ -1235,7 +1236,28 @@ public sealed class RoomHost : BackgroundService
             {
                 return null;
             }
-            if (!room.Tokens.TryGetValue(token, out Player? player) || !room.Match.Players.Contains(player))
+            Player? player;
+            if (!room.Tokens.TryGetValue(token, out player))
+            {
+                // 돌아가기(Rejoin)로 바꾼 옛 토큰이다. 돌아가기의 답(새 토큰)을 받기 전에 새로 고친 탭은 복구 정보에 옛 토큰만 남아, 그 토큰으로
+                // 저절로 다시 붙는다. 받지 않으면 1008로 닫혀 그 탭이 복구 정보를 지우고, 몸은 재접속 유예 동안 자리를 차지한 채 남아
+                // 넷이던 작전은 409, 셋 이하면 한 사람의 몸이 둘이었다(PR #48 9차 리뷰 1). 받으면 그 토큰을 다시 지금 토큰으로 삼는다.
+                // 그 탭은 앞으로도 그 토큰을 쓰므로, 그래야 그 탭이 보내는 HTTP 나가기(지금 토큰만 받음)가 듣는다. 답으로 냈던 새 토큰은
+                // 바꾼 옛 토큰 표로 옮긴다.
+                if (!room.Rotated.TryGetValue(token, out player) || !room.Match.Players.Contains(player))
+                {
+                    return null;
+                }
+                string? current = CurrentToken(room, player);
+                if (current != null)
+                {
+                    room.Tokens.Remove(current);
+                    room.Rotated[current] = player;
+                }
+                room.Rotated.Remove(token);
+                room.Tokens[token] = player;
+            }
+            if (!room.Match.Players.Contains(player))
             {
                 return null;
             }
