@@ -24,6 +24,7 @@ internal static class EquipmentTests
         tests.Add(new TestCase("A press cut off by a disconnect before the next tick does not start", PressThenDisconnect));
         tests.Add(new TestCase("Input silence lets go of a held aura like a release", SilenceReleases));
         tests.Add(new TestCase("The state summary tells apart waiting presses, their order, a let-go aura and how long an aura has been held", InputStateHash));
+        tests.Add(new TestCase("Each press reports whether it started, was dropped or was replaced, only to that player and only for a second", PressOutcomes));
     }
 
     private static void PressBetweenTicks()
@@ -449,6 +450,106 @@ internal static class EquipmentTests
         Equal(shortest.HeldTicks, 0L);
         Equal(shortest.ZoneTick, shortest.StartedTick + 6);
         Equal(shortest.HoldUntilTick, shortest.StartedTick + 6);
+    }
+
+    // 누름마다 결과(시작함·버려짐·대신함)를 그 누름을 실은 입력의 순번과 슬롯으로 적고, 그 대원의 수신자별 스냅샷으로 1초 동안 보낸다.
+    // 화면은 앞 기술 뒤에서 기다리던 누름의 소리를 이것으로 고른다(PR #42 리뷰 dc88a8a·5dd28f0, 총괄 지시 2026-11-29). 슬롯마다 시작한
+    // 마지막 순번 하나만 보냈을 때는 같은 슬롯을 거듭 누르면 어느 누름이 시작하고 버려졌는지 가를 수 없었다.
+    private static void PressOutcomes()
+    {
+        Pad pad = new Pad();
+        Player player = pad.F.Player;
+        // 1번을 눌러 바로 시작한다.
+        pad.Press(1);
+        long first = player.LastSequence;
+        Equal(Outcome(player, first, 1), "started");
+        // 1번을 쓰는 중에 2번을 눌러 쥔다. 기다렸다가 1번이 끝나는 틱에 시작한다. 기다리는 동안은 결과가 없다.
+        pad.Press(2);
+        long second = player.LastSequence;
+        Equal(Outcome(player, second, 2), "");
+        pad.RunUntilBusyLeft(2, 1);
+        pad.Play(2, 0);
+        Equal(Outcome(player, second, 2), "started");
+        // 2번을 쓰는 중에 3번을 톡 눌렀다 뗐다. 앞 기술이 끝나기 전에 버려진다.
+        pad.Tap(3);
+        long tapped = player.LastSequence;
+        pad.Run(0, 3);
+        Equal(Outcome(player, tapped, 3), "dropped");
+        // 아직 2번을 쓰는 중이다. 3번을 톡 누르고, 다음 입력에서 다시 눌러 쥔다. 뒤의 누름이 앞 누름을 밀어내고 대신한다.
+        Equal(player.Actions.Count, 1);
+        Equal(player.Actions[0].Slot, 2);
+        pad.Send(new int[0], new int[] { 3 });
+        long pushed = player.LastSequence;
+        pad.Send(new int[] { 3 }, new int[] { 3 });
+        long pusher = player.LastSequence;
+        Equal(Outcome(player, pushed, 3), "replaced");
+        Equal(Outcome(player, pusher, 3), "");
+        pad.F.Match.Step();
+        pad.RunUntilBusyLeft(3, 1);
+        pad.Play(3, 0);
+        Equal(Outcome(player, pusher, 3), "started");
+        // 3번을 쓰는 중에 4번을 눌러 쥐고, 다음 입력에서 4번을 또 누른다(같은 슬롯에 묶인 다른 키). 쥐고 기다리던 누름에 합쳐져 대신한다.
+        pad.Press(4);
+        long held = player.LastSequence;
+        pad.Press(4);
+        long merged = player.LastSequence;
+        Equal(Outcome(player, merged, 4), "replaced");
+        // 같은 입력에 4번을 두 번 실어 쥔 채 보낸다(서드파티 클라이언트가 보낼 수 있음). 두 번 합쳐져도 그 입력의 결과는 하나다.
+        pad.Send(new int[] { 4 }, new int[] { 4, 4 });
+        long doubled = player.LastSequence;
+        Equal(Outcome(player, doubled, 4), "replaced");
+        pad.RunUntilBusyLeft(4, 1);
+        pad.Play(4, 0);
+        Equal(Outcome(player, held, 4), "started");
+        Equal(Outcome(player, merged, 4), "replaced");
+        // 마나가 모자라면 버려진다.
+        while (player.Actions.Count > 0)
+        {
+            pad.Play(0, 0);
+        }
+        player.Mana = 0;
+        pad.Tap(1);
+        long empty = player.LastSequence;
+        Equal(Outcome(player, empty, 1), "dropped");
+        // 한 입력에 같은 슬롯을 두 번 눌렀다. 서버의 누름은 하나라 결과도 하나다.
+        while (player.Actions.Count > 0)
+        {
+            pad.Play(0, 0);
+        }
+        player.Mana = 24;
+        pad.Send(new int[0], new int[] { 1, 1 });
+        long twice = player.LastSequence;
+        pad.F.Match.Step();
+        Equal(Outcome(player, twice, 1), "started");
+        // 수신자별 스냅샷에는 지난 1초의 결과가 그 대원에게만 간다.
+        PersonalSnapshot personal = Snapshot.CreatePersonal(pad.F.Match, player, pad.F.Match.WallsRevision, false);
+        Check(personal.Presses != null, "내 누름의 결과가 스냅샷에 없습니다");
+        PressOutcomeMessage last = personal.Presses![personal.Presses.Length - 1];
+        Equal(last.Seq, twice);
+        Equal(last.Slot, 1);
+        Equal(last.Result, "started");
+        Player ally = Ally(pad.F, "scout");
+        PersonalSnapshot scout = Snapshot.CreatePersonal(pad.F.Match, ally, pad.F.Match.WallsRevision, false);
+        Check(scout.Presses == null, "다른 대원의 누름 결과가 갔습니다");
+        // 1초가 지나면 빠진다.
+        pad.Run(0, (int)Match.PressOutcomeTicks);
+        personal = Snapshot.CreatePersonal(pad.F.Match, player, pad.F.Match.WallsRevision, false);
+        Check(personal.Presses == null, "1초가 지난 누름의 결과가 남았습니다");
+    }
+
+    // 그 순번과 슬롯의 누름에 적힌 결과를 차례대로 쉼표로 잇는다. 없으면 빈 글이다.
+    private static string Outcome(Player player, long sequence, int slot)
+    {
+        List<string> results = new List<string>();
+        for (int i = 0; i < player.PressOutcomes.Count; i++)
+        {
+            PressOutcome outcome = player.PressOutcomes[i];
+            if (outcome.Sequence == sequence && outcome.Slot == slot)
+            {
+                results.Add(outcome.Result);
+            }
+        }
+        return string.Join(",", results);
     }
 
     private static void HeldDoesNotRepeat()
