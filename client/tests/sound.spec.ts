@@ -306,8 +306,9 @@ test('sound starts with the first press, plays the landing and a press, and keep
   expect((await audioLog(page)).sounds.slice(before).filter(sound => sound.frequency === 70)).toEqual([]);
   wire.change = data => data;
 
-  // 작전이 끝나면 서버가 누름을 받지 않으므로 확인음도 내지 않는다(PR #42 리뷰 5). 작전 종료 소리가 난 뒤에 센다.
-  wire.change = data => ({ ...data, phase: 'ended', result: 'success' });
+  // 작전이 끝나면 서버가 누름을 받지 않으므로 확인음도 내지 않는다(PR #42 리뷰 5). 작전 종료 소리가 난 뒤에 센다. 마나는 1로 둔다. 마나가
+  // 모자라 보이면 누른 순간에는 어차피 소리를 내지 않아, 작전이 끝났는지 보는 조건을 가를 수 없다(PR #42 리뷰, 6d8a19a).
+  wire.change = data => { data.players.find(player => player.id === data.you)!.mana = 1; return { ...data, phase: 'ended', result: 'success' }; };
   await expect(page.locator('#result')).toBeVisible();
   await page.waitForTimeout(500);
   const ended = (await audioLog(page)).sounds.length;
@@ -544,6 +545,24 @@ test('a skill pressed behind another one sounds by what the server says happened
   await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
   expect((await heardSince(start)).blocked).toBe(false);
   wire.release();
+  await settle();
+
+  // 쉬는 중인데 스냅샷의 마나는 0이다(보급 상자가 막 채운 것을 화면은 아직 모름). 서버는 그 틱에 마나를 채워 이 누름으로 기술을 시작했다고
+  // 알린다. 마나가 모자라 보이면 바로 내지 않고 서버의 결과로 정하므로 확인음이고 막힌 소리는 없다. 막힌 소리를 바로 냈을 때는 기술이 나갔는데
+  // 막힌 소리만 났다(PR #42 리뷰, 6d8a19a).
+  const refilledFrom = lastPress(3);
+  wire.change = data => {
+    const me = data.players.find(player => player.id === data.you)!;
+    me.mana = 0;
+    me.actions = [];
+    const presses = pressesOf(3).filter(seq => seq > refilledFrom).map(seq => ({ seq, slot: 3, result: 'started' as const }));
+    return { ...data, waiting: [], waitingReleased: [], presses };
+  };
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await page.keyboard.press('Digit3');
+  await expect.poll(async () => (await heardSince(start)).confirmed).toEqual([700]);
+  expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
   // 쉬는 중에 3번을 톡 눌러 바로 확인음이 났고, 다음 입력에 3번을 또 톡 눌렀다. 두 입력이 서버의 한 틱 전에 함께 닿아(휴대폰에서 입력이 몰려 옴)
@@ -819,8 +838,10 @@ test('a sound that throws does not stop the notices or the skill being held', as
     return { ...data, effects: [...data.effects, { id: 909090, kind: 'hit', x: me.x + 40, y: me.y, until: data.now + 5 }], notices: [...data.notices, { id: 1_000_000, at: data.now, text: '검사 안내: 소리가 망가져도 뜬다' }] };
   };
   await expect(page.getByText('검사 안내: 소리가 망가져도 뜬다')).toBeVisible();
-  wire.change = data => data;
-  // 마나가 없어 막힌 소리를 내려다 예외가 난다. 그래도 누르고 있는 동안 보낸 입력의 held에 1번이 있다.
+  // 쉬는 중에 마나가 있어 누른 순간 확인음을 내려다 예외가 난다. 그래도 누르고 있는 동안 보낸 입력의 held에 1번이 있다. 스냅샷의 마나를 1로 둔다
+  // (마나가 모자라 보이면 바로 내지 않고 서버의 결과를 기다린다).
+  wire.change = data => { data.players.find(player => player.id === data.you)!.mana = 1; return data; };
+  await page.waitForTimeout(400);
   const before = wire.inputs.length;
   await page.keyboard.down('Digit1');
   await expect.poll(() => wire.inputs.slice(before).some(input => input.held.includes(1))).toBe(true);
