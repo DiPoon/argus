@@ -1,13 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
-import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from '../src/invite';
+import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, squadCopiedNotices, withoutInvite } from '../src/invite';
+import { squadLink } from '../src/squad';
 import { quietRoom } from './rooms';
 
 // 검사 서버 주소로 만든 초대 링크다. 화면은 주소의 출처와 경로(/)로 링크를 만든다. ARGUS_URL 끝에 빗금이 붙어 있어도 같은 값이 된다(PR #31 리뷰 7).
 const linkTo = (baseURL: string | undefined, code: string) => new URL(`/?room=${code}`, baseURL).href;
 // 검사 서버 주소로 연 화면에서 초대 링크를 복사했을 때의 알림이다. 127.0.0.1이면 이 PC에서만 열린다는 알림이고, 사설 주소나 터널이면 다르다.
 const copiedNotice = (baseURL: string | undefined) => copiedNotices[linkReach(new URL(baseURL!).hostname)];
+// 로비에서 시작한 작전은 이 브라우저가 기억하는 분대의 작전이라(이슈 #46) 그 방의 초대 링크 복사는 분대 링크를 복사한다.
+const squadLinkOf = async (page: Page, baseURL: string | undefined) =>
+  squadLink(new URL(baseURL!).origin, '/', (await page.evaluate(() => localStorage.getItem('argus-squad')))!);
+const copiedBy = (page: Page) => page.evaluate(() => (window as unknown as { copied: string[] }).copied);
 
-// act가 방 요청(방 만들기·참가, /api/rooms…)을 몇 번 보냈는지 센다. 참가는 누른 그 자리에서 요청을 보내므로(enter가 무엇을 기다리기 전에
+// act가 방 요청(방 만들기·참가 /api/rooms…, 분대의 작전에 들어가기 /api/squads/enter)을 몇 번 보냈는지 센다. 참가는 누른 그 자리에서 요청을 보내므로(enter가 무엇을 기다리기 전에
 // fetch를 부른다) 키를 누르는 동작이 끝난 뒤에 바로 세면 된다. 시간을 두고 기다렸다가 로비가 보이는지로 보면, 요청이 그 시간보다 늦게
 // 끝나는 판에서 잘못 보낸 참가를 놓친다(PR #31 리뷰 8). 보낸 요청을 세는지는 같은 도우미로 실제 참가를 세어 확인한다.
 async function roomRequests(page: Page, act: () => Promise<void>) {
@@ -17,7 +22,7 @@ async function roomRequests(page: Page, act: () => Promise<void>) {
     state.plainFetch ??= window.fetch;
     const plain = state.plainFetch;
     window.fetch = (input, init) => {
-      if (String(input).startsWith('/api/rooms')) state.roomRequests += 1;
+      if (String(input).startsWith('/api/rooms') || String(input) === '/api/squads/enter') state.roomRequests += 1;
       return plain(input, init);
     };
   });
@@ -131,26 +136,27 @@ test('the copied link is told to open on this device alone, on the same network,
   }
 });
 
-test('the side panel button copies an invite link, and the link opens a lobby that puts joining that room first', async ({ browser, baseURL }) => {
+test('the side panel button copies the squad link in a squad operation and an invite link in a room joined by its code, and the invite link opens a lobby that puts joining that room first', async ({ browser, baseURL }) => {
   const context = await browser.newContext();
+  // 클립보드에 쓴 글을 붙잡는다. 같은 브라우저의 탭 모두다.
+  await context.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => { copied.push(text); return Promise.resolve(); } } });
+  });
   const host = await context.newPage();
   try {
-    // 클립보드에 쓴 글을 붙잡는다.
-    await host.addInitScript(() => {
-      const copied: string[] = [];
-      Object.assign(window, { copied });
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => { copied.push(text); return Promise.resolve(); } } });
-    });
     const code = await openRoom(host, 'Host');
     await host.getByRole('button', { name: /초대 링크 복사/ }).click();
-    // 방 코드만이 아니라 주소째로 복사한다. 방을 만들 때 쓴 인자(?layout=quiet)는 싣지 않는다.
-    const link = linkTo(baseURL, code);
-    await expect.poll(() => host.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([link]);
+    // 로비에서 시작한 작전이라 분대 링크를 복사한다(이슈 #46). 방을 만들 때 쓴 인자(?layout=quiet)는 싣지 않는다.
+    await expect.poll(() => copiedBy(host)).toEqual([await squadLinkOf(host, baseURL)]);
     // 검사 서버의 주소가 127.0.0.1이면 그 링크는 다른 사람의 기기에서 열리지 않으므로 함께 알린다. 다른 주소로 돌리면 그 주소에 맞는 알림이다.
     // 알림 상자에는 방에 들어올 때의 안내("Host 합류")가 함께 떠 있을 수 있어, 복사 알림의 줄만 본다.
-    await expect(host.locator('#toast div').filter({ hasText: '초대 링크' })).toHaveText(copiedNotice(baseURL));
+    await expect(host.locator('#toast div').filter({ hasText: '링크를 복사' })).toHaveText(squadCopiedNotices[linkReach(new URL(baseURL!).hostname)]);
 
-    // 받은 사람이 링크를 연다. 같은 브라우저의 새 탭이라 별도 게스트다.
+    // 받은 사람이 방 코드를 실은 초대 링크를 연다. 분대 주소 전부터 쓰던 링크이고, 지금은 방 코드로 들어온 사람이 복사하는 링크다(아래).
+    // 같은 브라우저의 새 탭이라 별도 게스트다.
+    const link = linkTo(baseURL, code);
     const guest = await context.newPage();
     await guest.goto(link);
     await expectInvited(guest, code);
@@ -170,6 +176,11 @@ test('the side panel button copies an invite link, and the link opens a lobby th
     await expect(guest.locator('#team-count')).toHaveText('2 / 4');
     await expect(guest.locator('#roster')).toContainText('Invited');
     await expect(host.locator('#team-count')).toHaveText('2 / 4');
+    // 방 코드로 들어온 대원이 복사하면 방 코드를 실은 초대 링크다. 방 코드만이 아니라 주소째로 복사한다.
+    // 분대 링크는 분대 주소로 들어온 사람만 복사한다. 방 코드를 아는 사람이 분대의 다음 작전까지 따라오게 하지 않는다.
+    await guest.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(guest)).toEqual([link]);
+    await expect(guest.locator('#toast div').filter({ hasText: '링크를 복사' })).toHaveText(copiedNotice(baseURL));
     // 들어간 뒤에는 주소에서 초대가 빠진다. 방에서 나오면 평소 로비가 보이고, 그 방의 코드는 입력란에 남아 있다.
     expect(new URL(guest.url()).search).toBe('');
     await guest.getByRole('button', { name: /작전에서 나가기/ }).click();
@@ -179,6 +190,8 @@ test('the side panel button copies an invite link, and the link opens a lobby th
     await expect(guest.locator('#room-input')).toHaveValue(code);
     // 평소 로비에서는 호출명 입력란의 Enter가 아무 일도 하지 않는다. 새 작전을 시작할지 참가할지 알 수 없다.
     expect(await roomRequests(guest, () => guest.locator('#callsign').press('Enter')), '평소 로비의 Enter').toBe(0);
+    // 주된 버튼은 분대 상태를 다시 받을 때까지(방에서 나오고 0.5초 남짓) 잠긴다. 잠긴 버튼은 Tab이 건너뛴다.
+    await expect(guest.locator('#create')).toBeEnabled();
     await expect(guest.locator('#lobby')).toBeVisible();
     // Tab 차례도 화면의 차례다. 장비 칸 다음은 위에 있는 새 작전 시작이다.
     await expectTabTo(guest, 'create');
@@ -187,6 +200,9 @@ test('the side panel button copies an invite link, and the link opens a lobby th
 
 test('the invited lobby also joins with its button, and starting a new operation instead uses the invite up', async ({ browser }) => {
   const context = await browser.newContext();
+  // 다른 사람의 브라우저다. 같은 브라우저의 탭은 분대를 함께 기억해(이슈 #46) 새 작전 시작이 그 분대의 작전에 들어간다.
+  // 중간에 실패해도 닫히게 try 밖에서 열고 finally에서 함께 닫는다(PR #48 리뷰 8).
+  const otherContext = await browser.newContext();
   const host = await context.newPage();
   try {
     const code = await openRoom(host, 'Host');
@@ -201,7 +217,7 @@ test('the invited lobby also joins with its button, and starting a new operation
     expect(new URL(guest.url()).search).toBe('');
 
     // 초대받았지만 새 작전을 시작하면 새 방에 들어가고, 초대는 다 쓴 것이 된다. 다른 인자(?layout=quiet)는 주소에 남는다.
-    const other = await context.newPage();
+    const other = await otherContext.newPage();
     await other.goto(`/?layout=quiet&room=${code}`);
     await expectInvited(other, code);
     await other.locator('#create').click();
@@ -210,7 +226,7 @@ test('the invited lobby also joins with its button, and starting a new operation
     expect(new URL(other.url()).search).toBe('?layout=quiet');
     await other.getByRole('button', { name: /작전에서 나가기/ }).click();
     await expectOrdinary(other);
-  } finally { await context.close(); }
+  } finally { await context.close(); await otherContext.close(); }
 });
 
 test('an invite is kept until that room is actually entered, so a connection refused right after joining still offers that room', async ({ browser }) => {
@@ -273,8 +289,9 @@ test('a malformed invite is dropped with a note, and a lower-case code still cou
 });
 
 test('an invite to another room is shown instead of going back to the saved room, and an invite to my own room just goes back', async ({ browser }) => {
-  const context = await browser.newContext();
-  const mine = await context.newPage(), theirs = await context.newPage();
+  // 다른 사람의 방이다. 같은 브라우저의 탭은 분대를 함께 기억해(이슈 #46) 새 작전 시작이 같은 분대의 작전에 들어가므로 다른 브라우저에서 만든다.
+  const context = await browser.newContext(), theirContext = await browser.newContext();
+  const mine = await context.newPage(), theirs = await theirContext.newPage();
   try {
     const myRoom = await openRoom(mine, 'Mine');
     const theirRoom = await openRoom(theirs, 'Theirs');
@@ -310,7 +327,7 @@ test('an invite to another room is shown instead of going back to the saved room
     expect(new URL(mine.url()).search).toBe('');
     await mine.getByRole('button', { name: /작전에서 나가기/ }).click();
     await expectOrdinary(mine);
-  } finally { await context.close(); }
+  } finally { await context.close(); await theirContext.close(); }
 });
 
 test('an invite to my own room survives an expired saved entry, so the lobby still offers to join that room', async ({ browser }) => {
@@ -363,7 +380,8 @@ test('without the clipboard API the link is copied through a selection, and a co
     };
   });
   const code = await openRoom(page, 'Host');
-  const link = linkTo(baseURL, code);
+  // 로비에서 시작한 작전이라 분대 링크다(이슈 #46). 방 코드 초대 링크도 같은 길로 복사한다.
+  const link = await squadLinkOf(page, baseURL);
   const copied = () => page.evaluate(() => (window as unknown as { copied: string[] }).copied);
   const button = page.getByRole('button', { name: /초대 링크 복사/ });
   await button.click();
@@ -371,7 +389,7 @@ test('without the clipboard API the link is copied through a selection, and a co
   const entry = `읽기 전용:16px:${link}`;
   await expect.poll(copied).toEqual([entry]);
   expect(await page.evaluate(() => (window as unknown as { ranges: string[] }).ranges)).toEqual([`0-${link.length}`]);
-  await expect(page.locator('#toast')).toContainText('초대 링크를 복사했습니다');
+  await expect(page.locator('#toast')).toContainText(/링크를 복사했습니다/);
   // 쓰고 난 입력란은 남지 않고, 커서는 누른 버튼으로 돌아온다.
   expect(await page.locator('textarea').count()).toBe(0);
   await expect(button).toBeFocused();

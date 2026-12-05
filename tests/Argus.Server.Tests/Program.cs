@@ -32,6 +32,7 @@ internal static class Program
             GeneratorTests.Register(tests);
             ExplorationTests.Register(tests);
             TutorialTests.Register(tests);
+            SquadTests.Register(tests);
         }
         else if (args.Length == 1 && args[0] == "determinism")
         {

@@ -1,0 +1,937 @@
+import { expect, test, type Browser, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
+import { linkReach, squadCopiedNotices } from '../src/invite';
+import { newSquadSecret, readSquadLink, squadLink, validSquadSecret, withoutSquadLink } from '../src/squad';
+import { quietRoom } from './rooms';
+import { relay } from './wire';
+
+// 분대 주소(이슈 #46)다. 링크의 # 뒤에 든 긴 비밀이 분대이고, 로비의 주된 버튼이 "분대의 작전이 있으면 참가, 없으면 시작"이다.
+// 지시문이 정한 장면을 실제 서버로 본다. 같은 브라우저의 탭은 분대를 함께 기억하므로(localStorage) 다른 사람은 다른 문맥으로 연다.
+
+// 캠프에 착지하고 1초면 작전이 끝나는 짧은 방이다(서버 설정 Argus:Missions:AllowHandmade가 켜져 있어야 한다).
+// 결과 화면과 다음 작전을 실제 서버의 작전 종료로 본다. 스냅샷만 바꿔 끝난 것처럼 보이면 서버의 분대는 그 작전을 아직 진행 중으로 본다.
+const briefRoom = '/?layout=brief';
+
+const secretOf = (page: Page) => page.evaluate(() => localStorage.getItem('argus-squad'));
+const linkOf = (baseURL: string | undefined, secret: string) => squadLink(new URL(baseURL!).origin, '/', secret);
+
+// 클립보드에 쓴 글을 붙잡는다. 그 문맥의 모든 탭이다.
+async function catchCopies(context: BrowserContext) {
+  await context.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => { copied.push(text); return Promise.resolve(); } } });
+  });
+}
+const copiedBy = (page: Page) => page.evaluate(() => (window as unknown as { copied: string[] }).copied);
+
+// 로비의 주된 버튼으로 분대의 작전에 들어간다(있으면 참가, 없으면 시작). 들어간 방의 코드를 돌려준다.
+async function enterSquad(page: Page, name: string) {
+  await page.getByLabel('호출명').fill(name);
+  await page.locator('#create').click();
+  await expect(page.locator('#room-code')).not.toHaveText('------');
+  return page.locator('#room-code').innerText();
+}
+
+// 방 코드로 참가한다. 분대 주소를 모르는 사람이다.
+async function joinByCode(page: Page, code: string, name: string) {
+  await page.goto('/');
+  await page.getByLabel('호출명').fill(name);
+  await page.getByLabel('방 코드').fill(code);
+  await page.getByRole('button', { name: '참가', exact: true }).click();
+  await expect(page.locator('#room-code')).toHaveText(code);
+}
+
+// 첫 스냅샷이 오기 전의 캠프 선택은 아무 일도 하지 않으므로 투입 버튼이 풀릴 때까지 누른다.
+async function deployAtCamp(page: Page) {
+  await expect(async () => {
+    await page.getByRole('button', { name: '캠프 선택' }).click();
+    await expect(page.locator('#deploy')).toBeEnabled({ timeout: 500 });
+  }).toPass();
+  await page.locator('#deploy').click();
+}
+
+// 서버의 분대 상태다. 화면과 같은 요청이다.
+const statusOf = (page: Page, secret: string) => page.evaluate(async squad => {
+  const response = await fetch('/api/squads/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ squad }) });
+  return response.json() as Promise<{ operation: { room: string; phase: string } | null }>;
+}, secret);
+
+// 그 페이지가 서버에게서 받은 모든 글(HTTP 답과 WebSocket 프레임)이다. 분대 비밀이 새지 않았는지 본다.
+function heard(page: Page) {
+  const texts: string[] = [];
+  page.on('websocket', socket => socket.on('framereceived', frame => texts.push(String(frame.payload))));
+  page.on('response', response => { void response.text().then(text => texts.push(text), () => { }); });
+  return texts;
+}
+
+const newContexts = (browser: Browser, count: number) => Promise.all(Array.from({ length: count }, () => browser.newContext()));
+
+test('a squad secret is 128 random bits after #, and the address gives it back', () => {
+  // 난수 16바이트를 base64url로 쓴 22글자다. +와 /는 -와 _로, 끝의 =는 뺀다.
+  expect(newSquadSecret(bytes => bytes.map((_, index) => index))).toBe('AAECAwQFBgcICQoLDA0ODw');
+  expect(newSquadSecret(bytes => bytes.fill(0xff))).toBe(`${'_'.repeat(21)}w`);
+  expect(newSquadSecret(bytes => bytes.fill(0xfb))).toBe('-_v7-_v7-_v7-_v7-_v7-w');
+  const made = new Set(Array.from({ length: 50 }, () => newSquadSecret()));
+  expect(made.size).toBe(50);
+  for (const secret of made) expect(validSquadSecret(secret), secret).toBe(true);
+  // 링크는 출처와 경로에 #squad=비밀이다. # 뒤는 브라우저가 서버로 보내지 않는다.
+  const secret = 'AAECAwQFBgcICQoLDA0ODw';
+  expect(squadLink('https://argus.example', '/', secret)).toBe(`https://argus.example/#squad=${secret}`);
+  expect(readSquadLink(`#squad=${secret}`)).toEqual({ secret, malformed: false });
+  expect(readSquadLink(`#squad=%20${secret}%20`)).toEqual({ secret, malformed: false });
+  expect(readSquadLink('')).toEqual({ malformed: false });
+  expect(readSquadLink('#top')).toEqual({ malformed: false });
+  // 짧거나(서버는 22글자부터 받는다), 길거나(64글자까지), base64url 밖의 글자가 든 비밀은 모양이 틀린 링크다.
+  for (const bad of ['#squad=', '#squad=short', `#squad=${'a'.repeat(21)}`, `#squad=${'a'.repeat(65)}`, `#squad=${secret}!`, `#squad=${secret.slice(0, 21)}+`, `#squad=${secret}%3D`]) {
+    expect(readSquadLink(bad), bad).toEqual({ malformed: true });
+  }
+  expect(readSquadLink(`#squad=${'a'.repeat(64)}`)).toEqual({ secret: 'a'.repeat(64), malformed: false });
+  // 읽은 뒤에는 주소창에서 뺀다. 다른 인자는 남는다.
+  expect(withoutSquadLink(`https://argus.example/?layout=quiet#squad=${secret}`)).toBe('https://argus.example/?layout=quiet');
+  expect(withoutSquadLink(`https://argus.example/#squad=${secret}`)).toBe('https://argus.example/');
+});
+
+test('the first operation makes the squad, its copied link brings a friend in with one press, and a later visit shows the squad operation', async ({ browser, baseURL }) => {
+  const [first, second] = await newContexts(browser, 2);
+  await catchCopies(first);
+  await catchCopies(second);
+  try {
+    // 분대를 기억하지 않는 브라우저다. PC 로비에는 분대 줄이 없고 주된 버튼은 새 작전 시작이다.
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    expect(await secretOf(alpha)).toBeNull();
+    await expect(alpha.locator('#squad-status')).toBeHidden();
+    await expect(alpha.locator('#create')).toHaveText('새 작전 시작 ↗');
+    await expect(alpha.locator('#new-squad')).toBeHidden();
+    // 첫 작전을 시작하면 분대가 생긴다. 초대 링크 복사는 그 분대의 링크다.
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    expect(validSquadSecret(secret)).toBe(true);
+    await deployAtCamp(alpha);
+    await alpha.getByRole('button', { name: /초대 링크 복사/ }).click();
+    const link = linkOf(baseURL, secret);
+    await expect.poll(() => copiedBy(alpha)).toEqual([link]);
+    await expect(alpha.locator('#toast div').filter({ hasText: '링크를 복사' })).toHaveText(squadCopiedNotices[linkReach(new URL(baseURL!).hostname)]);
+
+    // 받은 사람이 링크를 연다. 분대를 기억하고 주소창에서 비밀을 뺀다. 로비는 분대의 작전(경과 시간, 인원, 싸우는 대원)을 보인다.
+    const bravo = await second.newPage();
+    await bravo.goto(link);
+    await expect(bravo.locator('#lobby')).toBeVisible();
+    expect(new URL(bravo.url()).hash).toBe('');
+    expect(await secretOf(bravo)).toBe(secret);
+    await expect(bravo.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 1\/4명 · 전투 1$/);
+    await expect(bravo.locator('#create')).toHaveText('분대 작전에 참가 ↗');
+    await expect(bravo.locator('#squad-rejoin')).toBeHidden();
+    // 다른 탭(같은 브라우저)도 같은 분대를 본다. 링크 없이 맨 주소로 다시 와도 분대의 작전이다.
+    const later = await second.newPage();
+    await later.goto('/');
+    await expect(later.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 1\/4명 · 전투 1$/);
+    // 한 번 누르면 그 작전에 들어가 투입 자리를 고른다. 시작한 사람은 아무것도 누르지 않았다.
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    await expect(bravo.locator('#team-count')).toHaveText('2 / 4');
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+    await expect(alpha.locator('#roster')).toContainText('Bravo');
+    await deployAtCamp(bravo);
+    await expect(bravo.locator('#deploy-panel')).toBeHidden({ timeout: 10000 });
+    // 로비에 남은 탭은 5초마다 다시 물어 늘어난 인원을 보인다.
+    await expect(later.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 2\/4명 · 전투 2$/, { timeout: 12000 });
+    // 들어간 사람도 같은 분대 링크를 복사한다. 다시 나눌 필요가 없다.
+    await bravo.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(bravo)).toEqual([link]);
+  } finally { await first.close(); await second.close(); }
+});
+
+test('when a squad operation ends, one press starts the next, squad members follow with one press, and a member by room code follows without the squad link', async ({ browser, baseURL }) => {
+  // 브라우저 넷이 작전 둘을 지나므로 오래 걸린다. CPU를 한 코어로 묶은 기계에서 90초를 넘겼다(2026-12-03).
+  test.slow();
+  const [first, second, third, fourth] = await newContexts(browser, 4);
+  await catchCopies(third);
+  try {
+    const alpha = await first.newPage();
+    const wire = await relay(alpha);
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    // 분대원 둘은 분대 링크로, 하나는 방 코드로 들어온다. 셋은 투입하지 않고 기다린다.
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    const delta = await fourth.newPage();
+    await delta.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(delta, 'Delta')).toBe(room);
+    // 방 코드로 들어오는 사람은 자기 분대가 따로 있다(전에 다른 분대 링크를 받았다). 그 분대는 그대로이고 이 분대의 비밀을 받지 않는다.
+    const charlie = await third.newPage();
+    const charlieHeard = heard(charlie);
+    const own = newSquadSecret();
+    await charlie.goto(linkOf(baseURL, own));
+    await expect(charlie.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await joinByCode(charlie, room, 'Charlie');
+    await expect(alpha.locator('#team-count')).toHaveText('4 / 4');
+    await expect.poll(() => wire.player?.slots.length).toBe(4);
+    const slots = wire.player!.slots;
+
+    // 시작한 사람이 캠프에 착지하면 작전이 끝난다(짧은 방). 모두 결과 화면을 본다.
+    await deployAtCamp(alpha);
+    for (const page of [alpha, bravo, charlie, delta]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    // 분대 링크로 들어온 사람은 곧바로 다음 작전을 시작하거나, 로비로 가서 장비를 바꾼다. 방 코드로 들어온 사람은 예전처럼 로비로 간다.
+    for (const page of [alpha, bravo, delta]) {
+      await expect(page.locator('#again')).toHaveText('다음 작전 시작 ↗');
+      await expect(page.locator('#result-lobby')).toBeVisible();
+      await expect(page.locator('#result-next')).toBeHidden();
+    }
+    await expect(charlie.locator('#again')).toHaveText('다음 작전 준비 ↗');
+    await expect(charlie.locator('#result-lobby')).toBeHidden();
+    // 끝난 작전은 분대의 작전이 아니다.
+    expect((await statusOf(alpha, secret)).operation).toBeNull();
+
+    // 한 사람이 한 번 눌러 다음 작전을 시작한다. 호출명과 장비는 그대로다.
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).not.toHaveText('------');
+    const next = await alpha.locator('#room-code').innerText();
+    expect(next).not.toBe(room);
+    await expect(alpha.locator('#roster')).toContainText('Alpha');
+    await expect.poll(() => wire.snapshot?.room).toBe(next);
+    expect(wire.player!.slots).toEqual(slots);
+    // 남은 사람의 결과 화면에 알린다. 끌고 가지 않고, 한 번 누르면 들어간다. 다시 나눌 것은 없다.
+    for (const page of [bravo, charlie, delta]) {
+      await expect(page.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+      await expect(page.locator('#again')).toHaveText('다음 작전에 합류 ↗');
+      await expect(page.locator('#room-code')).toHaveText(room);
+    }
+    await expect(charlie.locator('#result-lobby')).toBeVisible();
+    await bravo.locator('#again').click();
+    await expect(bravo.locator('#room-code')).toHaveText(next);
+    await expect(bravo.locator('#roster')).toContainText('Bravo');
+    await charlie.locator('#again').click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    // 장비를 바꾸려는 사람은 로비를 거친다. 로비도 분대의 다음 작전을 보이고, 한 번 누르면 같은 작전이다.
+    await delta.locator('#result-lobby').click();
+    await expect(delta.locator('#lobby')).toBeVisible();
+    await expect(delta.locator('#squad-text')).toHaveText(/^분대 작전 투입 준비 · 3\/4명$/);
+    await expect(delta.locator('#callsign')).toHaveValue('Delta');
+    await delta.locator('input[name="free-slot"][value="dash"]').locator('..').click();
+    await delta.locator('#create').click();
+    await expect(delta.locator('#room-code')).toHaveText(next);
+    await expect(alpha.locator('#team-count')).toHaveText('4 / 4');
+    await expect(alpha.locator('#roster')).toContainText('자유 대시');
+
+    // 방 코드로 들어온 사람은 분대 링크를 받지 않는다. 이 브라우저는 자기 분대를 그대로 기억하고, 서버가 보낸 어느 글에도 이 분대의 비밀이 없다.
+    // 다음 작전의 알림은 받았다(같은 글 묶음에 있다).
+    expect(await secretOf(charlie)).toBe(own);
+    expect(charlieHeard.some(text => text.includes('"type":"next"'))).toBe(true);
+    expect(charlieHeard.filter(text => text.includes(secret))).toEqual([]);
+    // 그 사람이 복사하면 방 코드를 실은 초대 링크다. 자기 분대의 링크가 아니다(받은 사람이 이 방이 아니라 그 사람의 분대로 간다).
+    await charlie.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(charlie)).toEqual([new URL(`/?room=${next}`, baseURL).href]);
+  } finally { for (const context of [first, second, third, fourth]) await context.close(); }
+});
+
+test('a full squad operation tells the member it is full and does not start a second one', async ({ browser, baseURL, request }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    // 방 코드로 셋이 더 들어와 네 자리가 찬다(참가만 하고 접속하지 않은 자리도 15초 동안은 그 사람의 자리다).
+    for (const name of ['B', 'C', 'D']) {
+      const response = await request.post(`/api/rooms/${room}/join`, { data: { name, slots: ['strike', 'parry', 'grab', 'strike'] } });
+      expect(response.status(), name).toBe(200);
+    }
+    const late = await second.newPage();
+    await late.goto(linkOf(baseURL, secret));
+    await expect(late.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 4/4명 · 가득 참');
+    await late.locator('#create').click();
+    await expect(late.locator('#lobby-error')).toHaveText('분대의 작전이 가득 찼습니다. 자리가 나면 다시 참가하세요.');
+    await expect(late.locator('#lobby')).toBeVisible();
+    // 둘째 작전을 만들지 않았다. 분대의 작전은 그대로다.
+    expect((await statusOf(late, secret)).operation?.room).toBe(room);
+    await expect(alpha.locator('#team-count')).toHaveText('4 / 4');
+  } finally { await first.close(); await second.close(); }
+});
+
+test('an operation everyone left shows its time, the main button starts a new one instead, and the old one can still be joined', async ({ page }) => {
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  await deployAtCamp(page);
+  // 착지하면 작전 시간이 흐른다(아무도 투입하지 않은 작전과 적는 법이 다르다).
+  await expect.poll(async () => (await statusOf(page, secret)).operation?.phase, { timeout: 15000 }).toBe('active');
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  // 아무도 없는 작전이다. 작전 시간이 보이고, 주된 버튼은 새 작전 시작이다. 남은 작전에 들어가는 글 버튼이 따로 있다.
+  await expect(page.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 접속한 대원 없음$/);
+  await expect(page.locator('#create')).toHaveText('새 작전 시작 ↗');
+  await expect(page.locator('#squad-rejoin')).toBeVisible();
+  const next = await enterSquad(page, 'Alpha');
+  expect(next).not.toBe(room);
+  // 그 작전도 두고 나오면 그 작전이 분대의 작전이다. 아무도 투입하지 않은 작전은 작전 시간(첫 착지부터) 대신 투입 준비로 적는다.
+  // 남은 작전에 참가를 누르면 그 작전에 들어간다.
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+  await expect(page.locator('#squad-rejoin')).toBeVisible();
+  await page.locator('#squad-rejoin').click();
+  await expect(page.locator('#room-code')).toHaveText(next);
+});
+
+test('leaving a running squad operation and joining it again returns to the same member, even when the operation is full', async ({ browser, baseURL, request }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+
+    // 나왔다가 다시 누르면 새 대원이 아니라 나왔던 대원으로 돌아간다. 끊긴 몸은 재접속 유예 동안 그 자리에 남아 있다(PR #48 리뷰 3).
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(alpha.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 2/4명');
+    await alpha.locator('#create').click();
+    await expect(alpha.locator('#room-code')).toHaveText(room);
+    await expect(alpha.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(bravo.locator('#team-count')).toHaveText('2 / 4');
+
+    // 나온 지 오래되어(재접속 유예가 거의 끝남) 몸이 곧 빠질 때는 그 토큰을 쓰지 않고 새로 참가한다. 옛 몸은 유예가 끝날 때까지 남는다.
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await alpha.evaluate(() => {
+      const left = JSON.parse(sessionStorage.getItem('argus-left')!) as { at: number };
+      sessionStorage.setItem('argus-left', JSON.stringify({ ...left, at: left.at - 115_000 }));
+    });
+    await alpha.locator('#create').click();
+    await expect(alpha.locator('#room-code')).toHaveText(room);
+    await expect(bravo.locator('#team-count')).toHaveText('3 / 4');
+
+    // 한 자리를 방 코드로 더 채워 네 자리가 찼다. 방금 나온 사람의 로비는 가득 참이 아니라 참가를 보이고, 누르면 자기 몸으로 돌아간다.
+    // 새로 참가했다면 120초 동안 "분대의 작전이 가득 찼습니다"였다.
+    const filled = await request.post(`/api/rooms/${room}/join`, { data: { name: 'D', slots: ['strike', 'parry', 'grab', 'strike'] } });
+    expect(filled.status()).toBe(200);
+    await expect(bravo.locator('#team-count')).toHaveText('4 / 4');
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(alpha.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 4/4명');
+    await alpha.locator('#create').click();
+    await expect(alpha.locator('#room-code')).toHaveText(room);
+    await expect(alpha.locator('#lobby-error')).toHaveText('');
+    await expect(bravo.locator('#team-count')).toHaveText('4 / 4');
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a member whose lobby still shows an operation the squad has left joins the squad\'s current one, not the old member there', async ({ browser, baseURL }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    // 둘 다 나온다. 아무도 없는 작전이고, 둘 다 그 작전에 나왔던 대원을 남겨 두었다.
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await bravo.getByRole('button', { name: /작전에서 나가기/ }).click();
+    for (const page of [alpha, bravo]) await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음', { timeout: 10000 });
+    // B의 로비는 더 묻지 못한다(답을 받지 못한 물음은 아는 상태를 그대로 둔다). 그 사이 A가 아무도 없는 작전을 두고 새 작전을 시작한다.
+    await bravo.route('**/api/squads/status', route => route.abort());
+    const fresh = await enterSquad(alpha, 'Alpha');
+    expect(fresh).not.toBe(room);
+    // B의 로비는 아직 옛 작전을 보인다. 남은 작전에 참가를 누르면 옛 작전의 몸으로 돌아가지 않고 분대의 지금 작전에 들어가 A와 만난다.
+    // 로비가 본 작전으로 클라이언트가 정했을 때는 아무도 없는 옛 작전에 혼자 들어갔다(PR #48 재리뷰 3).
+    await expect(bravo.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    await bravo.locator('#squad-rejoin').click();
+    await expect(bravo.locator('#room-code')).toHaveText(fresh);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+    await expect(bravo.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveCount(0);
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a squad link pasted into an open tab switches the squad at once and leaves the address bar, without pulling the tab out of its operation', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(quietRoom);
+    const room = await enterSquad(page, 'Alpha');
+    const old = (await secretOf(page))!;
+    // 작전 중에 다른 분대의 링크를 주소창에 붙여 넣는다. # 뒤만 바뀌어 페이지를 다시 읽지 않는다(hashchange).
+    // 처음 열 때만 읽었을 때는 아무 일도 없고 비밀이 주소창에 남았다(PR #48 재리뷰 2). 작전은 그대로이고, 바뀐 분대는 로비에서 쓴다.
+    const other = newSquadSecret();
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, other);
+    await expect(page.locator('#toast div').filter({ hasText: '받은 링크의 분대로' })).toHaveText('받은 링크의 분대로 바꿨습니다 · 로비에서 시작하는 작전부터');
+    expect(await secretOf(page)).toBe(other);
+    expect(new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#operation')).toBeVisible();
+    await expect(page.locator('#room-code')).toHaveText(room);
+    await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+
+    // 로비에서 옛 분대의 링크를 붙여 넣으면 다음 물음(5초)을 기다리지 않고 곧바로 그 분대를 묻는다.
+    const asked = page.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad === old, { timeout: 2500 });
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, old);
+    await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    await asked;
+    expect(await secretOf(page)).toBe(old);
+    expect(new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음', { timeout: 10000 });
+    await expect(page.locator('#squad-rejoin')).toBeVisible();
+
+    // 모양이 틀린 링크는 알리고 주소에서 뺀다. 기억하던 분대는 그대로다.
+    await page.evaluate(() => { location.hash = 'squad=short'; });
+    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    expect(new URL(page.url()).hash).toBe('');
+    expect(await secretOf(page)).toBe(old);
+  } finally { await context.close(); }
+});
+
+test('going back to a squad operation by its room code returns to the same member and keeps it the squad\'s room', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  await catchCopies(context);
+  try {
+    const page = await context.newPage();
+    await page.goto(quietRoom);
+    const room = await enterSquad(page, 'Alpha');
+    const secret = (await secretOf(page))!;
+    // 나가기로 나오면 서버가 떠난 것으로 센다. 로비는 모두 떠난 작전을 보인다.
+    await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    // 방 코드를 쳐서 돌아간다. 서버가 나왔던 대원을 돌려주고, 곧바로 있는 대원으로 센다(PR #48 3차 리뷰 1).
+    await page.getByLabel('방 코드').fill(room);
+    await page.getByRole('button', { name: '참가', exact: true }).click();
+    await expect(page.locator('#room-code')).toHaveText(room);
+    await expect(page.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(page.locator('#team-count')).toHaveText('1 / 4');
+    // 분대 주소로 들어갔던 방이라는 표시를 되살린다. 초대 링크 복사는 방 코드 링크가 아니라 분대 주소다(3차 리뷰 4).
+    await page.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(page)).toEqual([linkOf(baseURL, secret)]);
+  } finally { await context.close(); }
+});
+
+test('a tab that reloads before the answer of going back to its own member still gets back to that member', async ({ page, baseURL }) => {
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  // 작전 중인 탭에서 분대 링크를 다시 연다. 이 탭의 복구 정보가 있어도 로비가 분대의 작전을 보이고, 주된 버튼은 같은 대원으로 돌아간다.
+  await page.goto(linkOf(baseURL, secret));
+  await expect(page.locator('#create')).toBeEnabled();
+  // 누르면 서버는 같은 대원을 돌려주며 토큰을 새로 낸다. 그 답이 망에서 사라진다(요청은 서버에 닿고 답만 페이지에 오지 않는다).
+  let answered = false;
+  await page.route('**/api/squads/enter', async route => { await route.fetch(); answered = true; await route.abort(); });
+  await page.locator('#create').click();
+  await expect.poll(() => answered).toBe(true);
+  // 새로 고치면 복구 정보의 옛 토큰으로 저절로 접속한다. 서버가 그 토큰을 받지 않았을 때는 1008로 닫혀 복구 정보를 지웠고, 몸은 재접속 유예
+  // 동안 자리를 차지한 채 남았다(PR #48 9차 리뷰 1).
+  await page.unroute('**/api/squads/enter');
+  await page.reload();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(page.locator('#team-count')).toHaveText('1 / 4');
+  await expect(page.locator('#lobby-error')).toHaveText('');
+});
+
+test('an operation everyone left that is still full of their members says it is full and hides joining it', async ({ page, baseURL }) => {
+  // 넷이 모두 나가기로 떠났고, 떠난 몸 넷이 재접속 유예 동안 자리를 차지한다. 서버의 답을 이렇게 바꿔 화면만 본다.
+  const operation = { room: 'ABCDEF', players: 4, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 83.4 };
+  await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
+  await page.goto(linkOf(baseURL, newSquadSecret()));
+  // 그 작전에 자기 몸이 없는 사람에게는 남은 작전에 참가를 보이지 않는다. 누르면 늘 가득 참(409)이었다(PR #48 3차 리뷰 3).
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 4/4명 · 가득 참');
+  await expect(page.locator('#squad-rejoin')).toBeHidden();
+  await expect(page.locator('#create')).toHaveText('새 작전 시작 ↗');
+  // 그 작전에서 나왔던 탭은 가득 차 있어도 그 몸으로 돌아가므로 보인다.
+  await page.evaluate(() => sessionStorage.setItem('argus-left', JSON.stringify({ guest: { room: 'ABCDEF', id: 'x', token: 'y' }, at: Date.now() })));
+  await page.reload();
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 접속한 대원 없음');
+  await expect(page.locator('#squad-rejoin')).toBeVisible();
+});
+
+test('the next operation on the result screen starts a new one instead of joining one everyone has left', async ({ browser, baseURL }) => {
+  // 브라우저 둘이 작전 둘을 지나므로 오래 걸린다.
+  test.slow();
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    await deployAtCamp(alpha);
+    for (const page of [alpha, bravo]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    // A가 다음 작전을 시작했다가 장비를 바꾸려고 나가기로 나온다. 그 작전은 모두 떠난 작전이다. B의 결과 화면은 그 작전을 알고 있다.
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).not.toHaveText('------');
+    const next = await alpha.locator('#room-code').innerText();
+    expect(next).not.toBe(room);
+    await expect(bravo.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(alpha.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    // B가 다음 작전에 합류를 누르면 로비처럼 새 작전을 시작한다. 떠난 몸만 선 그 작전에 혼자 들어가지 않는다(PR #48 4차 리뷰 2).
+    await bravo.locator('#again').click();
+    await expect.poll(async () => {
+      const code = await bravo.locator('#room-code').innerText();
+      return code === '------' || code === room ? 'waiting' : code;
+    }, { timeout: 15000 }).not.toBe('waiting');
+    const fresh = await bravo.locator('#room-code').innerText();
+    expect(fresh).not.toBe(next);
+    expect((await statusOf(bravo, secret)).operation?.room).toBe(fresh);
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a member by room code keeps the next operation when going to the lobby from the result screen, and an old code brings them back to the same member', async ({ browser, baseURL }) => {
+  // 브라우저 둘이 작전 둘을 지나므로 오래 걸린다.
+  test.slow();
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    // 방 코드로 들어오는 사람은 자기 분대가 따로 있다. 로비의 주된 버튼은 그 분대를 가리킨다.
+    const charlie = await second.newPage();
+    await charlie.goto(linkOf(baseURL, newSquadSecret()));
+    await expect(charlie.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await joinByCode(charlie, room, 'Charlie');
+    await deployAtCamp(alpha);
+    for (const page of [alpha, charlie]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).not.toHaveText('------');
+    const next = await alpha.locator('#room-code').innerText();
+    await expect(charlie.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+    // 장비를 바꾸려고 로비로 간다. 로비는 받은 다음 작전의 참가를 앞세운다. 남기지 않았을 때는 그 방으로 갈 길이 없었다(PR #48 5차 리뷰 2).
+    await charlie.locator('#result-lobby').click();
+    await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(charlie.locator('#join')).toHaveText(`${next} 방에 참가 ↗`);
+    await charlie.locator('#join').click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+    // 그 작전에서 나가기로 나온 뒤, 끝난 작전의 옛 코드로 다시 참가한다. 서버가 분대의 지금 작전으로 옮기고, 거기 남긴 자기 대원으로 돌아간다.
+    // 새 대원이 되면 한 사람이 두 자리를 차지했다(5차 리뷰 3).
+    await charlie.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await charlie.getByLabel('방 코드').fill(room);
+    await charlie.getByRole('button', { name: '참가', exact: true }).click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    await expect(charlie.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(charlie.locator('#toast div').filter({ hasText: '옮겨 간' })).toHaveText(`분대가 옮겨 간 작전 ${next}에 들어왔습니다`);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a member by room code whose join to the next operation fails keeps that room code in the lobby', async ({ browser }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    // 방 코드로 들어온 사람이다. 작전을 실제로 끝내지 않고 스냅샷을 작전 종료로 바꾸고, 분대원이 다음 작전을 시작했다는 알림을 넣는다.
+    const charlie = await second.newPage();
+    let ending = false;
+    let told = false;
+    await charlie.routeWebSocket(/\/ws$/, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => {
+        if (ending && typeof message === 'string') {
+          const data = JSON.parse(message);
+          if (data.type === 'snapshot') message = JSON.stringify({ ...data, phase: 'ended', result: 'success' });
+          ws.send(message);
+          if (!told) { told = true; ws.send(JSON.stringify({ type: 'next', room: 'ZZZZZ2' })); }
+          return;
+        }
+        ws.send(message);
+      });
+    });
+    await joinByCode(charlie, room, 'Charlie');
+    ending = true;
+    await expect(charlie.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 그 작전은 그 사이에 가득 찼다. 참가가 409로 실패해도 받은 방 코드는 로비의 입력란에 남아, 자리가 나면 다시 누를 수 있다(PR #48 7차 리뷰 3).
+    await charlie.route('**/api/rooms/ZZZZZ2/join', route => route.fulfill({ status: 409, json: { error: '들어갈 수 없는 방입니다.' } }));
+    await charlie.locator('#again').click();
+    await expect(charlie.locator('#lobby')).toBeVisible();
+    await expect(charlie.locator('#lobby-error')).toHaveText('들어갈 수 없는 방입니다.');
+    await expect(charlie.locator('#room-input')).toHaveValue('ZZZZZ2');
+  } finally { await first.close(); await second.close(); }
+});
+
+test('leaving while the connection is down still tells the server, so the operation counts as everyone left', async ({ page }) => {
+  // 페이지와 서버 사이의 WebSocket을 가운데서 잇다가 끊는다. 끊은 뒤의 재접속은 받지 않는다.
+  let down = false;
+  let live: { page: WebSocketRoute; server: WebSocketRoute } | undefined;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    if (down) { void ws.close({ code: 4000, reason: 'down' }); return; }
+    live = { page: ws, server: ws.connectToServer() };
+  });
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  await expect.poll(() => live !== undefined).toBe(true);
+  // 망이 끊긴다. 서버는 나가기 알림 없이 연결이 닫힌 것을 보므로 떠난 대원으로 치지 않는다.
+  down = true;
+  const droppedAt = await page.evaluate(() => Date.now());
+  await live!.server.close();
+  await live!.page.close({ code: 4000, reason: 'down' });
+  await expect(page.locator('#toast div').filter({ hasText: '연결을 복구' })).toBeVisible();
+  await expect.poll(async () => (await statusOf(page, secret)).operation?.present).toBe(1);
+  // 재접속을 기다리는 동안 나가기를 누르면 leave 메시지를 보낼 연결이 없으므로 HTTP로 알린다(PR #48 4차 리뷰 3).
+  const told = page.waitForRequest(request => request.url().endsWith(`/api/rooms/${room}/leave`));
+  // 나간 기록은 나가기를 누른 때가 아니라 연결이 끊긴 때부터 센다. 서버의 재접속 유예가 그때부터다(8차 리뷰 2).
+  await page.waitForTimeout(2000);
+  const clickedAt = await page.evaluate(() => Date.now());
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await told;
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+  const left = await page.evaluate(() => JSON.parse(sessionStorage.getItem('argus-left')!) as { at: number });
+  expect(left.at).toBeGreaterThanOrEqual(droppedAt);
+  expect(left.at).toBeLessThan(clickedAt - 1000);
+});
+
+test('leaving while a dead connection still looks open also tells the server over HTTP', async ({ page }) => {
+  // 페이지와 서버 사이의 WebSocket을 가운데서 잇다가, 연결은 연 채 오가는 글만 버린다. 망이 바뀐 휴대폰에서 죽은 연결이 브라우저에 OPEN으로
+  // 남은 것과 같다. 그 사이 누른 나가기의 leave 메시지는 서버에 닿지 않는다.
+  let dead = false;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(message => { if (!dead) server.send(message); });
+    server.onMessage(message => { if (!dead) ws.send(message); });
+  });
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  await expect.poll(async () => (await statusOf(page, secret)).operation?.present).toBe(1);
+  dead = true;
+  // 연결 상태와 관계없이 HTTP로도 알린다. 연결이 OPEN일 때 보내지 않았을 때는 그 작전이 재접속 유예 동안 있는 대원 하나로 남았다(PR #48 6차 리뷰 1).
+  const told = page.waitForRequest(request => request.url().endsWith(`/api/rooms/${room}/leave`));
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await told;
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+});
+
+test('a squad the browser cannot store replaces the stored one instead of falling back to it', async ({ page, baseURL }) => {
+  const old = newSquadSecret();
+  await page.goto(linkOf(baseURL, old));
+  await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+  // 저장소가 가득 차 분대를 적지 못하게 된다.
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (key === 'argus-squad') throw new DOMException('저장 공간이 가득 찼습니다', 'QuotaExceededError');
+      set.call(this, key, value);
+    };
+  });
+  // 받은 다른 분대의 링크를 붙여 넣으면 그 분대를 묻는다. 저장소에 남은 옛 분대로 돌아가지 않는다(PR #48 4차 리뷰 4).
+  const fresh = newSquadSecret();
+  const asked = page.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad === fresh, { timeout: 2500 });
+  await page.evaluate(secret => { location.hash = `squad=${secret}`; }, fresh);
+  await asked;
+  await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+  expect(await secretOf(page)).toBeNull();
+});
+
+// 분대 주소로 들어간 작전을 끝난 것으로 보이게 하고, 분대원이 다음 작전 ZZZZZ2를 시작했다는 알림을 넣는다(실제로 끝내지 않는다).
+// 페이지 쪽 연결(route)을 남겨 두어 검사가 그 연결을 닫을 수 있다.
+async function fakeEndWithNext(page: Page) {
+  const state: { ending: boolean, told: boolean, route?: WebSocketRoute } = { ending: false, told: false };
+  await page.routeWebSocket(/\/ws$/, ws => {
+    state.route = ws;
+    const server = ws.connectToServer();
+    server.onMessage(message => {
+      if (state.ending && typeof message === 'string') {
+        const data = JSON.parse(message);
+        if (data.type === 'snapshot') message = JSON.stringify({ ...data, phase: 'ended', result: 'success' });
+        ws.send(message);
+        if (!state.told) { state.told = true; ws.send(JSON.stringify({ type: 'next', room: 'ZZZZZ2' })); }
+        return;
+      }
+      ws.send(message);
+    });
+  });
+  return state;
+}
+
+test('after another tab switched squads, going to the lobby from the result screen keeps the next operation to join', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const state = await fakeEndWithNext(page);
+    await page.goto(quietRoom);
+    await enterSquad(page, 'Alpha');
+    state.ending = true;
+    await expect(page.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 같은 브라우저의 다른 탭에서 다른 분대 링크를 열었다. 로비의 주된 버튼은 이제 그 분대를 가리킨다.
+    const tab = await context.newPage();
+    await tab.goto(linkOf(baseURL, newSquadSecret()));
+    await expect(tab.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    // 장비를 바꾸려고 로비로 간다. 받은 다음 작전의 참가를 앞세운다. 앞세우지 않았을 때는 그 코드가 사라지고 주된 버튼이 다른 분대로 들어갔다(PR #48 8차 리뷰 1).
+    await page.locator('#result-lobby').click();
+    await expect(page.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(page.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
+    // 결과 카드의 다음 작전 줄도 처음 값으로 비웠다(방마다 바뀌는 글, 8차 리뷰 4).
+    expect(await page.locator('#result-next').textContent()).toBe('');
+  } finally { await context.close(); }
+});
+
+test('after another tab switched squads, a failed next operation from the result screen leaves the next operation to join', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const state = await fakeEndWithNext(page);
+    await page.goto(quietRoom);
+    await enterSquad(page, 'Alpha');
+    state.ending = true;
+    await expect(page.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    const tab = await context.newPage();
+    await tab.goto(linkOf(baseURL, newSquadSecret()));
+    await expect(tab.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    // 이 방의 분대로 다음 작전에 들어가려다 가득 차 실패한다. 로비에 남는데, 받은 다음 작전의 참가가 앞에 있다(8차 리뷰 1).
+    await page.route('**/api/squads/enter', route => route.fulfill({ status: 409, json: { error: '분대의 작전이 가득 찼습니다.' } }));
+    await page.locator('#again').click();
+    await expect(page.locator('#lobby-error')).toHaveText('분대의 작전이 가득 찼습니다.');
+    await expect(page.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(page.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
+  } finally { await context.close(); }
+});
+
+test('a member by room code whose connection expires on the result screen keeps the next operation to join', async ({ browser }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    const alphaState = await fakeEndWithNext(alpha);
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const charlie = await second.newPage();
+    const state = await fakeEndWithNext(charlie);
+    await joinByCode(charlie, room, 'Charlie');
+    state.ending = true;
+    alphaState.ending = true;
+    await expect(charlie.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    await expect(alpha.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 결과 화면을 띄운 채 30초 넘게 끊겼다 돌아오면 끝난 방은 이미 지워져, 서버가 다시 붙는 연결을 1008로 닫는다. 지금 연결을 1008로 닫아
+    // 그 장면을 만든다. 방 코드로 들어온 사람은 받은 다음 작전의 참가가 로비에 남는다. 남지 않았을 때는 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
+    state.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
+    await expect(charlie.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.');
+    await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(charlie.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
+    // 분대 주소로 들어온 사람은 로비의 주된 버튼이 분대의 작전으로 가므로 받은 코드를 앞세우지 않는다.
+    alphaState.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
+    await expect(alpha.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.');
+    await expect(alpha.locator('#lobby')).not.toHaveClass(/\binvited\b/);
+  } finally { await first.close(); await second.close(); }
+});
+
+test('the next operation on the result screen follows the squad this tab entered, even after another tab switched squads', async ({ browser, baseURL }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    await deployAtCamp(alpha);
+    for (const page of [alpha, bravo]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    // 분대원이 다음 작전을 시작했다. 결과를 보던 사람에게 그 방이 알려진다.
+    await bravo.locator('#again').click();
+    await expect(bravo.locator('#room-code')).not.toHaveText('------');
+    const next = await bravo.locator('#room-code').innerText();
+    expect(next).not.toBe(room);
+    await expect(alpha.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+    // 그 사이에 같은 브라우저의 다른 탭에서 다른 분대 링크를 열었다. 브라우저가 기억하는 분대가 바뀐다.
+    const other = newSquadSecret();
+    const tab = await first.newPage();
+    await tab.goto(linkOf(baseURL, other));
+    await expect(tab.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    expect(await secretOf(alpha)).toBe(other);
+    // 결과 화면의 버튼은 이 탭이 든 분대의 다음 작전으로 간다. 브라우저가 기억하는 분대로 가면 다른 분대의 새 작전이 생겼다(PR #48 리뷰 1).
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).toHaveText(next);
+    await expect(bravo.locator('#team-count')).toHaveText('2 / 4');
+    expect((await statusOf(alpha, other)).operation).toBeNull();
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a lobby asks again at once when another tab switches the squad, and a status request that never answers stops blocking the main button', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  try {
+    const host = await context.newPage();
+    await host.goto(quietRoom);
+    const room = await enterSquad(host, 'Alpha');
+    const secret = (await secretOf(host))!;
+    // 같은 브라우저의 로비 탭이 그 작전을 보인다.
+    const lobby = await context.newPage();
+    await lobby.goto('/');
+    await expect(lobby.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 1/4명');
+    // 막 물은 뒤에 다른 탭이 새 분대를 만든다. 다음 물음(5초 뒤)을 기다리지 않고 곧바로 새 분대를 묻는다(PR #48 리뷰 6).
+    const changer = await context.newPage();
+    await changer.goto('/');
+    await expect(changer.locator('#new-squad')).toBeVisible();
+    await lobby.waitForResponse(response => response.url().endsWith('/api/squads/status'));
+    const asked = lobby.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad !== secret, { timeout: 2500 });
+    await changer.locator('#new-squad').click();
+    await changer.locator('#new-squad').click();
+    await asked;
+    await expect(lobby.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await expect(lobby.locator('#create')).toHaveText('새 작전 시작 ↗');
+    expect((await statusOf(lobby, secret)).operation?.room).toBe(room);
+
+    // 방에서 나온 로비의 상태 요청이 답을 받지 못한다(망을 바꾸는 휴대폰의 반쯤 끊긴 연결). 모르는 동안 잠근 주된 버튼을, 시간 제한으로
+    // 요청을 그만두고 풀어 준다. 서버는 누를 때 다시 정한다(PR #48 리뷰 5). 모르는 것을 "작전 없음"이라고 단정하지 않고, 버튼 글도 참가와
+    // 시작 어느 쪽이든 맞는 말이다(8차 리뷰 3).
+    await host.route('**/api/squads/status', () => { /* 답하지 않는다. */ });
+    await host.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(host.locator('#squad-text')).toHaveText('내 분대 · 작전 확인 중');
+    await expect(host.locator('#create')).toBeDisabled();
+    await expect(host.locator('#squad-text')).toHaveText('내 분대 · 작전을 확인하지 못함', { timeout: 8000 });
+    await expect(host.locator('#create')).toBeEnabled();
+    await expect(host.locator('#create')).toHaveText('작전에 들어가기 ↗');
+  } finally { await context.close(); }
+});
+
+test('a new squad gets a new link, the old link leads only to the old squad, and opening another squad link switches with a note', async ({ browser, baseURL }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const old = (await secretOf(alpha))!;
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    // 새 분대는 두 번 눌러 만든다. 한 번만 눌렀으면 그대로다.
+    await expect(alpha.locator('#new-squad')).toHaveText('새 분대 만들기');
+    await alpha.locator('#new-squad').click();
+    await expect(alpha.locator('#new-squad')).toHaveText('한 번 더 누르면 새 분대를 만듭니다');
+    expect(await secretOf(alpha)).toBe(old);
+    await alpha.locator('#new-squad').click();
+    const fresh = (await secretOf(alpha))!;
+    expect(fresh).not.toBe(old);
+    expect(validSquadSecret(fresh)).toBe(true);
+    await expect(alpha.locator('#squad-text')).toHaveText('새 분대를 만들었습니다 · 작전을 시작하고 링크를 나누세요');
+    await expect(alpha.locator('#create')).toHaveText('새 작전 시작 ↗');
+    const next = await enterSquad(alpha, 'Alpha');
+    expect(next).not.toBe(room);
+    expect((await statusOf(alpha, fresh)).operation?.room).toBe(next);
+    // 옛 링크는 옛 분대다. 새 분대의 작전을 보이지 않고, 들어가도 새 분대의 작전이 아니다.
+    const oldMember = await second.newPage();
+    await oldMember.goto(linkOf(baseURL, old));
+    await expect(oldMember.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 접속한 대원 없음');
+    const elsewhere = await enterSquad(oldMember, 'Old');
+    expect([room, next]).not.toContain(elsewhere);
+    // 다른 분대의 링크를 열면 그 분대로 바꾸고 알린다. 있던 작전으로 저절로 돌아가지 않고 로비에서 그 분대의 작전을 보인다.
+    await alpha.goto(linkOf(baseURL, old));
+    await expect(alpha.locator('#lobby')).toBeVisible();
+    await expect(alpha.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    expect(await secretOf(alpha)).toBe(old);
+    await expect(alpha.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 1\/4명 · 전투 0$|^분대 작전 투입 준비 · 1\/4명$/, { timeout: 10000 });
+  } finally { await first.close(); await second.close(); }
+});
+
+test('a first visit by a squad link shows the lobby instead of the welcome, and a malformed squad link is dropped with a note', async ({ browser, baseURL }) => {
+  // 훈련을 시작한 적이 없는 브라우저다(첫 방문 화면이 나온다).
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    await expect(page.locator('#welcome')).toBeVisible();
+    // 분대 링크로 오면 첫 방문 화면 대신 로비다. 분대의 작전에 곧바로 합류하게 한다. 훈련은 로비의 훈련 버튼으로 한다.
+    // # 뒤만 다른 주소로 가면 페이지를 다시 읽지 않으므로(같은 문서 안의 이동) 빈 페이지를 거친다.
+    const secret = newSquadSecret();
+    await page.goto('about:blank');
+    await page.goto(linkOf(baseURL, secret));
+    await expect(page.locator('#lobby')).toBeVisible();
+    await expect(page.locator('#welcome')).toBeHidden();
+    await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    expect(new URL(page.url()).hash).toBe('');
+    // 모양이 틀린 링크는 알리고 주소에서 뺀다. 기억하던 분대는 그대로다.
+    await page.goto('about:blank');
+    await page.goto('/#squad=short');
+    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    expect(new URL(page.url()).hash).toBe('');
+    expect(await secretOf(page)).toBe(secret);
+    // 첫 방문 화면이 열린 탭에 모양이 틀린 링크를 붙여 넣어도 로비로 바뀌고, 기억하는 분대를 물어 주된 버튼이 풀린다.
+    // 묻지 않았을 때는 "작전 확인 중"으로 잠긴 채 남았다(PR #48 3차 리뷰 7).
+    await page.goto('about:blank');
+    await page.goto('/');
+    await expect(page.locator('#welcome')).toBeVisible();
+    await page.evaluate(() => { location.hash = 'squad=short'; });
+    await expect(page.locator('#lobby')).toBeVisible();
+    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
+    await expect(page.locator('#create')).toBeEnabled();
+    expect(new URL(page.url()).hash).toBe('');
+  } finally { await context.close(); }
+});
+
+test('on a phone the squad line fits the lobby header, and the result card with the next operation fits a short screen', async ({ browser, baseURL }) => {
+  const host = await browser.newContext();
+  const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+  try {
+    const alpha = await host.newPage();
+    await alpha.goto(quietRoom);
+    await enterSquad(alpha, 'Alpha');
+    await deployAtCamp(alpha);
+    const secret = (await secretOf(alpha))!;
+    const page = await phone.newPage();
+    // 작전을 실제로 끝내지 않고 스냅샷을 작전 종료로 바꾸고, 분대원이 다음 작전을 시작했다는 알림을 넣어 화면에 넘긴다.
+    let ending = false;
+    let told = false;
+    await page.routeWebSocket(/\/ws$/, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => {
+        if (ending && typeof message === 'string') {
+          const data = JSON.parse(message);
+          if (data.type === 'snapshot') message = JSON.stringify({ ...data, phase: 'ended', result: 'success' });
+          ws.send(message);
+          if (!told) { told = true; ws.send(JSON.stringify({ type: 'next', room: 'ZZZZZ2' })); }
+          return;
+        }
+        ws.send(message);
+      });
+    });
+    await page.goto(linkOf(baseURL, secret));
+    await expect(page.locator('body')).toHaveClass(/\btouch\b/);
+    // 터치 로비의 분대 줄은 머리글 자리를 쓰고 한 줄이다. 로비가 휴대폰 가로 화면 한 장에 들어간다.
+    await expect(page.locator('#squad-text')).toHaveText(/^분대 작전 \d\d:\d\d · 1\/4명 · 전투 1$/);
+    await expect(page.locator('#new-squad')).toHaveText('새 분대');
+    for (const size of [{ width: 844, height: 390 }, { width: 740, height: 320 }, { width: 568, height: 320 }, { width: 533, height: 320 }]) {
+      const name = `${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      const layout = await page.evaluate(() => {
+        const panel = document.querySelector('.loadout-panel')!;
+        const lines = (element: Element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+        };
+        const tools = [...document.querySelectorAll('.touch-entry-tools button')].filter(button => !(button as HTMLElement).hidden).map(button => Math.round(button.getBoundingClientRect().top));
+        return {
+          page: document.documentElement.scrollHeight > innerHeight || document.documentElement.scrollWidth > innerWidth,
+          panel: panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1,
+          squadLines: lines(document.getElementById('squad-text')!),
+          toolRows: new Set(tools).size,
+        };
+      });
+      expect(layout, name).toEqual({ page: false, panel: false, squadLines: 1, toolRows: 1 });
+      for (const target of [page.locator('#squad-text'), page.locator('#create'), page.locator('#new-squad'), page.locator('#lobby-full'), page.locator('.touch-gear label').last()]) {
+        await expect(target, name).toBeInViewport({ ratio: 1 });
+      }
+    }
+    await page.screenshot({ path: 'test-results/argus-squad-lobby.png' });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.locator('#create').tap();
+    await expect(page.locator('#deploy-panel')).toBeVisible();
+    await page.evaluate(() => document.fullscreenElement ? document.exitFullscreen() : undefined);
+    ending = true;
+    await expect(page.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ2');
+    // 높이 320px 휴대폰 가로 화면에서도 알림 줄과 두 버튼이 든 카드 전체가 화면 안에 있고, 두 버튼의 가운데를 누르면 그 버튼이 받는다.
+    for (const size of [{ width: 844, height: 390 }, { width: 740, height: 320 }, { width: 568, height: 320 }, { width: 533, height: 320 }]) {
+      const name = `${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      await expect(page.locator('.result-card'), name).toBeInViewport({ ratio: 1 });
+      const onTop = await page.evaluate(() => ['again', 'result-lobby'].map(id => {
+        const button = document.getElementById(id)!;
+        const area = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(area.left + area.width / 2, area.top + area.height / 2);
+        return hit !== null && button.contains(hit);
+      }));
+      expect(onTop, name).toEqual([true, true]);
+    }
+    await page.screenshot({ path: 'test-results/argus-squad-result.png' });
+    await page.locator('#result-lobby').tap();
+    await expect(page.locator('#lobby')).toBeVisible();
+  } finally { await host.close(); await phone.close(); }
+});
