@@ -9,7 +9,7 @@ paths:
 ## 준비
 
 - 설정(`client/playwright.config.ts`): 작업자 1, 재시도 0, 검사 제한 90초, 화면 1440×960, `--disable-webgl`(Canvas 렌더러 경로를 검사한다), 기본 주소는 `ARGUS_URL`이나 `http://127.0.0.1:5077`이다. 검사 브라우저는 훈련을 마친 브라우저(localStorage `argus-tutorial=done`, `storageState`)로 시작한다. 처음 온 사람은 로비 대신 첫 방문 화면을 보므로(`client-main.md`의 "튜토리얼"), 이 값이 없으면 로비에서 시작하는 검사가 모두 막힌다. `browser.newContext()`로 손으로 연 문맥에도 들어가고(2026-11-24에 재서 확인), 파일의 `test.use({ storageState })`도 그 파일에서 손으로 연 문맥에까지 들어간다. 첫 방문을 보는 `tutorial.spec.ts`는 파일 전체를 빈 저장소로 두고, 훈련을 마친 브라우저가 필요한 검사만 `addInitScript`로 값을 넣는다.
-- 서버가 필요한 검사는 클라이언트를 먼저 빌드하고(`npm --prefix client run build`, `wwwroot`가 있어야 화면이 나온다) 서버를 `Argus__Missions__AllowHandmade=true`와 `Argus__Limits__EntriesPerMinute=1000`으로 띄운 뒤 돌린다. 앞의 것이 없으면 손으로 만든 맵과 조용한 방의 방 만들기가 HTTP 403이다. 뒤의 것이 없으면 운영 한도(주소당 1분에 방 만들기와 참가를 합쳐 30번)에 걸려, 검사가 빨리 돌 때 429를 받는다(2026-11-22 CI에서 초대 검사가 그렇게 실패했다).
+- 서버가 필요한 검사는 클라이언트를 먼저 빌드하고(`npm --prefix client run build`, `wwwroot`가 있어야 화면이 나온다) 서버를 `Argus__Missions__AllowHandmade=true`와 `Argus__Limits__EntriesPerMinute=1000`으로 띄운 뒤 돌린다. 앞의 것이 없으면 손으로 만든 맵과 조용한 방의 방 만들기가 HTTP 403이다. 뒤의 것이 없으면 운영 한도(주소당 1분에 방 만들기와 참가를 합쳐 30번)에 걸려, 검사가 빨리 돌 때 429를 받는다(2026-11-22 CI에서 초대 검사가 그렇게 실패했다). 전체를 돌리는 서버는 `Argus__Limits__MaxRooms=64`도 준다. 검사는 방을 계속 만들고 모두 끊긴 방은 재접속 유예(120초) 동안 남아, 운영의 방 수 상한(32)으로는 `squad.spec.ts` 바로 뒤의 `touch.spec.ts` 검사가 "서버의 작전 공간이 가득 찼습니다"(503)를 받았다(2026-12-07, PR #48. CI가 남긴 기록으로 센 동시 방 수가 32였고, 검사 둘을 더하기 전 CI는 30). 공용 `~/.cache/argus-work/tools/srv.sh`는 셋을 모두 준다.
 - 검사가 끝나면 서버를 SIGTERM으로 끈다. 남은 기록은 `dotnet run --project tools/Argus.Replay -- server/Argus.Server/recordings --strict`로 재생해 볼 수 있다(CI가 그렇게 한다). 서버를 띄운 때와 같은 커밋에서 재생한다. 그 사이에 커밋하면 기록을 모두 다른 코드 버전으로 건너뛴다(`recording.md`).
 
 ## 파일마다 필요한 것
