@@ -16,7 +16,9 @@ internal static class Program
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         builder.Services.AddSingleton<RecordingStore>(CreateRecordingStore);
-        builder.Services.AddSingleton<RoomHost>(CreateRoomHost);
+        // 방 수 상한은 시작할 때 한 번 읽는다. 잘못 적었으면 서버를 띄우지 않는다(참가 한도와 같다).
+        int maxRooms = ReadLimit(builder.Configuration, "Argus:Limits:MaxRooms", RoomHost.DefaultMaxRooms);
+        builder.Services.AddSingleton<RoomHost>(services => CreateRoomHost(services, maxRooms));
         builder.Services.AddHostedService(GetRoomHost);
         int entriesPerMinute = ReadEntriesPerMinute(builder.Configuration);
         builder.Services.AddRateLimiter(options => ConfigureRateLimiter(options, entriesPerMinute));
@@ -66,13 +68,14 @@ internal static class Program
 
     // 방을 진행하는 곳이다. 설정 Argus:Missions:AllowHandmade가 켜져 있으면 방을 만들 때 손으로 만든 맵을 고를 수 있다.
     // 정해진 맵이 필요한 검사(브라우저 검사의 임무 봇)만 쓴다. 운영에서는 끈다(기본값).
-    private static RoomHost CreateRoomHost(IServiceProvider services)
+    // 서버 전체의 방 수 상한은 설정 Argus:Limits:MaxRooms(기본 32, RoomHost.DefaultMaxRooms)다. 브라우저 검사의 서버만 올린다.
+    private static RoomHost CreateRoomHost(IServiceProvider services, int maxRooms)
     {
         IConfiguration configuration = services.GetRequiredService<IConfiguration>();
         ILogger<RoomHost> logger = services.GetRequiredService<ILogger<RoomHost>>();
         RecordingStore recordings = services.GetRequiredService<RecordingStore>();
         bool allowHandmade = configuration.GetValue("Argus:Missions:AllowHandmade", false);
-        return new RoomHost(logger, recordings, allowHandmade);
+        return new RoomHost(logger, recordings, allowHandmade, null, maxRooms);
     }
 
     private static void ConfigureKestrel(KestrelServerOptions options)
@@ -102,15 +105,21 @@ internal static class Program
     // 제한기는 처음 값으로 남아 실행 중에 바꿔도 일부 주소에만 들었다(2번). 그래서 실행 중에 바꾸는 것은 지원하지 않는다.
     private static int ReadEntriesPerMinute(IConfiguration configuration)
     {
-        string? text = configuration["Argus:Limits:EntriesPerMinute"];
+        return ReadLimit(configuration, "Argus:Limits:EntriesPerMinute", DefaultEntriesPerMinute);
+    }
+
+    // 설정의 한도 값 하나를 읽는다. 없으면 기본값이고, 1 이상의 정수가 아니면 서버를 띄우지 않는다(까닭은 위 ReadEntriesPerMinute).
+    private static int ReadLimit(IConfiguration configuration, string key, int fallback)
+    {
+        string? text = configuration[key];
         if (string.IsNullOrWhiteSpace(text))
         {
-            return DefaultEntriesPerMinute;
+            return fallback;
         }
         int limit;
         if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out limit) || limit < 1)
         {
-            throw new InvalidOperationException($"설정 Argus:Limits:EntriesPerMinute는 1 이상의 정수여야 합니다(지금 값: {text}).");
+            throw new InvalidOperationException($"설정 {key}는 1 이상의 정수여야 합니다(지금 값: {text}).");
         }
         return limit;
     }

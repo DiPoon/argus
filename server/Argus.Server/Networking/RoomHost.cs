@@ -408,8 +408,10 @@ public sealed class RoomHost : BackgroundService
     public const int TutorialSupplyUses = 20;
     // 짧은 방(검사용)의 탈출 확보 시간(초)이다. 착지한 뒤 곧바로 작전이 끝나게 짧게 둔다.
     public const double BriefExtractionSeconds = 1;
-    // 서버 전체에 동시에 둘 수 있는 방 수다.
-    public const int MaxRooms = 32;
+    // 서버 전체에 동시에 둘 수 있는 방 수의 기본값(운영)이다. 설정 Argus:Limits:MaxRooms로 바꿀 수 있고(Program.CreateRoomHost),
+    // 브라우저 검사의 서버만 올린다. 검사는 방을 계속 만들고, 모두 끊긴 방은 재접속 유예(120초) 동안 남아 2분 창 안의 방이 32개에 닿았다
+    // (2026-12-07, PR #48 10차 반영의 CI에서 squad.spec 다음의 touch.spec 검사가 503. 기록으로 센 동시 방 수가 9차 CI는 30, 그때는 32).
+    public const int DefaultMaxRooms = 32;
     // 한 주소가 동시에 가질 수 있는 방 수다. 방을 만들고 접속을 붙잡아 두는 방법으로 몇 개 주소만으로
     // 방 32개 상한을 채우지 못하게 한다. 끝난 방도 끝난 때와 마지막 연결 해제 가운데 늦은 때부터 30초(Room.EndedRoomGrace) 남으므로
     // 혼자 여러 판을 연달아 해도 걸리지 않을 만큼은 둔다.
@@ -428,6 +430,8 @@ public sealed class RoomHost : BackgroundService
     // 끝난 작전의 방도 사라질 때까지 남는다. 분대가 다음 작전을 시작하면 그 방의 연결에 알리기 위해서다(AnnounceNext).
     // 방이 사라지면 그 방을 가리키던 값도 지운다(ForgetSquad). 그래서 방이 하나도 남지 않은 분대에 대해서는 아무것도 쥐지 않는다.
     private readonly ConcurrentDictionary<string, Room> _squads = new ConcurrentDictionary<string, Room>();
+    // 서버 전체에 동시에 둘 수 있는 방 수다(DefaultMaxRooms, 설정으로 바꿀 수 있다).
+    private readonly int _maxRooms;
     // 같은 분대의 작전 요청을 한 줄로 세우는 잠금이다. 둘이 거의 함께 눌러도 분대의 작전은 하나만 생긴다.
     // 분대마다 잠금을 만들어 두면 쉬는 분대의 값이 남으므로, 정해 둔 수의 잠금을 분대의 값으로 나눠 쓴다. 그래서 다른 분대의 새 작전을 대개
     // 기다리지 않지만, 해시가 같은 잠금에 걸린 분대끼리는 한쪽이 새 방의 맵을 만들고 기록 파일을 여는 동안(최악 십수 ms) 다른 쪽의 들어가기와
@@ -435,8 +439,13 @@ public sealed class RoomHost : BackgroundService
     // 잠금 차례: 분대 잠금 → (방 잠금 | 생성 잠금). 방 잠금이나 생성 잠금을 쥔 채 분대 잠금을 잡는 길은 없다.
     private readonly object[] _squadGates = CreateSquadGates(64);
 
-    public RoomHost(ILogger<RoomHost> logger, RecordingStore? recordings = null, bool allowHandmade = false, Func<byte[]>? seeds = null)
+    public RoomHost(ILogger<RoomHost> logger, RecordingStore? recordings = null, bool allowHandmade = false, Func<byte[]>? seeds = null, int maxRooms = DefaultMaxRooms)
     {
+        if (maxRooms < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxRooms), "방 수 상한은 1 이상이어야 합니다.");
+        }
+        _maxRooms = maxRooms;
         _logger = logger;
         _recordings = recordings;
         _allowHandmade = allowHandmade;
@@ -632,7 +641,7 @@ public sealed class RoomHost : BackgroundService
     // 상한은 등록된 방과 맵을 만들고 있는 방(예약)을 합쳐 센다. address가 null이면 주소별 상한은 보지 않는다.
     private EntryFailure Reserve(string? address)
     {
-        if (_rooms.Count + _reserved >= MaxRooms)
+        if (_rooms.Count + _reserved >= _maxRooms)
         {
             return EntryFailure.ServerFull;
         }
