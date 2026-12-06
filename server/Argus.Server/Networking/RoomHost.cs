@@ -426,7 +426,7 @@ public sealed class RoomHost : BackgroundService
     private const int MaxReportLength = 200;
     // 분대마다 지금 작전의 방이다(이슈 #46). 키는 분대 비밀에서 계산한 값(SquadSecret.Key)이고 비밀은 어디에도 두지 않는다.
     // 끝난 작전의 방도 사라질 때까지 남는다. 분대가 다음 작전을 시작하면 그 방의 연결에 알리기 위해서다(AnnounceNext).
-    // 방이 사라지면 그 방을 가리키던 값도 지운다(ForgetSquad). 그래서 진행 중인 작전이 없는 분대에 대해서는 아무것도 쥐지 않는다.
+    // 방이 사라지면 그 방을 가리키던 값도 지운다(ForgetSquad). 그래서 방이 하나도 남지 않은 분대에 대해서는 아무것도 쥐지 않는다.
     private readonly ConcurrentDictionary<string, Room> _squads = new ConcurrentDictionary<string, Room>();
     // 같은 분대의 작전 요청을 한 줄로 세우는 잠금이다. 둘이 거의 함께 눌러도 분대의 작전은 하나만 생긴다.
     // 분대마다 잠금을 만들어 두면 쉬는 분대의 값이 남으므로, 정해 둔 수의 잠금을 분대의 값으로 나눠 쓴다. 그래서 다른 분대의 새 작전을 대개

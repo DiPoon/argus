@@ -34,7 +34,9 @@ public static class SquadSecret
     }
 
     // 서버가 쥐는 분대의 값이다. 비밀의 SHA-256이라 이 값으로 비밀을 되찾을 수 없다. 서버를 다시 켜도 같은 비밀은 같은 값이 되지만,
-    // 서버는 이 값도 진행 중인 작전이 있는 동안만 쥔다(RoomHost의 분대 등록부와 방). 모양이 맞는 비밀만 넘긴다.
+    // 서버는 이 값도 그 분대의 방이 하나라도 남아 있는 동안만 쥔다(RoomHost의 분대 등록부와 방의 Room.Squad). 진행 중인 방만이 아니다.
+    // 끝난 방은 끝난 뒤 30초(결과 화면의 연결이 남아 있으면 그동안, 이슈 #50), replace로 둔 방은 재접속 유예 동안 남는다(PR #48 10차 리뷰 3).
+    // 모양이 맞는 비밀만 넘긴다.
     public static string Key(string secret)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("argus-squad:" + secret));
