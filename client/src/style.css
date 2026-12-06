@@ -1302,7 +1302,6 @@ kbd {
 /* 종류 칸: 그 종류의 기술 가운데 하나를 고른다. 칸의 상성 색을 왼쪽 줄과 이름에 쓴다. */
 .kind-slot { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:14px; border-left:2px solid currentColor; padding-left:8px }
 .kind-slot legend strong { font-weight:600 }
-.kind-slot legend kbd { margin:0 7px 0 0 }
 .kind-slot label>span { padding:9px }
 .kind-slot.skill-strike legend strong { color:var(--strike) }
 .kind-slot.skill-block legend strong { color:var(--block) }
@@ -1604,3 +1603,37 @@ body.touch .tutorial-guide .guide-step { display:inline; margin-right:8px; font-
 body.touch .tutorial-guide b { display:inline; font-size:11px }
 body.touch .tutorial-guide p:first-of-type { margin-top:3px }
 body.touch .tutorial-guide p { margin:0 0 2px }
+
+/* 키 설정(이슈 #44, main.ts·keysettings.ts). PC 화면의 위쪽 줄에서 연다. 터치 화면은 위쪽 줄이 없고 여는 버튼도 만들지 않는다. */
+.key-settings-open { font-size:10px; padding:6px 10px; background:none; border:1px solid #3d4a40; color:#b5c0b4; white-space:nowrap }
+/* 연결 상태는 한 줄이다. 여는 버튼이 들어가 폭 320px 창에서 "분대 연결됨"이 두 줄로 꺾였다. 좁은 창의 위쪽 줄은 아래에서 이름을 줄여 자리를 낸다. */
+.connection { white-space:nowrap }
+@media(max-width:440px) {
+  .brand { font-size:18px; letter-spacing:3px; gap:8px }
+  .brand-mark { font-size:28px }
+  .top-right { gap:12px }
+}
+/* 키 이름 하나(예: "Num Enter")는 줄을 바꾸지 않는다. 기술 막대의 칸이 좁으면 두 키 사이(" / ")에서만 꺾인다.
+   기술 막대에서는 전투 HUD의 설명 글 규칙(.combat-hud span: 블록, 10px, 회색)을 받지 않고 키 글자를 따른다. 받으면 키 이름마다 줄이 갈렸다. */
+.key-label, .combat-hud .key-label { display:inline; white-space:nowrap; font-size:inherit; color:inherit }
+.key-dialog { width:min(540px, calc(100% - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:22px 26px; color:#e7eadd; background:#17221e;
+  border:1px solid #4b5844; box-shadow:0 12px 25px #0006 }
+.key-dialog::backdrop { background:#000a }
+.key-head { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.key-head h2 { margin:0; font-size:20px }
+.key-head .text-button { font-size:12px; padding:6px 0 }
+.key-help { margin:10px 0 14px; color:#a6b3aa; font-size:12px; line-height:1.7 }
+.key-group { margin:12px 0 4px; color:var(--muted); font-size:10px; letter-spacing:1px }
+.key-row { display:grid; grid-template-columns:minmax(0,1fr) repeat(2,minmax(84px,120px)); gap:8px; align-items:center; padding:3px 0 }
+.key-name { font-size:12px; color:#d7e0d0 }
+.key-name small { margin-left:4px; color:#8d9c95; font-size:10px }
+.key-cell { min-height:32px; padding:6px 8px; border:1px solid #526044; background:#101a18; color:#e7eadd; font-family:monospace; font-size:12px; overflow-wrap:anywhere }
+.key-cell.unset { color:var(--muted) }
+.key-cell.capturing { border-color:var(--lime); color:var(--lime); font-family:inherit; font-size:11px }
+.key-message { min-height:20px; margin:12px 0 0; color:#c4cdc0; font-size:11px; line-height:1.6 }
+.key-message.refused { color:#eabd73 }
+.key-actions { display:flex; justify-content:flex-end; margin-top:10px }
+@media(max-width:440px) {
+  .key-dialog { padding:16px }
+  .key-row { grid-template-columns:minmax(0,1fr) repeat(2,minmax(64px,90px)); gap:6px }
+}
