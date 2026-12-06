@@ -472,6 +472,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
   const squadEntry = inputCode === undefined && !tutorial;
   let squad = squadEntry ? squadSecret ?? rememberedSquad() : undefined;
   if (squadEntry && squad === undefined) { squad = newSquadSecret(); rememberSquad(squad); }
+  // 누른 때 브라우저가 기억하던 분대다. 답을 기다리는 사이 분대가 바뀌었는지 가린다(아래).
+  const rememberedAtPress = rememberedSquad();
   // 방을 만드는 동안에는 첫 방문 화면의 건너뛰기도 막는다. 누르면 로비가 보였다가 요청이 끝나는 순간 훈련 방이 열렸다(PR #41 리뷰 5).
   const entryButtons = ['create', 'join', 'tutorial-start', 'tutorial-skip', 'lobby-tutorial', 'squad-rejoin', 'new-squad'].map(id => $<HTMLButtonElement>(id));
   // 전체 화면은 누름 안에서만 켤 수 있으므로 서버의 답을 기다리기 전에 켠다.
@@ -553,6 +555,10 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     else squadRoom = undefined;
     if (squadRoom) sessionStorage.setItem(squadRoomKey, JSON.stringify(squadRoom)); else sessionStorage.removeItem(squadRoomKey);
     squadNote = '';
+    // 답을 기다리는 사이 분대가 바뀌었다(주소창에 붙여 넣은 링크, 다른 탭). 요청은 누른 때의 분대로 나갔으므로 이 작전은 그 분대의 것이고,
+    // 초대 링크 복사와 결과 화면의 다음 작전도 그 분대를 쓴다. 로비에는 바꿨다는 안내가 떴으므로 작전 화면에서도 알린다. 알리지 않았을 때는
+    // 바꿨다는 안내 뒤에 옛 분대의 작전에 말없이 들어갔다(PR #48 10차 리뷰 2). 작전 중에 링크를 붙여 넣었을 때와 같은 모양이다.
+    if (squadEntry && rememberedSquad() !== rememberedAtPress) toast('들어가는 사이 분대가 바뀌었습니다 · 로비에서 시작하는 작전부터');
     // 초대는 여기서 치우지 않는다. 그 방의 첫 스냅샷을 받은 때 치운다(connect).
     await openOperation();
   } catch (error) {
@@ -1497,6 +1503,9 @@ if (saved && squadInvite.secret === undefined && (invite.room === undefined || i
   rememberTutorialRoom(saved.room);
   rememberSquadRoom(saved.room);
   if (invite.room !== undefined) showInvite(invite.room);
+  // 모양이 틀린 분대 링크(메신저가 잘라 버린 링크)는 주소창에서 뺐다. 작전으로 돌아가므로 로비 대신 알림으로 알린다. 열린 탭에 붙여 넣었을 때와
+  // 같다. 알리지 않았을 때는 링크가 말없이 사라져 받은 사람이 분대에 든 줄 알았다(PR #48 10차 리뷰 1).
+  if (squadInvite.malformed) toast('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
   void openOperation();
 } else {
   // 다른 방의 초대 링크로 왔으면 있던 방으로 돌아가지 않고 초대받은 방의 참가를 보인다. 링크를 누른 사람은 그 방에 들어가려는 것이다.
