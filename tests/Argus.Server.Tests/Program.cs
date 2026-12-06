@@ -144,14 +144,15 @@ internal static class TestTools
     // 시드를 정해 둔 RoomHost다. 운영 서버는 방마다 무작위 시드로 맵을 만들지만, 검사가 무작위 맵에서 돌면
     // 실행마다 결과가 달라지고 실패한 맵을 다시 볼 수 없다. 검사의 RoomHost는 모두 이것으로 만든다.
     // seeds를 넘기면 검사가 시드를 내주는 방식을 정할 수 있다(내준 시드 수 세기, 맵을 만드는 도중에 끼어들기 등).
-    public static RoomHost NewHost(RecordingStore? recordings = null, bool allowHandmade = false, Func<byte[]>? seeds = null)
+    // maxRooms는 서버 전체의 방 수 상한이다(설정 Argus:Limits:MaxRooms와 같다).
+    public static RoomHost NewHost(RecordingStore? recordings = null, bool allowHandmade = false, Func<byte[]>? seeds = null, int maxRooms = RoomHost.DefaultMaxRooms)
     {
         if (seeds == null)
         {
             TestSeeds numbered = new TestSeeds();
             seeds = numbered.Next;
         }
-        return new RoomHost(NullLogger<RoomHost>.Instance, recordings, allowHandmade, seeds);
+        return new RoomHost(NullLogger<RoomHost>.Instance, recordings, allowHandmade, seeds, maxRooms);
     }
 
     // 운영 서버처럼 정수 틱으로만 진행한다. 한 틱에 못 미치는 나머지는 한 틱으로 올려 센다(Rules.ToTicks).

@@ -43,6 +43,7 @@ internal static class LifecycleTests
         tests.Add(new TestCase("A room with nobody left is released soon instead of holding a slot for fifteen minutes", EmptyRoomExpiry));
         tests.Add(new TestCase("One address cannot hold more than a few rooms at once", RoomsPerAddress));
         tests.Add(new TestCase("A full server refuses new rooms before generating their maps", ServerFull));
+        tests.Add(new TestCase("A room limit raised by the setting holds more rooms and still refuses past it", RaisedRoomLimit));
         tests.Add(new TestCase("Rooms whose maps are still being generated count toward the room limits", PendingRooms));
         tests.Add(new TestCase("A room that fails while generating its map gives its reserved slot back", FailedCreation));
         tests.Add(new TestCase("Room creation and joining report why they failed so the HTTP layer can answer accurately", EntryFailures));
@@ -1258,12 +1259,30 @@ internal static class LifecycleTests
         }
     }
 
+    // 브라우저 검사의 서버만 방 수 상한을 올린다(설정 Argus:Limits:MaxRooms). 올린 상한까지 받고, 그 너머는 거절한다.
+    // 검사는 방을 계속 만들고 모두 끊긴 방이 재접속 유예 동안 남아, 운영의 상한(32)으로는 CI의 브라우저 검사가 503을 받았다(PR #48 10차 반영).
+    private static void RaisedRoomLimit()
+    {
+        TestSeeds seeds = new TestSeeds();
+        int limit = RoomHost.DefaultMaxRooms + 4;
+        using RoomHost host = NewHost(null, false, seeds.Next, limit);
+        for (int i = 0; i < limit; i++)
+        {
+            Check(host.Create(new EntryRequest("pilot")) != null, $"올린 상한 안의 {i + 1}번째 방을 만들지 못했습니다");
+        }
+        EntryFailure failure;
+        Check(host.Create(new EntryRequest("late"), null, out failure) == null, "올린 상한보다 많은 방을 만들었습니다");
+        Equal(failure, EntryFailure.ServerFull);
+        Equal(seeds.Issued, limit);
+        Throws<ArgumentOutOfRangeException>(() => NewHost(null, false, null, 0));
+    }
+
     private static void ServerFull()
     {
         TestSeeds seeds = new TestSeeds();
         using RoomHost host = NewHost(null, false, seeds.Next);
         // 주소별 상한에서 뺀 접속(주소 null)으로 서버의 방을 상한까지 채운다.
-        for (int i = 0; i < RoomHost.MaxRooms; i++)
+        for (int i = 0; i < RoomHost.DefaultMaxRooms; i++)
         {
             Check(host.Create(new EntryRequest("pilot")) != null, $"{i + 1}번째 방을 만들지 못했습니다");
         }
@@ -1271,7 +1290,7 @@ internal static class LifecycleTests
         Check(host.Create(new EntryRequest("late"), null, out failure) == null, "서버의 방 상한보다 많은 방을 만들었습니다");
         Equal(failure, EntryFailure.ServerFull);
         // 거절한 요청은 맵을 만들기 전에 걸렀다. 맵을 만들 때 쓰는 시드를 받지 않았다.
-        Equal(seeds.Issued, RoomHost.MaxRooms);
+        Equal(seeds.Issued, RoomHost.DefaultMaxRooms);
     }
 
     // 시드를 내주면서 같은 RoomHost로 방을 한 번 더 만든다. RoomHost는 자리를 예약한 뒤 맵을 만들기 직전에 시드를 받으므로,
@@ -1329,7 +1348,7 @@ internal static class LifecycleTests
         Equal(seeds.Issued, RoomHost.MaxRoomsPerAddress);
 
         // 서버 전체의 상한도 같다. 주소별 상한에서 뺀 접속으로 방을 하나 덜 채운 뒤, 마지막 방을 만드는 동안 하나 더 들어온다.
-        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.MaxRooms - 1; i++)
+        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.DefaultMaxRooms - 1; i++)
         {
             Check(host.Create(new EntryRequest("b")) != null, $"{i + 1}번째 방을 만들지 못했습니다");
         }
@@ -1338,7 +1357,7 @@ internal static class LifecycleTests
         Check(host.Create(new EntryRequest("b")) != null, "서버의 마지막 자리에 방을 만들지 못했습니다");
         Check(seeds.Nested == null, "맵을 만들고 있는 방을 세지 않아 서버의 방이 상한을 넘었습니다");
         Equal(seeds.NestedFailure, EntryFailure.ServerFull);
-        Equal(seeds.Issued, RoomHost.MaxRooms);
+        Equal(seeds.Issued, RoomHost.DefaultMaxRooms);
     }
 
     // 시드를 내줄 때 한 번 예외를 낸다. 맵이나 Match를 만들다 실패한 경우와 같다.
@@ -1383,7 +1402,7 @@ internal static class LifecycleTests
             Check(host.Create(new EntryRequest("a"), address, out made) != null, $"실패한 요청의 예약이 남아 이 주소의 {i + 1}번째 방을 만들지 못했습니다");
         }
         // 서버 전체의 예약도 돌려놓았으므로 남은 자리를 모두 채울 수 있고, 그다음에야 가득 찬다.
-        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.MaxRooms; i++)
+        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.DefaultMaxRooms; i++)
         {
             Check(host.Create(new EntryRequest("b")) != null, $"실패한 요청의 예약이 남아 {i + 1}번째 방을 만들지 못했습니다");
         }
