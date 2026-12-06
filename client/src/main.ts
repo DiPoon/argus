@@ -25,6 +25,7 @@ const slotKeys = (slot: number, joiner?: string) => keysOf(slotAction(slot), joi
 const firstKey = (action: Action) => keySettings.labels(action)[0] ?? '키 없음';
 // 걷는 키다. 위·왼쪽·아래·오른쪽의 첫째 키를 차례로 쓴다(기본값이면 W·A·S·D).
 const moveActions = ['up', 'left', 'down', 'right'] as const;
+const isMove = (action: Action | undefined) => action !== undefined && (moveActions as readonly Action[]).includes(action);
 // 걷는 키를 이어 쓴 글이다. 다 한 글자면 붙여 쓰고(WASD), 아니면 사이를 띄운다.
 const moveText = () => {
   const labels = moveActions.map(firstKey);
@@ -379,18 +380,18 @@ let pointerButtons = 0;
 let pointerBaseline = false;
 // onMap은 지도(캔버스)에서 받은 이벤트다. 새로 누르는 것은 지도에서만 받는다(투입 위치를 고르는 클릭은 빼고 부른다).
 function syncButtons(buttons: number, onMap: boolean, fresh = false) {
-  // 키 설정 화면이 열린 동안은 버튼을 맞추지 않는다. 열 때 입력을 비웠고(대원이 멈춘다), 닫은 뒤 처음 움직일 때 기준값을 받는다. 열린 동안 받으면
-  // 아래에서 쥔 이동 버튼이 되살아나 열린 화면 뒤에서 걷는다(키보드도 열린 동안의 키는 게임으로 가지 않는다).
-  if (keySettings.isOpen) return;
   if (pointerBaseline) {
+    // 키 설정 화면이 열린 동안은 기준값 받기를 미룬다. 열 때 입력을 비웠고(대원이 멈춘다), 닫은 뒤 처음 움직일 때 받는다. 열린 동안 받으면 아래에서
+    // 쥔 이동 버튼이 되살아나 열린 화면 뒤에서 걷는다(키보드도 열린 동안의 키는 게임으로 가지 않는다). 열린 화면에서 새로 누른 것(fresh)은 미루지
+    // 않는다. 그 누름은 앞의 버튼을 모두 뗐다는 뜻이라 되살릴 것이 없다. 미루면 누른 채 Esc로 닫았을 때 그 버튼으로 걸었다(여섯째 리뷰 1).
+    if (!fresh && keySettings.isOpen) return;
     pointerBaseline = false;
     if (!fresh) {
       pointerButtons = buttons;
       // 쥔 버튼 가운데 이동에 붙은 것은 다시 쥔 것으로 친다. 키보드의 이동 키가 자동 반복으로 되살아나 다시 걷는 것과 같다. 기준값으로만 받았을
       // 때는 연결이 끊겼다 이어지거나 창을 다녀온 뒤 쥐고 있어도 서 있었다(PR #45 다섯째 리뷰 2). 기술 칸·전체 지도의 버튼은 다시 눌러야 한다.
       for (const [button, bit] of buttonBits.entries()) {
-        const action = keySettings.actionOf(mouseInput(button));
-        if ((buttons & bit) !== 0 && action && (moveActions as readonly Action[]).includes(action)) mouseButtons.add(button);
+        if ((buttons & bit) !== 0 && isMove(keySettings.actionOf(mouseInput(button)))) mouseButtons.add(button);
       }
       return;
     }
@@ -536,11 +537,26 @@ async function openOperation() {
     catch { world = undefined; leave(); $('lobby-error').textContent = '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'; return; }
     world.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
     const canvas = world.app.canvas;
+    // 투입을 기다리는 동안 지도의 좌클릭은 투입 위치를 고른다. 서버처럼 분대가 본 칸의 빈 지면에만 투입한다.
+    const choosesLanding = () => me()?.state === 'waiting' && snapshot?.phase !== 'ended';
+    const chooseLanding = (event: PointerEvent) => {
+      if (!world) return;
+      const point = world.screenToWorld(event.clientX, event.clientY);
+      const check = world.deployCheck(point);
+      if (check === 'unseen') { toast('아직 보지 못한 곳에는 투입할 수 없습니다.'); return; }
+      if (check === 'blocked') { toast('벽을 피해 빈 지면을 선택하세요.'); return; }
+      world.landing = point; updateUi();
+    };
     canvas.addEventListener('pointermove', event => {
       // 손가락은 조준에 쓰지 않는다. 손가락이 지나간 자리를 조준으로 치면 기술 버튼을 누를 때마다 방향이 튄다.
       if (fingerLike(event)) return;
       mouse = { x: event.clientX, y: event.clientY, known: true };
-      syncButtons(event.buttons, true);
+      // 다른 버튼을 쥔 채 누른 좌클릭은 pointerdown 대신 pointermove로 온다. 그것으로도 투입 위치를 고른다. 받지 않았을 때는 이동에 붙인 버튼을 쥔 채
+      // 쓰러지면 떼기 전까지 지도에서 고를 수 없었다(PR #45 여섯째 리뷰 4. 예전에도 우클릭을 쥔 채면 그랬다). 새로 누른 것인지는 직전 상태와 견준다.
+      // event.button은 믿지 않는다. WebKit은 그냥 움직일 때도 0을 보내, 끄는 동안 위치가 계속 바뀐다(2026-12-07 Playwright로 잼).
+      const leftPressed = !pointerBaseline && (event.buttons & 1) !== 0 && (pointerButtons & 1) === 0;
+      if (leftPressed && choosesLanding()) { syncButtons(event.buttons, false); chooseLanding(event); }
+      else syncButtons(event.buttons, true);
     });
     canvas.addEventListener('pointerdown', event => {
       if (!world || event.button < 0 || event.button >= buttonBits.length) return;
@@ -549,14 +565,9 @@ async function openOperation() {
       const touched = fingerLike(event);
       if (touched && me()?.state !== 'waiting') return;
       if (!touched) mouse = { x: event.clientX, y: event.clientY, known: true };
-      if (event.button === 0 && me()?.state === 'waiting' && snapshot?.phase !== 'ended') {
-        const point = world.screenToWorld(event.clientX, event.clientY);
+      if (event.button === 0 && choosesLanding()) {
         if (!touched) syncButtons(event.buttons, false, true);
-        // 서버처럼 분대가 본 칸의 빈 지면에만 투입한다.
-        const check = world.deployCheck(point);
-        if (check === 'unseen') { toast('아직 보지 못한 곳에는 투입할 수 없습니다.'); return; }
-        if (check === 'blocked') { toast('벽을 피해 빈 지면을 선택하세요.'); return; }
-        world.landing = point; updateUi();
+        chooseLanding(event);
       } else { syncButtons(event.buttons, true, true); }
     });
     canvas.addEventListener('contextmenu', event => event.preventDefault());
@@ -1057,7 +1068,14 @@ $('again').addEventListener('click', leave);
 for (const type of ['pointerup', 'pointercancel'] as const) {
   window.addEventListener(type, event => { if (!fingerLike(event)) syncButtons(event.buttons, false); });
 }
-window.addEventListener('pointermove', event => { if (!fingerLike(event) && event.target !== world?.app.canvas) syncButtons(event.buttons, false); });
+window.addEventListener('pointermove', event => {
+  if (fingerLike(event)) return;
+  if (event.target !== world?.app.canvas) syncButtons(event.buttons, false);
+  reviveShift(event);
+});
+// 캔버스 밖에서 새로 누른 것도 상태에는 적는다(동작으로는 치지 않는다). 적지 않으면 입력을 비운 뒤의 기준값(pointerBaseline)이 그대로 남아, 이어진
+// 움직임이 방금 누른 이동 버튼을 비우기 전부터 쥔 것으로 되살렸다. 좌클릭을 이동에 붙인 사람이 창을 다녀와 옆 패널의 버튼을 누르면 걸었다(여섯째 리뷰 1).
+window.addEventListener('pointerdown', event => { if (!fingerLike(event) && event.target !== world?.app.canvas) syncButtons(event.buttons, false, true); });
 window.addEventListener('blur', clearInput);
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
 // 두 Shift는 한 키다(keys.ts의 codesOf). 키 이벤트의 shiftKey가 거짓이면 어느 Shift도 쥐고 있지 않으므로 둘 다 뗀 것으로 친다. Windows는 두 Shift를
@@ -1085,6 +1103,15 @@ document.addEventListener('click', event => {
 // Shift를 먼저 떼고 숫자판 키를 뗀 뒤 곧바로 누른 Shift(대시)가 무시됐다(다섯째 리뷰 3). 실제 Windows의 이벤트 차례와 시각은 재지 못했다.
 let numpadShift = false;
 let numpadShiftAt = -Infinity;
+// 이동에 붙인 Shift를 쥐고 있으면 되살린다. 다른 이동 키는 입력을 비운 뒤에도 자동 반복 keydown이 keys에 되살리지만, macOS는 Shift의 keydown을 자동
+// 반복하지 않아 쥐고 있어도 다시 걷지 않았다(PR #45 여섯째 리뷰 3). 그래서 다른 키나 포인터 이벤트의 shiftKey로 안다. 어느 쪽 Shift인지는 몰라도
+// 되는데, 뗄 때 shiftKey가 거짓이면 둘 다 뗀 것으로 치기 때문이다(forgetShiftUnlessHeld). 기술 칸의 Shift는 되살리지 않는다(다시 눌러야 한다).
+// 입력란에 대문자를 쓰는 중의 Shift와 조합 키의 Shift는 게임 키가 아니다(keydown과 같다).
+function reviveShift(event: KeyboardEvent | PointerEvent) {
+  if (!guest || keySettings.isOpen || document.activeElement instanceof HTMLInputElement) return;
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (isMove(keySettings.actionOf('Shift')) && !shiftCodes.some(code => keys.has(code))) keys.add(shiftCodes[0]);
+}
 const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
 window.addEventListener('keydown', event => {
   forgetShiftUnlessHeld(event);
@@ -1121,6 +1148,7 @@ window.addEventListener('keydown', event => {
   // 이 키를 keys에 넣기 전에 부른다. 그 슬롯을 이미 누르고 있던 다른 입력과 겹쳐 누른 것인지를 pressSlot이 가린다.
   if (pressed > 0 && !event.repeat && !fakeShift && me()?.state === 'alive') pressSlot(pressed);
   keys.add(event.code);
+  reviveShift(event);
   // 살아 있지 않을 때 누른 기술 키는 다시 눌러야 한다. 살아 있을 때 새로 누르면(자동 반복이 아니면) 다시 쓸 수 있다.
   // 자동 반복으로 되살아난 기술 키도 다시 눌러야 한다. 누르고 있는 것으로 치면, 같은 슬롯의 다른 입력(마우스)으로 짧게 낸
   // 기술의 기운을 그 키가 최대 시간까지 이어 준다(PR #28 리뷰 4번).
