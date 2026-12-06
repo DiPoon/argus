@@ -69,6 +69,12 @@ test('keys that the browser or the system takes are refused with a reason, and t
   const numpad = (code: string, key: string, altKey: boolean, metaKey: boolean) => historyShortcut({ code, key, altKey, metaKey });
   expect([numpad('Numpad4', 'ArrowLeft', true, false), numpad('Numpad6', 'ArrowRight', false, true), numpad('Numpad7', 'Home', true, false),
     numpad('Numpad4', '4', true, false)]).toEqual([true, true, true, false]);
+  // macOS의 홈 페이지(Cmd+Shift+H, 자판이 다르면 H가 다른 자리)와 리눅스 Firefox의 뒤로·앞으로(Ctrl+[·])다(여섯째 리뷰 2). Cmd+H(앱 숨기기),
+  // Ctrl+Shift+H(방문 기록), Cmd+Shift+[(탭 바꾸기)는 지금 탭의 주소를 옮기지 않는다.
+  const combo = (code: string, key: string, held: string) => historyShortcut({ code, key, altKey: held.includes('alt'), metaKey: held.includes('meta'), ctrlKey: held.includes('ctrl'), shiftKey: held.includes('shift') });
+  expect([combo('KeyH', 'h', 'meta shift'), combo('KeyJ', 'H', 'meta shift'), combo('BracketLeft', '[', 'ctrl'), combo('BracketRight', ']', 'ctrl')]).toEqual([true, true, true, true]);
+  expect([combo('KeyH', 'h', 'meta'), combo('KeyH', 'H', 'shift'), combo('KeyH', 'H', 'ctrl shift'), combo('BracketLeft', '{', 'meta shift'), combo('BracketLeft', '[', '')])
+    .toEqual([false, false, false, false, false]);
   for (const [code, reason] of [['Escape', 'Esc'], ['Delete', 'Delete'], ['Backspace', 'Backspace'], ['Tab', 'Tab'], ['F5', '기능 키'], ['F12', '기능 키'], ['ControlLeft', 'Ctrl'],
     ['AltRight', 'Alt'], ['MetaLeft', 'Windows 키'], ['CapsLock', '켜고 끄는'], ['NumLock', '켜고 끄는'], ['Lang1', '입력기'], ['HangulMode', '입력기'],
     ['PrintScreen', '운영체제'], ['ContextMenu', '운영체제'], ['BrowserBack', '고를 수 없습니다'], ['MediaPlayPause', '고를 수 없습니다'], ['', '고를 수 없습니다']]) {
@@ -135,6 +141,8 @@ test('key names take 로 or 으로 by the sound they end with', () => {
 function watch(page: Page) {
   const inputs: { held: number[]; pressed: number[]; moveX: number; moveY: number; at: number }[] = [];
   let snapshot: Snapshot | undefined;
+  // 맵의 크기와 캠프 자리는 첫 스냅샷에만 온다.
+  let map: Snapshot['map'] | undefined;
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('websocket', ws => {
@@ -142,12 +150,13 @@ function watch(page: Page) {
       try { const data = JSON.parse(frame.payload.toString()); if (data.type === 'input') inputs.push({ ...data, at: Date.now() }); } catch { }
     });
     ws.on('framereceived', frame => {
-      try { const data = JSON.parse(frame.payload.toString()); if (data.type === 'snapshot') snapshot = data; } catch { }
+      try { const data = JSON.parse(frame.payload.toString()); if (data.type === 'snapshot') { snapshot = data; map = data.map ?? map; } } catch { }
     });
   });
   return {
     inputs, errors,
     get state() { return snapshot; },
+    get map() { return map; },
     get player(): Player | undefined { return snapshot?.players.find(p => p.id === snapshot?.you); },
     pressedCount: (slot: number) => inputs.reduce((sum, input) => sum + input.pressed.filter(pressed => pressed === slot).length, 0),
   };
@@ -376,17 +385,37 @@ test('a moved key still down after its skill is over is spent by a click on the 
   expect(me.errors).toEqual([]);
 });
 
-test('a mouse button pressed on the map before landing does not cast after landing', async ({ page }) => {
+test('a mouse button pressed on the map before landing does not cast after landing, and a left click picks the spot even while another button is held', async ({ page }) => {
   // 투입을 기다리는 동안(투입 중 5초) 지도에서 누른 기술 버튼은 누름이 아니다. 예전처럼 살아 있을 때 누른 버튼만 기술로 친다.
   // 누름으로 치면 착지한 뒤 첫 입력에 실려 나간다.
   const me = watch(page);
   await page.goto(quietRoom);
   await page.getByRole('button', { name: '새 작전 시작' }).click();
   await expect.poll(() => me.player?.state).toBe('waiting');
+  const map = (await page.locator('#canvas-host canvas').boundingBox())!;
+  // 다른 버튼(우클릭)을 쥔 채 누른 좌클릭은 pointerdown 대신 pointermove로 온다. 그것으로도 투입 위치를 고른다. 받지 않았을 때는 이동에 붙인 버튼을 쥔
+  // 채 쓰러지면 지도에서 고를 수 없었다(PR #45 여섯째 리뷰 4). 투입을 기다리는 동안은 맵 전체가 캔버스 가운데에 보인다(World.draw).
+  const field = me.map!;
+  const zoom = Math.min((map.width - 70) / field.width, (map.height - 120) / field.height);
+  const at = (x: number, y: number) => [map.x + map.width / 2 + (x - field.width / 2) * zoom, map.y + map.height / 2 + (y - field.height / 2) * zoom] as const;
+  const camp = at(field.campX, field.campY), unseen = at(field.width * .75, field.height / 2);
+  await expect(page.locator('#deploy')).toHaveText('위치 선택 필요');
+  await page.mouse.move(...camp);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.down({ button: 'left' });
+  await expect(page.locator('#deploy')).toHaveText('5초 후 투입 ↗');
+  // 누른 채 끌어도 다시 고르지 않는다. 보지 못한 곳으로 끌면 알림이 뜨지 않고, 떼었다 거기서 누르면 뜬다.
+  await page.mouse.move(...unseen);
+  await page.waitForTimeout(300);
+  await expect(page.locator('#toast')).not.toContainText('아직 보지 못한 곳');
+  await page.mouse.up({ button: 'left' });
+  await page.mouse.down({ button: 'left' });
+  await expect(page.locator('#toast')).toContainText('아직 보지 못한 곳');
+  await page.mouse.up({ button: 'left' });
+  await page.mouse.up({ button: 'right' });
   await page.getByRole('button', { name: '캠프 선택' }).click();
   await page.locator('#deploy').click();
   await expect.poll(() => me.player?.state).toBe('deploying');
-  const map = (await page.locator('#canvas-host canvas').boundingBox())!;
   await page.mouse.click(map.x + map.width * .3, map.y + map.height / 2, { button: 'right' });
   await page.mouse.click(map.x + map.width * .3, map.y + map.height / 2, { button: 'left' });
   await expect.poll(() => me.player?.state, { timeout: 8000 }).toBe('alive');
@@ -464,8 +493,107 @@ test('a mouse button moved onto walking walks again when held through a fall and
   await page.mouse.up({ button: 'left' });
   await page.mouse.up({ button: 'middle' });
   await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(0);
+  // 입력을 비운 뒤 지도 밖(옆 패널)에서 새로 누른 이동 버튼은 되살리지 않는다. 지도 밖의 누름은 동작이 아니다. 누른 것을 적지 않았을 때는 이어진 움직임이
+  // 비우기 전부터 쥔 것으로 보고 걸었다(PR #45 여섯째 리뷰 1). 비운 뒤 움직이지 않고 바로 누르도록 마우스를 먼저 버튼 위에 둔다.
+  const side = await centerOf(page, '#copy-code');
+  await page.mouse.move(side.x, side.y);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(side.x + 4, side.y);
+  await staysStill(wire);
+  await page.mouse.up({ button: 'middle' });
+  // 열린 키 설정 화면에서 새로 누른 채 Esc로 닫아도 같다.
+  await page.locator('#key-settings').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  const help = await centerOf(page, '.key-help');
+  await page.mouse.move(help.x, help.y);
+  await page.mouse.down({ button: 'middle' });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#key-dialog')).toBeHidden();
+  await page.mouse.move(map.x - 150, map.y);
+  await staysStill(wire);
+  await page.mouse.up({ button: 'middle' });
   expect(errors).toEqual([]);
 });
+
+test('Shift moved onto walking walks again when it is still held after the input was cleared, as on a Mac where Shift does not repeat', async ({ page }) => {
+  // 다른 이동 키는 입력을 비운 뒤(창이 포커스를 잃음)에도 자동 반복으로 되살아난다. macOS는 Shift의 keydown을 자동 반복하지 않아, 쥐고 있어도 다시
+  // 걷지 않았다. 다른 키나 포인터 이벤트의 shiftKey로 되살린다(PR #45 여섯째 리뷰 3). Playwright도 쥔 키를 스스로 반복하지 않아 macOS와 같다.
+  const wire = await relay(page);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(quietRoom);
+  await openKeys(page);
+  await rebind(page, 'up', 0, 'Shift');
+  await closeKeys(page);
+  await land(page, () => wire.player);
+  const map = await centerOf(page, '#canvas-host canvas');
+  const moveY = () => wire.inputs.at(-1)?.moveY;
+  const blur = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect.poll(moveY).toBe(0);
+  };
+  await page.keyboard.down('Shift');
+  await expect.poll(moveY).toBe(-1);
+  // 포인터가 움직이거나 다른 키(아무 동작에도 없는 X)를 누르면 다시 걷는다.
+  await blur();
+  await page.mouse.move(map.x - 190, map.y);
+  await expect.poll(moveY).toBe(-1);
+  await blur();
+  await page.keyboard.press('KeyX');
+  await expect.poll(moveY).toBe(-1);
+  // 입력란에 글을 쓰는 중, Ctrl과 함께, 키 설정 화면이 열린 동안의 Shift는 게임 키가 아니다.
+  await blur();
+  await page.evaluate(() => {
+    const input = document.createElement('input');
+    input.id = 'probe';
+    input.style.cssText = 'position:fixed;top:0;left:0';
+    document.body.append(input);
+    input.focus();
+  });
+  await page.mouse.move(map.x - 180, map.y);
+  await staysStill(wire);
+  await page.evaluate(() => document.getElementById('probe')!.remove());
+  await page.keyboard.down('Control');
+  await page.mouse.move(map.x - 170, map.y);
+  await staysStill(wire);
+  await page.keyboard.up('Control');
+  await page.mouse.move(map.x - 160, map.y);
+  await expect.poll(moveY).toBe(-1);
+  await openKeys(page);
+  await page.mouse.move(map.x - 150, map.y);
+  await staysStill(wire);
+  await closeKeys(page);
+  await page.mouse.move(map.x - 140, map.y);
+  await expect.poll(moveY).toBe(-1);
+  // 떼면 멈춘다.
+  await page.keyboard.up('Shift');
+  await expect.poll(moveY).toBe(0);
+  await page.mouse.move(map.x - 130, map.y);
+  await staysStill(wire);
+  // 기술 칸에 붙인 Shift는 되살리지 않는다. 다른 기술 키처럼 떼었다 다시 눌러야 한다.
+  await openKeys(page);
+  await rebind(page, 'slot4', 0, 'Shift');
+  await closeKeys(page);
+  await page.keyboard.down('Shift');
+  await expect.poll(() => wire.inputs.at(-1)?.held).toEqual([4]);
+  await blur();
+  const blurred = wire.inputs.length;
+  await page.mouse.move(map.x - 120, map.y);
+  await expect.poll(() => wire.inputs.length).toBeGreaterThan(blurred + 8);
+  expect(wire.inputs.slice(blurred).map(input => input.held)).toEqual(wire.inputs.slice(blurred).map(() => []));
+  await page.keyboard.up('Shift');
+  expect(errors).toEqual([]);
+});
+
+// 그 뒤로 보낸 입력 여덟 남짓이 모두 제자리인지 본다.
+async function staysStill(wire: { inputs: { moveX: number; moveY: number }[] }) {
+  const from = wire.inputs.length;
+  await expect.poll(() => wire.inputs.length).toBeGreaterThan(from + 8);
+  const sent = wire.inputs.slice(from);
+  expect(sent.map(input => [input.moveX, input.moveY])).toEqual(sent.map(() => [0, 0]));
+}
 
 // CDP로 누르는 옆 버튼(뒤로, event.button 3)이다. Playwright의 마우스는 좌·우·가운데만 누른다. 그래서 이 검사는 Chromium에서만 돈다(CI와 같다).
 async function backButton(page: Page, x: number, y: number) {
