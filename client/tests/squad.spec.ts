@@ -382,6 +382,50 @@ test('a squad link pasted into an open tab switches the squad at once and leaves
   } finally { await context.close(); }
 });
 
+test('a tab that returns to its operation from a malformed squad link still says the link is wrong', async ({ page }) => {
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
+  // 메신저가 잘라 버린 분대 링크를 같은 탭에서 연다. 복구 정보가 있으니 작전으로 돌아가는데, 링크가 틀렸다는 것도 알린다.
+  // 알리지 않았을 때는 링크가 주소창에서 말없이 사라져 받은 사람이 분대에 든 줄 알았다(PR #48 10차 리뷰 1).
+  await page.goto('/#squad=short');
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(page.locator('#toast div').filter({ hasText: '분대 링크' })).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+  expect(new URL(page.url()).hash).toBe('');
+  expect(await secretOf(page)).toBe(secret);
+});
+
+test('a squad link pasted while the lobby waits for an entry says the operation is the squad of the press', async ({ browser, baseURL }) => {
+  const context = await browser.newContext();
+  await catchCopies(context);
+  try {
+    const page = await context.newPage();
+    await page.goto(quietRoom);
+    await page.getByLabel('호출명').fill('Alpha');
+    // 느린 망에서 새 작전 시작을 누르고 답을 기다린다. 요청을 붙잡아 둔다.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/squads/enter', async route => { await held; await route.continue(); });
+    const sent = page.waitForRequest('**/api/squads/enter');
+    await page.locator('#create').click();
+    const request = await sent;
+    const pressed = JSON.parse(request.postData() ?? '{}').squad as string;
+    expect(await secretOf(page)).toBe(pressed);
+    // 그 사이에 친구의 분대 링크를 주소창에 붙여 넣는다. 로비는 바꿨다고 알린다.
+    const friend = newSquadSecret();
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, friend);
+    await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    // 요청은 누른 때의 분대로 나갔으므로 그 분대의 작전에 든다. 작전 화면에서 그렇다고 알린다. 알리지 않았을 때는 바꿨다는 안내 뒤에 옛 분대의
+    // 작전에 말없이 들어갔고, 초대 링크 복사도 옛 분대 주소였다(PR #48 10차 리뷰 2).
+    release();
+    await expect(page.locator('#room-code')).not.toHaveText('------');
+    await expect(page.locator('#toast div').filter({ hasText: '들어가는 사이' })).toHaveText('들어가는 사이 분대가 바뀌었습니다 · 로비에서 시작하는 작전부터');
+    await page.getByRole('button', { name: /초대 링크 복사/ }).click();
+    await expect.poll(() => copiedBy(page)).toEqual([linkOf(baseURL, pressed)]);
+    expect(await secretOf(page)).toBe(friend);
+  } finally { await context.close(); }
+});
+
 test('going back to a squad operation by its room code returns to the same member and keeps it the squad\'s room', async ({ browser, baseURL }) => {
   const context = await browser.newContext();
   await catchCopies(context);
