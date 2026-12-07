@@ -1510,14 +1510,16 @@ body.touch .result-overlay { display:flex; padding:calc(var(--top-stack,43px) + 
 /* 작전이 끝날 때의 알림은 카드에 같은 말이 있으므로 보이지 않는다. 낮은 화면에서는 3.5초 동안 카드 머리를 가리거나 다음 작전 버튼을 화면 밖으로 밀어낸다. */
 body.touch.ended:not(.menu-open) .toast { display:none }
 /* 분대의 작전이 끝나면 카드에 분대원이 시작한 다음 작전의 줄과 로비로 가는 글 버튼이 더 붙는다(이슈 #46). 예전 여백으로는 높이 320px 가로 화면에서
-   카드 아래가 10px쯤 화면 밖이라, 여백과 다음 작전 버튼의 높이를 줄였다. */
-body.touch .result-card { margin:auto; padding:14px 24px }
-body.touch .result-card h2 { font-size:22px; margin:6px 0 2px }
-body.touch .result-card p { margin:0 }
-body.touch .result-card .result-next { margin:0 0 4px; line-height:1.5 }
-body.touch .result-card>.primary { padding:10px 14px }
-body.touch .result-card>.text-button { padding:4px 0 0 }
-body.touch #result-stats { margin:10px 0; padding:8px 0 }
+   카드 아래가 10px쯤 화면 밖이라, 여백과 다음 작전 버튼의 높이를 줄였다.
+   로비로 가는 글 버튼은 다음 작전 버튼과 한 줄에 같은 높이로 나란히 둔다. 그 아래 줄에 두었을 때는 101×16px인데 큰 버튼과 2px 떨어져 있어, 장비를
+   바꾸려다 다음 작전에 들어가기 쉬웠다(PR #48 11차 리뷰). 한 줄에 들지 않는 좁은 세로 화면에서는 다음 줄로 간다. */
+body.touch .result-card { margin:auto; padding:14px 24px; display:flex; flex-wrap:wrap; gap:8px }
+body.touch .result-card>* { flex:0 0 100%; margin:0 }
+body.touch .result-card h2 { font-size:22px }
+body.touch .result-card .result-next { line-height:1.5 }
+body.touch .result-card>.primary { flex:4 1 170px; width:auto; min-height:44px; padding:10px 14px }
+body.touch .result-card>.text-button { flex:1 1 auto; min-height:44px; padding:0 12px; border:1px solid #485644 }
+body.touch #result-stats { margin:2px 0; padding:8px 0 }
 body.touch #result-stats b { font-size:18px }
 body.touch #result-stats span { margin-top:3px }
 .touch-controls { position:absolute; inset:0; z-index:5; pointer-events:none }
@@ -1552,6 +1554,14 @@ body { --touch-skills-edge-w:104px }
    분대를 기억하지 않으면 원래 머리글(ARGUS · 협동 전투) 모양 그대로다. 분대 줄일 때(known)만 자간을 빼고(머리글의 자간 2px로는 분대 작전 줄이
    좁은 왼쪽 열에서 꺾인다) 남은 작전에 참가 글 버튼이 붙을 자리를 둔다. */
 .touch-entry .squad-status.known { letter-spacing:0; flex-wrap:wrap; gap:0 }
+/* 남은 작전에 참가 글 버튼은 머리글 크기라 95×12px뿐이다. 로비가 한 장에 들도록 글과 줄 높이는 두고 누르는 영역만 넓힌다(PR #48 11차 리뷰).
+   위로는 분대 줄의 글과 패널 여백, 아래로는 호출명 이름표 앞의 빈 자리까지다. 둘 다 누를 것이 없는 자리다. */
+.touch-entry .squad-status .text-button { position:relative }
+.touch-entry .squad-status .text-button::after { content:''; position:absolute; inset:-22px -10px -11px -4px }
+/* 분대 줄과 한 줄에 놓이는 화면에서는 위쪽이 패널 끝에 걸려 33px뿐이다. 자리가 넉넉한 세로 화면과 높은 가로 화면에서는 버튼의 여백도 늘린다. */
+@media (orientation:portrait), (min-height:380px) {
+  .touch-entry .squad-status .text-button { padding-block:8px }
+}
 .touch-entry input { padding:9px 10px }
 .touch-entry .primary { width:100%; padding:11px 14px; margin-top:4px }
 .touch-entry .join-row button { padding:9px 14px }
