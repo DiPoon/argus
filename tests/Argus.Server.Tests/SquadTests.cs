@@ -41,6 +41,7 @@ internal static class SquadTests
         tests.Add(new TestCase("A tab that reloads before the answer of going back connects with its old token to the same member and can still leave", ReturnAnswerLost));
         tests.Add(new TestCase("A member going back before ever deploying takes the loadout of the request, and one who has deployed keeps theirs", ReturnLoadout));
         tests.Add(new TestCase("A next operation that ends or disappears is taken back from the result screens it was announced to, but a newer one stays", NextTakenBack));
+        tests.Add(new TestCase("When two operations of a squad end at the same moment, neither is left announced as the other's next", EndedTogether));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -1250,17 +1251,17 @@ internal static class SquadTests
         host.Detach(first, aPlayer, aPeer);
         ControlMessages(coderPeer);
 
-        // 분대가 다음 작전을 시작해 알렸고, 그 작전이 끝났다. 분대는 그다음 작전을 시작하지 않았다. 결과 화면에서 거둔다.
+        // 분대가 다음 작전을 시작해 알렸다. 결과 화면의 연결이 끊긴 사이에 그 작전이 끝났고, 분대는 그다음 작전을 시작하지 않았다.
+        // 거두는 알림을 받지 못했으므로 다시 붙을 때 다음 작전이 없다고 알린다. 알리지 않았을 때는 끝난 작전의 합류가 남았다(12차 리뷰 1).
         Guest second = Enter(host, Alpha, "A");
         ExpectNext(coderPeer, second.Room);
+        host.Detach(same, coder, coderPeer);
         (Room secondRoom, Player secondPlayer, Peer secondPeer) = host.Attach(second.Room, second.Token)!.Value;
+        Equal(ControlMessages(secondPeer).Count, 0);
         Land(host, secondRoom, secondPlayer);
         Wipe(host, secondRoom, secondPlayer);
-        ExpectNext(coderPeer, null);
-        // 그 뒤에 결과 화면에서 끊겼다 다시 붙어도 끝난 작전을 알리지 않는다.
-        host.Detach(same, coder, coderPeer);
         (Room again, Player coderAgain, Peer coderBack) = host.Attach(byCode.Room, byCode.Token)!.Value;
-        Equal(ControlMessages(coderBack).Count, 0);
+        ExpectNext(coderBack, null);
 
         // 끝나지 않은 채 사라진 방(대원이 모두 빠짐)도 거둔다. 앞의 두 결과 화면이 모두 받는다.
         Guest third = Enter(host, Alpha, "A");
@@ -1300,5 +1301,121 @@ internal static class SquadTests
         host.Detach(otherRoom, otherPlayer, otherPeer);
         host.Detach(again, coderAgain, coderBack);
         host.Detach(secondRoom, secondPlayer, secondPeer);
+    }
+
+    // 모두 떠나 바꾸기로 둔 작전에 A가 돌아와 이어 하고, 분대는 B의 작전을 하는 중이다. 두 작전이 같은 순간에 끝난다. A의 방이 분대의 지금 작전(B)을
+    // 진행 중으로 읽은 뒤 적기 전에 B가 끝나면, B의 방이 거두러 왔을 때 A의 방은 아직 비어 있다. 그 뒤에 끝난 B가 A의 다음 작전으로 적혔다(12차 리뷰 3).
+    // 그 틈은 아주 짧으므로 검사가 방 잠금을 쥐어 만든다. 바쁜 기계에서는 스레드가 제때 그 틈까지 가지 못할 수 있어, 만들지 못했으면 다시 해 본다.
+    private static void EndedTogether()
+    {
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            if (EndTogether())
+            {
+                return;
+            }
+        }
+        Check(false, "두 작전이 같은 순간에 끝나는 틈을 만들지 못했습니다");
+    }
+
+    // 두 작전을 같은 순간에 끝내 보고 확인한다. 틈을 만들지 못했으면 false다.
+    private static bool EndTogether()
+    {
+        using RoomHost host = NewHost(null, true);
+        Guest a = Enter(host, Alpha, "A");
+        (Room old, Player aPlayer, Peer aPeer) = host.Attach(a.Room, a.Token)!.Value;
+        Land(host, old, aPlayer);
+        LeaveOperation(host, old, aPlayer, aPeer);
+        Guest b = Enter(host, Alpha, "B", a.Room);
+        Check(b.Room != a.Room, "모두 떠난 작전을 바꾸지 않았습니다");
+        (Room current, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
+        Land(host, current, bPlayer);
+        (Room again, Player aAgain, Peer aPeerAgain) = host.Attach(a.Room, a.Token)!.Value;
+        ControlMessages(aPeerAgain);
+        lock (old.Gate)
+        {
+            old.Match.Hurt(aAgain, 1000);
+        }
+
+        Exception? error = null;
+        Thread ending = new Thread(() =>
+        {
+            try
+            {
+                host.StepRoom(a.Room, old, 3, false);
+            }
+            catch (Exception caught)
+            {
+                error = caught;
+            }
+        });
+        // 확인이 실패해도 검사 프로그램이 이 스레드를 기다리며 멈추지 않게 한다.
+        ending.IsBackground = true;
+        bool holdsCurrent = false;
+        bool holdsOld = false;
+        try
+        {
+            // 분대의 지금 작전을 쥐고 A의 작전을 끝낸다. 그 스레드는 끝난 것을 적고 A의 방을 놓은 뒤, 분대의 지금 작전을 보려고 기다린다.
+            Monitor.Enter(current.Gate, ref holdsCurrent);
+            ending.Start();
+            WaitUntil(() =>
+            {
+                lock (old.Gate)
+                {
+                    return old.EndedAt.HasValue;
+                }
+            });
+            // 이번에는 A의 방을 쥐고 분대의 지금 작전을 놓는다. 그 스레드는 B를 진행 중으로 읽고, 적으려고 A의 방을 기다린다.
+            Monitor.Enter(old.Gate, ref holdsOld);
+            Monitor.Exit(current.Gate);
+            holdsCurrent = false;
+            Thread.Sleep(100);
+            // 그 사이에 B의 작전이 끝난다. B의 방은 A의 방이 비어 있는 것을 보고 지나간다(같은 스레드라 쥔 잠금을 다시 잡는다).
+            Wipe(host, current, bPlayer);
+        }
+        finally
+        {
+            if (holdsOld)
+            {
+                Monitor.Exit(old.Gate);
+            }
+            if (holdsCurrent)
+            {
+                Monitor.Exit(current.Gate);
+            }
+        }
+        ending.Join();
+        if (error != null)
+        {
+            throw new Exception("작전을 끝내다 예외가 났습니다", error);
+        }
+        List<string> messages = ControlMessages(aPeerAgain);
+        host.Detach(again, aAgain, aPeerAgain);
+        host.Detach(current, bPlayer, bPeer);
+        // 아무것도 알리지 않았으면 그 스레드가 B를 이미 끝난 작전으로 읽은 것이다. 틈이 아니다.
+        if (messages.Count == 0)
+        {
+            return false;
+        }
+        Check(messages[0].Contains(b.Room), $"B의 작전을 알리지 않았습니다: {messages[0]}");
+        lock (again.Gate)
+        {
+            Check(again.Next == null, $"이미 끝난 작전이 다음 작전으로 남았습니다: {again.Next}");
+        }
+        // 알렸다가 거뒀다. 마지막에 온 것은 거두는 알림이다.
+        Equal(messages.Count, 2);
+        Check(messages[1].Contains("null"), $"거두는 알림이 아닙니다: {messages[1]}");
+        return true;
+    }
+
+    // 조건이 참이 될 때까지 기다린다. 5초가 지나면 실패다.
+    private static void WaitUntil(Func<bool> condition)
+    {
+        DateTime limit = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            Check(DateTime.UtcNow < limit, "기다리던 상태가 되지 않았습니다");
+            Thread.Sleep(5);
+        }
     }
 }

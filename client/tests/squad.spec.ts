@@ -450,9 +450,12 @@ test('going back to a squad operation by its room code returns to the same membe
   } finally { await context.close(); }
 });
 
-test('a member going back before deploying takes the loadout chosen in the lobby, and one who has deployed keeps theirs', async ({ page }) => {
+test('a member going back before deploying takes the loadout chosen in the lobby, and one who has deployed keeps theirs', async ({ page, baseURL }) => {
+  // 작전에 네 번 들어가고 착지까지 기다리므로 오래 걸린다.
+  test.slow();
   await page.goto(quietRoom);
   const room = await enterSquad(page, 'Alpha');
+  const secret = (await secretOf(page))!;
   const choose = (skill: string) => page.locator(`label:has(input[name="free-slot"][value="${skill}"])`).click();
   const notice = page.locator('#toast div').filter({ hasText: '나갔던 대원' });
   const gear = page.locator('.member.self .roster-loadout');
@@ -466,6 +469,20 @@ test('a member going back before deploying takes the loadout chosen in the lobby
   await expect(notice).toHaveText('나갔던 대원으로 돌아왔습니다');
   await expect(gear).toContainText('자유 대시');
   await expect(page.locator('#team-count')).toHaveText('1 / 4');
+  // 나와서 로비를 새로 고치고 손대지 않은 채 돌아간다. 로비가 이 탭의 입력을 기억해 같은 장비다. 처음 값으로 돌아갔을 때는 그 기본 장비가
+  // 새로 고른 장비인 것처럼 자기 장비를 덮었다(12차 리뷰 2).
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await page.reload();
+  await expect(page.locator('#callsign')).toHaveValue('Alpha');
+  await page.locator('#squad-rejoin').click();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(gear).toContainText('자유 대시');
+  // 작전 중인 탭을 분대 링크로 다시 열어 돌아가도 같다.
+  await page.goto(linkOf(baseURL, secret));
+  await page.locator('#create').click();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(gear).toContainText('자유 대시');
+  await expect(page.locator('#team-count')).toHaveText('1 / 4');
   // 투입한 뒤에는 서버가 장비를 받지 않는다. 돌아오면 장비가 그대로라고 알린다. 로비에서 고친 칸은 다음 작전에 쓰도록 그대로 둔다.
   await deployAtCamp(page);
   await expect(page.locator('.member.self .alive-dot')).toBeAttached({ timeout: 15000 });
@@ -474,6 +491,10 @@ test('a member going back before deploying takes the loadout chosen in the lobby
   await page.locator('#squad-rejoin').click();
   await expect(page.locator('#room-code')).toHaveText(room);
   await expect(notice).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+  await expect(gear).toContainText('자유 대시');
+  await expect(page.locator('input[name="free-slot"][value="spin"]')).toBeChecked();
+  // 다음 작전에 쓰려고 고친 칸은 새로 고쳐도 남는다.
+  await page.reload();
   await expect(gear).toContainText('자유 대시');
   await expect(page.locator('input[name="free-slot"][value="spin"]')).toBeChecked();
 });
