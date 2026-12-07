@@ -191,6 +191,29 @@ if (touchMode) {
 
 let guest: Guest | undefined;
 // 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
+// 로비 입력(호출명과 장비)을 이 탭에 기억했다가 페이지를 다시 읽으면 되살린다. 복구 정보(argus-guest·argus-left)와 같은 탭별 저장소다.
+// 다시 읽으면 로비 입력이 처음 값으로 돌아가는데, 그 값이 사람이 고른 값인 것처럼 쓰였다. 작전 중에 새로 고친 사람은 결과 화면의 다음 작전에 호출명
+// "대원"과 기본 장비로 들어갔고(PR #48 11차 리뷰 2), 투입 전에 나와 로비를 새로 고친 사람은 돌아갈 때 자기 장비가 기본 장비로 덮였다(12차 리뷰 2).
+// 내 대원의 값으로 맞추지 않고 입력을 기억하는 것은, 투입한 뒤에 다음 작전에 쓰려고 고쳐 둔 장비도 남기려는 것이다.
+// 저장소를 쓸 수 없으면 처음 값이다. 터치 로비가 고르지 못하는 기술이면 그 칸은 처음 값이다.
+const lobbyKey = 'argus-lobby';
+const loadoutNames = ['slot-1', 'slot-2', 'slot-3', 'free-slot'];
+function rememberLobby() {
+  try { sessionStorage.setItem(lobbyKey, JSON.stringify({ name: $<HTMLInputElement>('callsign').value, slots: loadoutNames.map(chosenSkill) })); } catch { /* 기억하지 못하면 다시 읽을 때 처음 값이다. */ }
+}
+function recallLobby() {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(lobbyKey) ?? 'null') as { name?: unknown; slots?: unknown } | null;
+    if (typeof kept?.name === 'string') $<HTMLInputElement>('callsign').value = kept.name;
+    const slots: unknown[] = Array.isArray(kept?.slots) ? kept.slots : [];
+    loadoutNames.forEach((name, index) => {
+      for (const choice of document.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)) if (choice.value === slots[index]) choice.checked = true;
+    });
+  } catch { /* 읽지 못하면 처음 값이다. */ }
+}
+recallLobby();
+$('lobby').addEventListener('input', rememberLobby);
+
 function savedGuest(): Guest | undefined {
   try {
     const saved = sessionStorage.getItem('argus-guest');
@@ -407,21 +430,6 @@ function syncButtons(buttons: number, allowPress: boolean, fresh = false) {
   pointerButtons = buttons;
 }
 
-// 이 페이지에서 사람이 손댄 로비 입력이다(호출명과 장비 칸의 이름). 코드가 값을 바꿀 때는 input 이벤트가 나지 않는다.
-const touchedFields = new Set<string>();
-$('lobby').addEventListener('input', event => { const field = event.target as HTMLInputElement; touchedFields.add(field.name || field.id); });
-// 손대지 않은 로비 입력을 내 대원의 호출명과 장비로 맞춘다. 방의 첫 스냅샷에서 부른다. 페이지를 다시 읽으면 로비 입력은 처음 값으로 돌아가는데,
-// 복구 정보로 작전에 돌아온 탭(과 분대 링크로 다시 열어 같은 대원으로 돌아간 탭)은 그 값으로 들어온 것이 아니다. 맞추지 않았을 때는 결과 화면의
-// "다음 작전 시작"이 호출명 "대원"과 기본 장비로 들어갔다(PR #48 11차 리뷰 2). 사람이 고친 칸은 다음 작전에 쓰려고 고른 것이라 그대로 둔다.
-// 새로 참가한 방이면 이미 같은 값이라 바뀌는 것이 없다. 터치 로비가 고르지 못하는 기술이면 그 칸은 그대로다.
-function recallLobby(member: Player) {
-  if (!touchedFields.has('callsign')) $<HTMLInputElement>('callsign').value = member.name;
-  ['slot-1', 'slot-2', 'slot-3', 'free-slot'].forEach((name, index) => {
-    const choice = document.querySelector<HTMLInputElement>(`input[name="${name}"][value="${member.slots[index]}"]`);
-    if (choice && !touchedFields.has(name)) choice.checked = true;
-  });
-}
-
 function me(): Player | undefined { return snapshot?.players.find(p => p.id === snapshot?.you); }
 function send(value: object) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
@@ -522,7 +530,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
         ...(squadEntry ? { squad, ...(replace ? { replace } : {}) } : {}),
         ...(token ? { token } : {}),
         name: $<HTMLInputElement>('callsign').value || '대원',
-        slots: [chosenSkill('slot-1'), chosenSkill('slot-2'), chosenSkill('slot-3'), chosenSkill('free-slot')],
+        slots: loadoutNames.map(chosenSkill),
         // 튜토리얼은 서버 설정 없이 받는 훈련장(tutorial)이다.
         // 주소에 ?layout=…이 있으면 방을 만들 때 그 맵을 고른다. 서버가 설정으로 허락한 검사용 맵(handmade, quiet)만 받고,
         // 운영 서버는 거절한다(HTTP 403). 조작을 보는 브라우저 검사가 적이 없는 방(quiet)을 이렇게 만든다.
@@ -757,7 +765,6 @@ function connect() {
     // 돌아왔을 때 받은 링크의 초대가 사라져 그 방에 들어갈 길이 없다(PR #31 리뷰 1·13). 화면을 그리기 전에 치워 방 코드가 보일 때 주소도 깨끗하다.
     if (invitedRoom !== undefined) showInvite();
     const self = me();
-    if (previous === undefined && self) recallLobby(self);
     // 나갔던 대원으로 돌아왔다(enter). 투입하기 전이었으면 서버가 로비에서 고른 장비로 바꿨다(11차 리뷰 3). 투입한 대원의 장비는 바꾸지 못한다.
     if (returned && self) {
       returned = false;
