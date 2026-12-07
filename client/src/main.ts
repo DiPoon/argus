@@ -190,7 +190,6 @@ if (touchMode) {
 }
 
 let guest: Guest | undefined;
-// 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
 // 로비 입력(호출명과 장비)을 이 탭에 기억했다가 페이지를 다시 읽으면 되살린다. 복구 정보(argus-guest·argus-left)와 같은 탭별 저장소다.
 // 다시 읽으면 로비 입력이 처음 값으로 돌아가는데, 그 값이 사람이 고른 값인 것처럼 쓰였다. 작전 중에 새로 고친 사람은 결과 화면의 다음 작전에 호출명
 // "대원"과 기본 장비로 들어갔고(PR #48 11차 리뷰 2), 투입 전에 나와 로비를 새로 고친 사람은 돌아갈 때 자기 장비가 기본 장비로 덮였다(12차 리뷰 2).
@@ -214,6 +213,7 @@ function recallLobby() {
 recallLobby();
 $('lobby').addEventListener('input', rememberLobby);
 
+// 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
 function savedGuest(): Guest | undefined {
   try {
     const saved = sessionStorage.getItem('argus-guest');
@@ -298,6 +298,8 @@ let squadNote = '', squadNoteUntil = 0;
 let squadAskFailed = false;
 // 새 분대 만들기를 한 번 누른 뒤 다시 누르면 바꾸는 시한이다. 옛 주소로는 새 분대의 작전에 들어올 수 없으므로 한 번에 바꾸지 않는다.
 let newSquadArmedUntil = 0;
+// 새 분대의 확인을 받는 동안(4초)과, 그 앞에서 확인 문구를 읽을 틈(0.7초)이다. 틈 안에 온 누름은 확인으로 치지 않는다.
+const newSquadArmMilliseconds = 4000, newSquadReadMilliseconds = 700;
 // 훈련 병사마다 예고한 손이다(적 id → 상성). 훈련 병사는 늘 같은 손만 내므로(서버의 EnemySpot.Drill), 한 번 본 손으로 예고하지 않는 동안에도 이길 손을 알린다.
 const drillKinds = new Map<number, Affinity>();
 // 훈련 중 지난 스냅샷의 내 체력이다. 줄면 지거나 비기면 체력을 잃는다고 알린다. 살아 있지 않으면 비운다.
@@ -532,7 +534,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
         name: $<HTMLInputElement>('callsign').value || '대원',
         slots: loadoutNames.map(chosenSkill),
         // 튜토리얼은 서버 설정 없이 받는 훈련장(tutorial)이다.
-        // 주소에 ?layout=…이 있으면 방을 만들 때 그 맵을 고른다. 서버가 설정으로 허락한 검사용 맵(handmade, quiet)만 받고,
+        // 주소에 ?layout=…이 있으면 방을 만들 때 그 맵을 고른다. 서버가 설정으로 허락한 검사용 맵(handmade, quiet, brief)만 받고,
         // 운영 서버는 거절한다(HTTP 403). 조작을 보는 브라우저 검사가 적이 없는 방(quiet)을 이렇게 만든다.
         ...(tutorial ? { layout: 'tutorial' } : !inputCode && testLayout ? { layout: testLayout } : {}),
       }),
@@ -1210,14 +1212,18 @@ $('copy-code').addEventListener('click', async () => {
 $('squad-rejoin').addEventListener('click', () => void enter());
 // 새 분대를 만든다. 두 번 눌러야 바꾼다. 옛 분대의 주소로는 새 분대의 작전에 들어올 수 없으므로 잘못 누르면 분대원을 잃는다.
 // 옛 주소를 가진 사람들은 옛 분대에 그대로 남는다(서버는 분대를 지우지 않는다. 방이 하나도 남지 않은 분대에 대해서는 원래 아무것도 쥐지 않는다).
+// 첫 누름 바로 뒤의 누름은 확인으로 치지 않는다. 쳤을 때는 더블클릭 한 번에 확인 문구를 읽을 틈 없이 분대가 바뀌었다(PR #48 13차 리뷰 1).
+// Enter를 누르고 있으면 그 틈이 지난 뒤에도 누름이 되풀이되므로, 되풀이된 키는 누름으로 치지 않는다.
+$('new-squad').addEventListener('keydown', event => { if (event.repeat) event.preventDefault(); });
 $('new-squad').addEventListener('click', () => {
   const now = performance.now();
   if (now >= newSquadArmedUntil) {
-    newSquadArmedUntil = now + 4000;
+    newSquadArmedUntil = now + newSquadArmMilliseconds;
     renderSquad();
-    window.setTimeout(renderSquad, 4100);
+    window.setTimeout(renderSquad, newSquadArmMilliseconds + 100);
     return;
   }
+  if (now < newSquadArmedUntil - newSquadArmMilliseconds + newSquadReadMilliseconds) return;
   newSquadArmedUntil = 0;
   rememberSquad(newSquadSecret());
   // 새 분대에는 아직 작전이 없다.
