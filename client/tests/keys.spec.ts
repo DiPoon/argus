@@ -217,13 +217,13 @@ test('a free slot moved to Shift dashes on Shift and not on Q, and walking with 
   expect(await prevented('KeyQ')).toBe(false);
   expect(await prevented('ShiftLeft', { shiftKey: true })).toBe(true);
   await expect.poll(() => me.player?.mana).toBe(23);
-  // Ctrl·Cmd·Alt와 함께 누른 키는 붙은 키(4)라도 막지 않고 누름으로 치지 않는다. 브라우저 단축키다(PR #45 재리뷰 2). 아래에서 넷째 칸 누름 수로 본다.
-  for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) expect(await prevented('Digit4', { [modifier]: true }), modifier).toBe(false);
-  // 다만 붙은 키(방향키)가 기록을 옮기는 단축키를 이루면 기본 동작을 막는다. 막지 않으면 Alt+←(Windows·리눅스), Cmd+←(macOS Chrome)로 작전
-  // 화면을 떠났다(PR #45 넷째 리뷰 1). 붙지 않은 키(Cmd+[)는 브라우저에 그대로 둔다.
-  expect(await prevented('ArrowLeft', { altKey: true })).toBe(true);
-  expect(await prevented('ArrowRight', { metaKey: true })).toBe(true);
-  expect(await prevented('BracketLeft', { metaKey: true })).toBe(false);
+  // Ctrl·Cmd·Alt와 함께여도 같다. 붙은 키는 막고(Alt+←로 작전 화면을 떠나지 않는다), 옮겨서 이제 아무 동작에도 없는 Q와 처음부터 없는 [는 브라우저에
+  // 둔다. 조합 키를 쥔 채 실제로 걷고 기술이 나가는지는 아래의 바꾸지 않은 브라우저 검사가 본다.
+  for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+    expect(await prevented('ArrowLeft', { [modifier]: true }), modifier).toBe(true);
+    expect(await prevented('KeyQ', { [modifier]: true }), modifier).toBe(false);
+    expect(await prevented('BracketLeft', { [modifier]: true }), modifier).toBe(false);
+  }
   // Q는 아무 일도 하지 않는다.
   await page.keyboard.press('KeyQ');
   await page.waitForTimeout(400);
@@ -472,6 +472,11 @@ test('a mouse button moved onto walking walks again when held through a fall and
   // 기준값으로만 받았을 때는 쥐고 있어도 서 있었다(PR #45 다섯째 리뷰 2). 기술 칸의 좌클릭은 다시 눌러야 한다.
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(0);
+  // 창에 포커스가 없는 동안(다른 창을 쓰는 동안)에는 되살리지 않는다. 그 창에서 뗀 것은 오지 않아 계속 걷는다(일곱째 리뷰 2).
+  await page.evaluate(() => { document.hasFocus = () => false; });
+  await page.mouse.move(map.x - 195, map.y);
+  await staysStill(wire);
+  await page.evaluate(() => { document.hasFocus = () => true; });
   const blurred = wire.inputs.length;
   await page.mouse.move(map.x - 190, map.y);
   await expect.poll(() => wire.inputs.at(-1)?.moveY).toBe(-1);
@@ -518,7 +523,8 @@ test('a mouse button moved onto walking walks again when held through a fall and
   expect(errors).toEqual([]);
 });
 
-test('Shift moved onto walking walks again when it is still held after the input was cleared, as on a Mac where Shift does not repeat', async ({ page }) => {
+test('Shift moved onto walking walks again when it is still held after the input was cleared, as on a Mac where Shift does not repeat', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'CDP로 Shift 없이 움직인다');
   // 다른 이동 키는 입력을 비운 뒤(창이 포커스를 잃음)에도 자동 반복으로 되살아난다. macOS는 Shift의 keydown을 자동 반복하지 않아, 쥐고 있어도 다시
   // 걷지 않았다. 다른 키나 포인터 이벤트의 shiftKey로 되살린다(PR #45 여섯째 리뷰 3). Playwright도 쥔 키를 스스로 반복하지 않아 macOS와 같다.
   const wire = await relay(page);
@@ -544,7 +550,7 @@ test('Shift moved onto walking walks again when it is still held after the input
   await blur();
   await page.keyboard.press('KeyX');
   await expect.poll(moveY).toBe(-1);
-  // 입력란에 글을 쓰는 중, Ctrl과 함께, 키 설정 화면이 열린 동안의 Shift는 게임 키가 아니다.
+  // 입력란에 글을 쓰는 중, 창에 포커스가 없을 때, 키 설정 화면이 열린 동안의 Shift는 게임 키가 아니다.
   await blur();
   await page.evaluate(() => {
     const input = document.createElement('input');
@@ -556,12 +562,19 @@ test('Shift moved onto walking walks again when it is still held after the input
   await page.mouse.move(map.x - 180, map.y);
   await staysStill(wire);
   await page.evaluate(() => document.getElementById('probe')!.remove());
-  await page.keyboard.down('Control');
+  // 다른 창에 대문자를 쓰는 동안 마우스가 게임 화면 위를 지나는 장면이다(PR #45 일곱째 리뷰 2). 검사 브라우저는 늘 포커스가 있는 것으로 답해 바꿔 둔다.
+  await page.evaluate(() => { document.hasFocus = () => false; });
   await page.mouse.move(map.x - 170, map.y);
   await staysStill(wire);
-  await page.keyboard.up('Control');
+  await page.evaluate(() => { document.hasFocus = () => true; });
   await page.mouse.move(map.x - 160, map.y);
   await expect.poll(moveY).toBe(-1);
+  // 다른 창에서 뗀 Shift의 keyup은 오지 않는다. Shift 없이 움직인 포인터로 뗀 것을 안다. 키 이벤트로만 알 때는 아무 키나 누를 때까지 걸었다(일곱째 리뷰 2).
+  const cdp = await page.context().newCDPSession(page);
+  const moveWithoutShift = (x: number) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: map.y, modifiers: 0 });
+  await moveWithoutShift(map.x - 155);
+  await expect.poll(moveY).toBe(0);
+  await staysStill(wire);
   await openKeys(page);
   await page.mouse.move(map.x - 150, map.y);
   await staysStill(wire);
@@ -579,6 +592,11 @@ test('Shift moved onto walking walks again when it is still held after the input
   await closeKeys(page);
   await page.keyboard.down('Shift');
   await expect.poll(() => wire.inputs.at(-1)?.held).toEqual([4]);
+  // 기술 칸의 Shift는 예전처럼 키 이벤트로만 뗀다.
+  const casting = wire.inputs.length;
+  await moveWithoutShift(map.x - 125);
+  await expect.poll(() => wire.inputs.length).toBeGreaterThan(casting + 5);
+  expect(wire.inputs.at(-1)?.held).toEqual([4]);
   await blur();
   const blurred = wire.inputs.length;
   await page.mouse.move(map.x - 120, map.y);
@@ -846,6 +864,14 @@ test('the touch screen has no key settings', async ({ browser }) => {
 test('the settings screen swaps keys, refuses browser keys, clears with Delete or Backspace, cancels with Esc and takes mouse buttons over the place', async ({ page }) => {
   await page.goto('/');
   await openKeys(page);
+  // 화면이 열린 동안 지금 탭의 주소를 옮기는 단축키(Alt+←)는 막는다. 다른 조합 키는 브라우저에 둔다(PR #45 넷째 리뷰 1).
+  for (const [code, expected] of [['ArrowLeft', true], ['KeyD', false]] as const) {
+    expect(await page.evaluate(code => {
+      const event = new KeyboardEvent('keydown', { code, key: code, altKey: true, cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, code), code).toBe(expected);
+  }
   // 다른 동작의 키를 고르면 맞바꾸고 그렇다고 알린다.
   await rebind(page, 'slot4', 0, 'KeyW');
   await expect(page.locator('#key-message')).toHaveText('4번 칸: W · 위로 걷기: Q(맞바꿈)');
@@ -1042,6 +1068,52 @@ test('opening the key settings in an operation stops the player, and keys presse
   await expect(page.locator('#copy-code')).not.toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(() => me.pressedCount(1)).toBe(casts + 2);
+  // 키보드로 간 버튼에는 남는다. Enter를 붙이지 않은 사람에게는 마우스로 눌러도 예전처럼 남는다(invite.spec.ts의 복사 검사가 본다).
+  await page.locator('#copy-code').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  await expect(page.locator('#copy-code')).toBeFocused();
+  expect(me.pressedCount(1)).toBe(casts + 2);
+  expect(me.errors).toEqual([]);
+});
+
+test('a browser that never changed the keys still walks and casts while Alt, Ctrl or Cmd is held', async ({ page }) => {
+  // 이슈 #44 장면 5: 키를 바꾸지 않은 사람에게는 지금과 똑같다. 기본 키는 조합 키와 함께여도 기본 동작을 막고 게임 키로 친다. 재리뷰 2에서 브라우저에
+  // 넘겼을 때는 엄지가 Alt에 걸린 채 D로 피하면 서 있고 주소창으로 갔다(PR #45 일곱째 리뷰 1). 키 설정이 없던 master(4ba306e)의 화면에서도 통과한다
+  // (2026-12-08에 돌려 봄). 그래서 이 검사는 키 설정 화면을 쓰지 않는다.
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await land(page, () => me.player);
+  await page.evaluate(() => {
+    const log: string[] = [];
+    Object.assign(window, { log });
+    window.addEventListener('keydown', event => log.push(`${event.code}:${event.defaultPrevented}`));
+  });
+  const log = () => page.evaluate(() => (window as unknown as { log: string[] }).log);
+  let casts = 0;
+  for (const held of ['Alt', 'Control', 'Meta']) {
+    await page.keyboard.down(held);
+    for (const [code, x, y] of [['KeyD', 1, 0], ['KeyA', -1, 0], ['KeyS', 0, 1], ['KeyW', 0, -1], ['ArrowRight', 1, 0], ['ArrowLeft', -1, 0], ['ArrowDown', 0, 1], ['ArrowUp', 0, -1]] as const) {
+      await page.keyboard.down(code);
+      await expect.poll(() => [me.inputs.at(-1)?.moveX, me.inputs.at(-1)?.moveY], { message: `${held}+${code}` }).toEqual([x, y]);
+      await page.keyboard.up(code);
+    }
+    await expect.poll(() => me.player?.busy).toBe(0);
+    casts += 1;
+    await page.keyboard.press('Digit1');
+    await expect.poll(() => me.pressedCount(1), { message: `${held}+1` }).toBe(casts);
+    await page.keyboard.press('KeyM');
+    await expect(page.locator('#minimap')).toBeHidden();
+    await page.keyboard.press('KeyM');
+    await expect(page.locator('#minimap')).toBeVisible();
+    await page.keyboard.up(held);
+  }
+  // 누른 게임 키의 기본 동작은 모두 막혔다. 아무 동작에도 없는 E는 브라우저에 둔다.
+  const pressed = (await log()).filter(entry => !/^(Alt|Control|Meta)/.test(entry));
+  expect(pressed.length).toBe(33);
+  expect(pressed.filter(entry => entry.endsWith(':false'))).toEqual([]);
+  await page.keyboard.press('Control+KeyE');
+  expect((await log()).at(-1)).toBe('KeyE:false');
   expect(me.errors).toEqual([]);
 });
 
@@ -1109,4 +1181,38 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
     await closeKeys(page);
   }
   expect(me.errors).toEqual([]);
+});
+
+// 그 요소가 다른 것에 가리지 않고 화면에 보이는지다. toBeVisible·toHaveText는 스크롤 아래에 숨었거나 다른 요소에 덮여도 통과한다.
+const uncovered = (page: Page, selector: string) => page.evaluate(selector => {
+  const element = document.querySelector(selector)!;
+  const box = element.getBoundingClientRect();
+  return [[.5, .5], [.02, .1], [.98, .9]].every(([x, y]) => {
+    const hit = document.elementFromPoint(box.left + box.width * x, box.top + box.height * y);
+    return hit !== null && element.contains(hit);
+  });
+}, selector);
+
+test('in a low window the settings screen keeps its message and reset button in sight, and never hides the focused key box under them', async ({ page }) => {
+  // 높이 593px은 1920×1080 노트북을 배율 150%로 쓸 때쯤이다. 알림 줄이 스크롤 아래로 숨어, 고를 수 없는 까닭과 맞바꿈 알림이 보이지 않았다(PR #45 일곱째 리뷰 3).
+  await page.goto('/');
+  for (const [width, height] of [[1280, 593], [1280, 420], [320, 480]]) {
+    const size = `${width}×${height}`;
+    await page.setViewportSize({ width, height });
+    await openKeys(page);
+    await cell(page, 'slot4', 0).click();
+    await page.keyboard.press('F5');
+    await expect(page.locator('#key-message')).toContainText('기능 키');
+    expect(await uncovered(page, '#key-message'), `${size} 까닭`).toBe(true);
+    expect(await uncovered(page, '#key-reset'), `${size} 되돌리기`).toBe(true);
+    await page.keyboard.press('Escape');
+    // 위에서부터 차례로 포커스를 옮겨도(Tab) 그 키 상자가 아래에 붙은 줄에 가리지 않는다.
+    for (const action of Object.keys(defaultBindings) as Action[]) {
+      for (const index of [0, 1]) {
+        await cell(page, action, index).focus();
+        expect(await uncovered(page, `.key-cell[data-action="${action}"][data-index="${index}"]`), `${size} ${action} ${index}`).toBe(true);
+      }
+    }
+    await closeKeys(page);
+  }
 });
