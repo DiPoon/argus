@@ -404,10 +404,11 @@ test('a mouse button pressed on the map before landing does not cast after landi
   await page.mouse.down({ button: 'right' });
   await page.mouse.down({ button: 'left' });
   await expect(page.locator('#deploy')).toHaveText('5초 후 투입 ↗');
-  // 누른 채 끌어도 다시 고르지 않는다. 보지 못한 곳으로 끌면 알림이 뜨지 않고, 떼었다 거기서 누르면 뜬다.
+  // 누른 채 끌어도 다시 고르지 않는다. 보지 못한 곳으로 끌면 알림이 뜨지 않고, 떼었다 거기서 누르면 뜬다. 뜨지 않은 것은 그때의 글을 한 번만 읽어
+  // 본다. not.toContainText는 될 때까지 다시 봐서, 잘못 뜬 알림이 3.5초 뒤 사라지면 통과한다(변형 검사로 찾음).
   await page.mouse.move(...unseen);
   await page.waitForTimeout(300);
-  await expect(page.locator('#toast')).not.toContainText('아직 보지 못한 곳');
+  expect(await page.locator('#toast').textContent()).not.toContain('아직 보지 못한 곳');
   await page.mouse.up({ button: 'left' });
   await page.mouse.down({ button: 'left' });
   await expect(page.locator('#toast')).toContainText('아직 보지 못한 곳');
