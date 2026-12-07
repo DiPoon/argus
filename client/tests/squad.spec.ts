@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
 import { linkReach, squadCopiedNotices } from '../src/invite';
 import { newSquadSecret, readSquadLink, squadLink, validSquadSecret, withoutSquadLink } from '../src/squad';
+import type { SquadStatus } from '../src/types';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
 
@@ -53,7 +54,7 @@ async function deployAtCamp(page: Page) {
 // 서버의 분대 상태다. 화면과 같은 요청이다.
 const statusOf = (page: Page, secret: string) => page.evaluate(async squad => {
   const response = await fetch('/api/squads/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ squad }) });
-  return response.json() as Promise<{ operation: { room: string; phase: string } | null }>;
+  return response.json() as Promise<SquadStatus>;
 }, secret);
 
 // 그 페이지가 서버에게서 받은 모든 글(HTTP 답과 WebSocket 프레임)이다. 분대 비밀이 새지 않았는지 본다.
@@ -290,7 +291,7 @@ test('leaving a running squad operation and joining it again returns to the same
     await expect(alpha.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 2/4명');
     await alpha.locator('#create').click();
     await expect(alpha.locator('#room-code')).toHaveText(room);
-    await expect(alpha.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(alpha.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다');
     await expect(bravo.locator('#team-count')).toHaveText('2 / 4');
 
     // 나온 지 오래되어(재접속 유예가 거의 끝남) 몸이 곧 빠질 때는 그 토큰을 쓰지 않고 새로 참가한다. 옛 몸은 유예가 끝날 때까지 남는다.
@@ -441,13 +442,93 @@ test('going back to a squad operation by its room code returns to the same membe
     await page.getByLabel('방 코드').fill(room);
     await page.getByRole('button', { name: '참가', exact: true }).click();
     await expect(page.locator('#room-code')).toHaveText(room);
-    await expect(page.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(page.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다');
     await expect(page.locator('#team-count')).toHaveText('1 / 4');
     // 분대 주소로 들어갔던 방이라는 표시를 되살린다. 초대 링크 복사는 방 코드 링크가 아니라 분대 주소다(3차 리뷰 4).
     await page.getByRole('button', { name: /초대 링크 복사/ }).click();
     await expect.poll(() => copiedBy(page)).toEqual([linkOf(baseURL, secret)]);
   } finally { await context.close(); }
 });
+
+test('a member going back before deploying takes the loadout chosen in the lobby, and one who has deployed keeps theirs', async ({ page }) => {
+  await page.goto(quietRoom);
+  const room = await enterSquad(page, 'Alpha');
+  const choose = (skill: string) => page.locator(`label:has(input[name="free-slot"][value="${skill}"])`).click();
+  const notice = page.locator('#toast div').filter({ hasText: '나갔던 대원' });
+  const gear = page.locator('.member.self .roster-loadout');
+  await expect(gear).toContainText('자유 근접 타격');
+  // 투입하기 전에 장비를 잘못 고른 것을 알아챘다. 작전 화면에는 바꾸는 곳이 없어 나가서 바꾸고 돌아온다. 새 장비다.
+  // 서버가 요청의 장비를 버렸을 때는 잘못 고른 장비로 싸우거나 2분 가까이 기다려야 했다(PR #48 11차 리뷰 3).
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await choose('dash');
+  await page.locator('#squad-rejoin').click();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(notice).toHaveText('나갔던 대원으로 돌아왔습니다');
+  await expect(gear).toContainText('자유 대시');
+  await expect(page.locator('#team-count')).toHaveText('1 / 4');
+  // 투입한 뒤에는 서버가 장비를 받지 않는다. 돌아오면 장비가 그대로라고 알린다. 로비에서 고친 칸은 다음 작전에 쓰도록 그대로 둔다.
+  await deployAtCamp(page);
+  await expect(page.locator('.member.self .alive-dot')).toBeAttached({ timeout: 15000 });
+  await page.getByRole('button', { name: /작전에서 나가기/ }).click();
+  await choose('spin');
+  await page.locator('#squad-rejoin').click();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(notice).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+  await expect(gear).toContainText('자유 대시');
+  await expect(page.locator('input[name="free-slot"][value="spin"]')).toBeChecked();
+});
+
+test('after a reload in an operation, the next one from the result screen keeps the callsign and loadout', async ({ page }) => {
+  const state = await fakeEndWithNext(page);
+  await page.goto(quietRoom);
+  await page.locator('label:has(input[name="slot-2"][value="spinblock"])').click();
+  await page.locator('label:has(input[name="free-slot"][value="dash"])').click();
+  const room = await enterSquad(page, '갑');
+  // 작전 중에 페이지를 다시 읽는다(휴대폰에서 화면을 껐다 켬). 같은 대원으로 돌아오지만 로비의 입력란은 처음 값으로 돌아갔다.
+  await page.reload();
+  await expect(page.locator('#room-code')).toHaveText(room);
+  await expect(page.locator('#roster')).toContainText('갑');
+  state.ending = true;
+  await expect(page.locator('#again')).toHaveText('다음 작전에 합류 ↗');
+  // 다음 작전도 같은 호출명과 장비로 들어간다. 입력란의 처음 값으로 들어갔을 때는 "대원"과 기본 장비였다(PR #48 11차 리뷰 2).
+  await page.route('**/api/squads/enter', route => route.fulfill({ status: 409, json: { error: '분대의 작전이 가득 찼습니다.' } }));
+  const sent = page.waitForRequest('**/api/squads/enter');
+  await page.locator('#again').click();
+  const body = JSON.parse((await sent).postData()!) as { name: string; slots: string[] };
+  expect({ name: body.name, slots: body.slots }).toEqual({ name: '갑', slots: ['strike', 'spinblock', 'grab', 'dash'] });
+  // 들어가지 못해 로비에 남아도 로비가 그 값을 보인다.
+  await expect(page.locator('#lobby-error')).toHaveText('분대의 작전이 가득 찼습니다.');
+  await expect(page.locator('#callsign')).toHaveValue('갑');
+  await expect(page.locator('input[name="free-slot"][value="dash"]')).toBeChecked();
+});
+
+for (const [name, welcome] of [['the lobby opens', false], ['the welcome is skipped', true]] as const) {
+  test(`when ${name}, the main button stays closed until the first squad status arrives`, async ({ browser }) => {
+    // 첫 방문 화면은 훈련을 마치지 않은 브라우저다(빈 저장소).
+    const context = await browser.newContext(welcome ? { storageState: { cookies: [], origins: [] } } : {});
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(secret => localStorage.setItem('argus-squad', secret), newSquadSecret());
+      // 분대의 작전은 모두 나가기로 떠난 작전이고, 느린 망이라 상태의 첫 답이 늦다.
+      let answer!: () => void;
+      const held = new Promise<void>(resolve => { answer = resolve; });
+      const operation = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 12 };
+      await page.route('**/api/squads/status', async route => { await held; await route.fulfill({ json: { operation } }); });
+      await page.route('**/api/squads/enter', route => route.fulfill({ status: 409, json: { error: '시험' } }));
+      await page.goto('/');
+      if (welcome) await page.locator('#tutorial-skip').click();
+      // 답이 오기 전에는 누를 수 없고, 묻는 중이라고 보인다. 눌렸을 때는 replace 없이 나가, 떠난 몸만 선 작전에 혼자 들거나 409였다(PR #48 11차 리뷰 1).
+      await expect(page.locator('#create')).toBeDisabled({ timeout: 2000 });
+      await expect(page.locator('#squad-status')).toBeVisible();
+      await expect(page.locator('#squad-text')).toHaveText('내 분대 · 작전 확인 중', { timeout: 1000 });
+      answer();
+      await expect(page.locator('#squad-text')).toHaveText('분대 작전 00:12 · 접속한 대원 없음');
+      const sent = page.waitForRequest('**/api/squads/enter');
+      await page.locator('#create').click();
+      expect(JSON.parse((await sent).postData()!).replace).toBe('ABCDEF');
+    } finally { await context.close(); }
+  });
+}
 
 test('a tab that reloads before the answer of going back to its own member still gets back to that member', async ({ page, baseURL }) => {
   await page.goto(quietRoom);
@@ -552,7 +633,7 @@ test('a member by room code keeps the next operation when going to the lobby fro
     await charlie.getByLabel('방 코드').fill(room);
     await charlie.getByRole('button', { name: '참가', exact: true }).click();
     await expect(charlie.locator('#room-code')).toHaveText(next);
-    await expect(charlie.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다 · 장비는 그대로입니다');
+    await expect(charlie.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다');
     await expect(charlie.locator('#toast div').filter({ hasText: '옮겨 간' })).toHaveText(`분대가 옮겨 간 작전 ${next}에 들어왔습니다`);
     await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
   } finally { await first.close(); await second.close(); }
@@ -758,6 +839,39 @@ test('a member by room code whose connection expires on the result screen keeps 
   } finally { await first.close(); await second.close(); }
 });
 
+test('a next operation taken back leaves the result screen, and leaving by the side panel keeps one that still stands', async ({ browser }) => {
+  const [first, second] = await newContexts(browser, 2);
+  try {
+    const alpha = await first.newPage();
+    const alphaState = await fakeEndWithNext(alpha);
+    await alpha.goto(quietRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const charlie = await second.newPage();
+    const state = await fakeEndWithNext(charlie);
+    await joinByCode(charlie, room, 'Charlie');
+    state.ending = true;
+    await expect(charlie.locator('#again')).toHaveText('다음 작전에 합류 ↗');
+    // 알린 작전이 끝나 서버가 거둔다. 남겨 두었을 때는 끝난 작전의 합류를 눌러 409를 받았다(PR #48 11차 리뷰).
+    state.route!.send(JSON.stringify({ type: 'next', room: null }));
+    await expect(charlie.locator('#result-next')).toBeHidden();
+    await expect(charlie.locator('#again')).toHaveText('다음 작전 준비 ↗');
+    await expect(charlie.locator('#result-lobby')).toBeHidden();
+    // 분대가 또 다음 작전을 시작했다. 결과 카드가 아니라 옆 패널의 나가기로 나와도 받은 작전의 참가가 로비에 남는다. 남지 않았을 때는 받은 코드가
+    // 사라지고 로비의 주된 버튼이 이 사람 자신의 분대를 가리켰다(PR #48 11차 리뷰).
+    state.route!.send(JSON.stringify({ type: 'next', room: 'ZZZZZ3' }));
+    await expect(charlie.locator('#result-next')).toHaveText('분대원이 다음 작전을 시작했습니다 · 방 ZZZZZ3');
+    await charlie.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
+    await expect(charlie.locator('#join')).toHaveText('ZZZZZ3 방에 참가 ↗');
+    // 분대 주소로 들어온 사람은 로비의 주된 버튼이 분대의 작전으로 가므로 받은 코드를 앞세우지 않는다.
+    alphaState.ending = true;
+    await expect(alpha.locator('#again')).toHaveText('다음 작전에 합류 ↗');
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await expect(alpha.locator('#lobby')).toBeVisible();
+    await expect(alpha.locator('#lobby')).not.toHaveClass(/\binvited\b/);
+  } finally { await first.close(); await second.close(); }
+});
+
 test('the next operation on the result screen follows the squad this tab entered, even after another tab switched squads', async ({ browser, baseURL }) => {
   const [first, second] = await newContexts(browser, 2);
   try {
@@ -900,6 +1014,34 @@ test('a first visit by a squad link shows the lobby instead of the welcome, and 
   } finally { await context.close(); }
 });
 
+test('on a phone the button that joins the operation everyone left is tall enough for a finger and the lobby still fits', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(secret => localStorage.setItem('argus-squad', secret), newSquadSecret());
+    const operation = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 754 };
+    await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
+    await page.goto('/');
+    await expect(page.locator('#squad-rejoin')).toBeVisible();
+    for (const size of [{ width: 844, height: 390 }, { width: 740, height: 320 }, { width: 568, height: 320 }, { width: 533, height: 320 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
+      const name = `${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      // 글은 머리글 크기(12px)라 그것만으로는 누르기 어렵다. 가운데에서 위아래로 이 버튼이 받는 높이를 잰다(PR #48 11차 리뷰).
+      const measured = await page.evaluate(() => {
+        const button = document.getElementById('squad-rejoin')!, area = button.getBoundingClientRect(), panel = document.querySelector('.loadout-panel')!;
+        const x = area.left + area.width / 2, y = area.top + area.height / 2;
+        const takes = (offset: number) => { const hit = document.elementFromPoint(x, y + offset); return hit !== null && button.contains(hit); };
+        let up = 0, down = 0;
+        while (takes(-up - 1)) up++;
+        while (takes(down + 1)) down++;
+        return { height: up + down + 1, overflows: innerWidth > innerHeight && (panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1) };
+      });
+      expect(measured.height, name).toBeGreaterThanOrEqual(40);
+      expect(measured.overflows, name).toBe(false);
+    }
+  } finally { await context.close(); }
+});
+
 test('on a phone the squad line fits the lobby header, and the result card with the next operation fits a short screen', async ({ browser, baseURL }) => {
   const host = await browser.newContext();
   const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
@@ -966,6 +1108,14 @@ test('on a phone the squad line fits the lobby header, and the result card with 
       const name = `${size.width}x${size.height}`;
       await page.setViewportSize(size);
       await expect(page.locator('.result-card'), name).toBeInViewport({ ratio: 1 });
+      // 로비로 가는 글 버튼도 손가락으로 누를 만한 높이이고 다음 작전 버튼과 떨어져 있다. 16px 높이로 2px 아래에 있었을 때는 장비를 바꾸려다
+      // 다음 작전에 들어가기 쉬웠다(PR #48 11차 리뷰).
+      const buttons = await page.evaluate(() => {
+        const again = document.getElementById('again')!.getBoundingClientRect(), lobby = document.getElementById('result-lobby')!.getBoundingClientRect();
+        return { height: lobby.height, apart: Math.max(lobby.left - again.right, lobby.top - again.bottom) };
+      });
+      expect(buttons.height, name).toBeGreaterThanOrEqual(44);
+      expect(buttons.apart, name).toBeGreaterThanOrEqual(8);
       const onTop = await page.evaluate(() => ['again', 'result-lobby'].map(id => {
         const button = document.getElementById(id)!;
         const area = button.getBoundingClientRect();

@@ -177,7 +177,7 @@ test('the side panel button copies the squad link in a squad operation and an in
     await expect(guest.locator('#roster')).toContainText('Invited');
     await expect(host.locator('#team-count')).toHaveText('2 / 4');
     // 방 코드로 들어온 대원이 복사하면 방 코드를 실은 초대 링크다. 방 코드만이 아니라 주소째로 복사한다.
-    // 분대 링크는 분대 주소로 들어온 사람만 복사한다. 방 코드를 아는 사람이 분대의 다음 작전까지 따라오게 하지 않는다.
+    // 분대 링크는 분대 주소로 들어온 사람만 복사한다. 방 코드로 들어온 사람은 분대 비밀을 모르고 서버도 알려 주지 않는다.
     await guest.getByRole('button', { name: /초대 링크 복사/ }).click();
     await expect.poll(() => copiedBy(guest)).toEqual([link]);
     await expect(guest.locator('#toast div').filter({ hasText: '링크를 복사' })).toHaveText(copiedNotice(baseURL));

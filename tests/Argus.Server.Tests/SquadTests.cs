@@ -39,6 +39,8 @@ internal static class SquadTests
         tests.Add(new TestCase("A member who leaves while the connection is down can tell the server without a connection", LeaveWithoutConnection));
         tests.Add(new TestCase("Going back with the same old token again returns the same member and token, and a late leave from the old connection is ignored", RepeatedReturn));
         tests.Add(new TestCase("A tab that reloads before the answer of going back connects with its old token to the same member and can still leave", ReturnAnswerLost));
+        tests.Add(new TestCase("A member going back before ever deploying takes the loadout of the request, and one who has deployed keeps theirs", ReturnLoadout));
+        tests.Add(new TestCase("A next operation that ends or disappears is taken back from the result screens it was announced to, but a newer one stays", NextTakenBack));
     }
 
     // 검사의 분대 주소다. 공식 클라이언트는 난수 16바이트를 base64url로 쓴 22글자를 만든다.
@@ -128,8 +130,8 @@ internal static class SquadTests
         return messages;
     }
 
-    // 다음 작전 알림이 하나 왔고, 그 안에 type과 room만 있는지 본다.
-    private static void ExpectNext(Peer peer, string room)
+    // 다음 작전 알림이 하나 왔고, 그 안에 type과 room만 있는지 본다. room이 null이면 앞서 알린 작전을 거두는 알림이다.
+    private static void ExpectNext(Peer peer, string? room)
     {
         List<string> messages = ControlMessages(peer);
         Equal(messages.Count, 1);
@@ -811,6 +813,7 @@ internal static class SquadTests
         Land(host, third, cPlayer);
         Wipe(host, third, cPlayer);
         ControlMessages(cPeer);
+        ExpectNext(aPeer, null);
         Guest d = Enter(host, Alpha, "D");
         ExpectNext(aPeer, d.Room);
         ExpectNext(cPeer, d.Room);
@@ -943,6 +946,7 @@ internal static class SquadTests
         (Room second, Player bPlayer, Peer bPeer) = host.Attach(b.Room, b.Token)!.Value;
         Land(host, second, bPlayer);
         Wipe(host, second, bPlayer);
+        ExpectNext(aPeerAgain, null);
         Guest c = Enter(host, Alpha, "C");
         ExpectNext(aPeerAgain, c.Room);
         host.Detach(again, aAgain, aPeerAgain);
@@ -1180,5 +1184,121 @@ internal static class SquadTests
         Equal(Operation(host, Alpha)!.Present, 2);
         host.Detach(same, again, newPeer);
         Check(b.Room == a.Room, "두 분대원이 같은 작전에 있지 않습니다");
+    }
+
+    private static EntryRequest Loadout(string name, string[]? slots, string? token)
+    {
+        return new EntryRequest(name, slots, EntryRequest.QuietLayout, token);
+    }
+
+    // 작전 화면에는 장비를 바꾸는 곳이 없다. 투입하기 전에 장비를 잘못 고른 것을 알아챈 사람은 나가서 로비에서 바꾸고 돌아온다. 돌아가기가 요청의
+    // 장비를 버렸을 때는 잘못 고른 장비로 싸우거나, 몸이 빠질 때까지 2분 가까이 기다려야 했다(PR #48 11차 리뷰 3).
+    private static void ReturnLoadout()
+    {
+        using RoomHost host = NewHost(null, true);
+        string[] strike = new string[] { "strike", "parry", "grab", "strike" };
+        string[] dash = new string[] { "strike", "parry", "grab", "dash" };
+        string[] grab = new string[] { "strike", "parry", "grab", "grab" };
+        EntryFailure failure;
+        Guest? a = host.EnterSquad(Alpha, Loadout("A", strike, null), null, null, out failure);
+        Check(a != null, $"분대의 작전에 들어가지 못했습니다: {failure}");
+        (Room room, Player player, Peer peer) = host.Attach(a!.Room, a.Token)!.Value;
+        LeaveOperation(host, room, player, peer);
+
+        // 투입하기 전이다. 장비를 보내지 않으면 그대로이고, 보내면 그 장비로 바뀐다.
+        Guest? same = host.EnterSquad(Alpha, Loadout("A", null, null), null, a.Token, null, out failure);
+        Check(same != null, $"돌아가지 못했습니다: {failure}");
+        Equal(string.Join(",", player.Slots), string.Join(",", strike));
+        Guest? back = host.EnterSquad(Alpha, Loadout("A", dash, null), null, same!.Token, null, out failure);
+        Check(back != null, $"돌아가지 못했습니다: {failure}");
+        Equal(back!.Id, a.Id);
+        Equal(string.Join(",", player.Slots), string.Join(",", dash));
+        // 답을 받지 못해 같은 옛 토큰으로 다시 누르는 사이에 장비를 더 고쳤다. 마지막에 고른 장비다.
+        Guest? again = host.EnterSquad(Alpha, Loadout("A", grab, null), null, same.Token, null, out failure);
+        Check(again != null, $"다시 돌아가지 못했습니다: {failure}");
+        Equal(again!.Id, a.Id);
+        Equal(string.Join(",", player.Slots), string.Join(",", grab));
+        // 방 코드로 돌아가는 길도 같다.
+        Guest? byCode = host.Join(a.Room, Loadout("A", dash, again.Token), out failure);
+        Check(byCode != null, $"방 코드로 돌아가지 못했습니다: {failure}");
+        Equal(byCode!.Id, a.Id);
+        Equal(string.Join(",", player.Slots), string.Join(",", dash));
+
+        // 투입한 뒤에는 서버가 장비를 받지 않는다. 돌아가기는 되지만 장비는 그대로다.
+        (Room landed, Player landedPlayer, Peer landedPeer) = host.Attach(byCode.Room, byCode.Token)!.Value;
+        Land(host, landed, landedPlayer);
+        LeaveOperation(host, landed, landedPlayer, landedPeer);
+        Guest? late = host.EnterSquad(Alpha, Loadout("A", strike, null), null, byCode.Token, null, out failure);
+        Check(late != null, $"투입한 대원으로 돌아가지 못했습니다: {failure}");
+        Equal(late!.Id, a.Id);
+        Equal(string.Join(",", player.Slots), string.Join(",", dash));
+    }
+
+    // 결과 화면에 머문 사람에게 알린 다음 작전이 끝나거나 방이 사라지면 거둔다. 거두지 않았을 때는 결과 화면이 이미 끝난 작전의 합류를 계속 보여,
+    // 방 코드로 들어온 사람이 누르면 409였고 분대 주소로 들어온 사람이 누르면 합류가 아니라 새 작전이 시작됐다(PR #48 11차 리뷰).
+    private static void NextTakenBack()
+    {
+        using RoomHost host = NewHost(null, true);
+        Guest a = Enter(host, Alpha, "A");
+        EntryFailure failure;
+        Guest? byCode = host.Join(a.Room, new EntryRequest("code"), out failure);
+        Check(byCode != null, $"방 코드로 들어가지 못했습니다: {failure}");
+        (Room first, Player aPlayer, Peer aPeer) = host.Attach(a.Room, a.Token)!.Value;
+        (Room same, Player coder, Peer coderPeer) = host.Attach(byCode!.Room, byCode.Token)!.Value;
+        Land(host, first, aPlayer);
+        Wipe(host, first, aPlayer);
+        host.Detach(first, aPlayer, aPeer);
+        ControlMessages(coderPeer);
+
+        // 분대가 다음 작전을 시작해 알렸고, 그 작전이 끝났다. 분대는 그다음 작전을 시작하지 않았다. 결과 화면에서 거둔다.
+        Guest second = Enter(host, Alpha, "A");
+        ExpectNext(coderPeer, second.Room);
+        (Room secondRoom, Player secondPlayer, Peer secondPeer) = host.Attach(second.Room, second.Token)!.Value;
+        Land(host, secondRoom, secondPlayer);
+        Wipe(host, secondRoom, secondPlayer);
+        ExpectNext(coderPeer, null);
+        // 그 뒤에 결과 화면에서 끊겼다 다시 붙어도 끝난 작전을 알리지 않는다.
+        host.Detach(same, coder, coderPeer);
+        (Room again, Player coderAgain, Peer coderBack) = host.Attach(byCode.Room, byCode.Token)!.Value;
+        Equal(ControlMessages(coderBack).Count, 0);
+
+        // 끝나지 않은 채 사라진 방(대원이 모두 빠짐)도 거둔다. 앞의 두 결과 화면이 모두 받는다.
+        Guest third = Enter(host, Alpha, "A");
+        ExpectNext(coderBack, third.Room);
+        ExpectNext(secondPeer, third.Room);
+        (Room thirdRoom, Player thirdPlayer, Peer thirdPeer) = host.Attach(third.Room, third.Token)!.Value;
+        LeaveOperation(host, thirdRoom, thirdPlayer, thirdPeer);
+        lock (thirdRoom.Gate)
+        {
+            thirdRoom.LastVisit = DateTime.UtcNow - TimeSpan.FromHours(1);
+        }
+        host.StepRoom(third.Room, thirdRoom, 1, false);
+        ExpectNext(coderBack, null);
+        ExpectNext(secondPeer, null);
+
+        // 모두 떠난 작전을 두고 새 작전으로 옮긴 뒤 두고 온 작전이 끝나도, 이미 고쳐 적은 더 새 작전은 그대로다.
+        Guest fourth = Enter(host, Alpha, "A");
+        ExpectNext(coderBack, fourth.Room);
+        (Room fourthRoom, Player fourthPlayer, Peer fourthPeer) = host.Attach(fourth.Room, fourth.Token)!.Value;
+        Land(host, fourthRoom, fourthPlayer);
+        LeaveOperation(host, fourthRoom, fourthPlayer, fourthPeer);
+        Guest fifth = Enter(host, Alpha, "B", fourth.Room);
+        Check(fifth.Room != fourth.Room, "모두 떠난 작전을 바꾸지 않았습니다");
+        ExpectNext(coderBack, fifth.Room);
+        Wipe(host, fourthRoom, fourthPlayer);
+        Equal(ControlMessages(coderBack).Count, 0);
+        lock (again.Gate)
+        {
+            Equal(again.Next, fifth.Room);
+        }
+        // 다른 분대의 작전이 끝나도 상관없다.
+        Guest other = Enter(host, Bravo, "X");
+        (Room otherRoom, Player otherPlayer, Peer otherPeer) = host.Attach(other.Room, other.Token)!.Value;
+        Land(host, otherRoom, otherPlayer);
+        Wipe(host, otherRoom, otherPlayer);
+        Equal(ControlMessages(coderBack).Count, 0);
+        host.Detach(otherRoom, otherPlayer, otherPeer);
+        host.Detach(again, coderAgain, coderBack);
+        host.Detach(secondRoom, secondPlayer, secondPeer);
     }
 }
