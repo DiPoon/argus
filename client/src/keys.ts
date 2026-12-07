@@ -155,9 +155,10 @@ export function inputLabel(input: string, layout?: LayoutMap): string {
   return positions[input] ?? input;
 }
 
-// 지금 탭을 다른 주소로 옮기는 브라우저 단축키(뒤로·앞으로 가기, 홈 페이지)다. 조합 키는 게임 키로 치지 않고 막지도 않지만, 이것만은 그 키를 동작에
-// 붙였으면 기본 동작을 막는다. 방향키로 걷는 사람이 엄지를 Alt·Cmd에 얹은 채 ←를 누르면 작전 화면을 떠났다(PR #45 넷째 리뷰 1. 예전에는 붙은 키를
-// 조합 키와 관계없이 막았다). Chrome·Safari의 공식 단축키 목록과 Firefox에 든 단축키 정의(browser.xhtml)에 있는 것 모두다(2026-12-07 대조).
+// 지금 탭을 다른 주소로 옮기는 브라우저 단축키(뒤로·앞으로 가기, 홈 페이지)다. 키 설정 화면이 열린 동안에만 쓴다. 그 화면은 조합 키를 막지 않고
+// 브라우저에 넘기지만(Ctrl+R 등), 이것만은 막아 키를 고르다 작전 화면을 떠나지 않게 한다(PR #45 넷째 리뷰 1). 작전 중에는 붙은 키를 조합 키와 함께여도
+// 모두 막으므로 쓰지 않는다(main.ts의 keydown).
+// Chrome·Safari의 공식 단축키 목록과 Firefox에 든 단축키 정의(browser.xhtml)에 있는 것 모두다(2026-12-07 대조).
 // - 뒤로·앞으로: Alt+←·→(Windows·리눅스), Cmd+←·→(macOS Chrome), Cmd+[·](macOS), Ctrl+[·](리눅스 Firefox). Shift를 더한 Cmd+Shift+[·]는 탭 바꾸기다.
 // - 홈 페이지: Alt+Home(Windows·리눅스), Cmd+Shift+H(macOS Chrome·Safari, 여섯째 리뷰 2).
 // code와 함께 key(그 자판의 글자)도 본다. NumLock을 끈 숫자판 4·6·7은 code가 Numpad4·6·7인 채 key가 ArrowLeft·ArrowRight·Home으로 오고, 브라우저는

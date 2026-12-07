@@ -5,7 +5,7 @@ import { Minimap } from './minimap';
 import { handIcon } from './rps';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
-import { codesOf, historyShortcut, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
+import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
 import { KeySettings } from './keysettings';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill } from './types';
 
@@ -384,7 +384,9 @@ function syncButtons(buttons: number, onMap: boolean, fresh = false) {
     // 키 설정 화면이 열린 동안은 기준값 받기를 미룬다. 열 때 입력을 비웠고(대원이 멈춘다), 닫은 뒤 처음 움직일 때 받는다. 열린 동안 받으면 아래에서
     // 쥔 이동 버튼이 되살아나 열린 화면 뒤에서 걷는다(키보드도 열린 동안의 키는 게임으로 가지 않는다). 열린 화면에서 새로 누른 것(fresh)은 미루지
     // 않는다. 그 누름은 앞의 버튼을 모두 뗐다는 뜻이라 되살릴 것이 없다. 미루면 누른 채 Esc로 닫았을 때 그 버튼으로 걸었다(여섯째 리뷰 1).
-    if (!fresh && keySettings.isOpen) return;
+    // 창에 포커스가 없을 때도 미룬다. 다른 창을 쓰는 동안에도 게임 화면 위를 지나는 pointermove는 온다. 그때 되살리면 다른 창을 쓰는 동안 걷고, 그
+    // 창에서 뗀 것은 오지 않아 계속 걷는다(일곱째 리뷰 2, Shift와 같다).
+    if (!fresh && (keySettings.isOpen || !document.hasFocus())) return;
     pointerBaseline = false;
     if (!fresh) {
       pointerButtons = buttons;
@@ -1071,6 +1073,9 @@ for (const type of ['pointerup', 'pointercancel'] as const) {
 window.addEventListener('pointermove', event => {
   if (fingerLike(event)) return;
   if (event.target !== world?.app.canvas) syncButtons(event.buttons, false);
+  // 이동에 붙은 Shift는 포인터 이벤트로도 뗀 것을 안다. 다른 창에서 뗀 Shift의 keyup은 오지 않아, 키 이벤트로만 알면 아무 키나 누를 때까지 걸었다
+  // (일곱째 리뷰 2). 기술 칸의 Shift는 예전처럼 키 이벤트로만 뗀다.
+  if (isMove(keySettings.actionOf('Shift'))) forgetShiftUnlessHeld(event);
   reviveShift(event);
 });
 // 캔버스 밖에서 새로 누른 것도 상태에는 적는다(동작으로는 치지 않는다). 적지 않으면 입력을 비운 뒤의 기준값(pointerBaseline)이 그대로 남아, 이어진
@@ -1082,16 +1087,18 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) clear
 // 함께 쥐었다 떼면 먼저 뗀 쪽의 keyup을 보내지 않는 것으로 알려져 있어, code마다 따로 지우면 그 Shift가 눌린 채 남아 Shift에 붙은 동작이 계속
 // 눌려 있었다(PR #45 재리뷰 1). 실제 Windows에서는 확인하지 못했다(검증 기록).
 const shiftCodes = codesOf('Shift');
-function forgetShiftUnlessHeld(event: KeyboardEvent) {
+function forgetShiftUnlessHeld(event: KeyboardEvent | PointerEvent) {
   if (event.shiftKey) return;
   for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
 }
-// 작전 중 마우스로 누른 버튼·링크에는 포커스를 남기지 않는다. Chromium·Firefox(Windows·리눅스)는 누른 버튼에 포커스를 남기고, 포커스가 버튼에
-// 있으면 Enter는 그 버튼을 누르는 키다(keydown). Enter를 동작에 붙인 사람이 "버그 제보"나 "초대 링크 복사"를 마우스로 누른 뒤 Enter로 싸우면
-// 타격 대신 그 버튼이 되풀이됐다(PR #45 셋째 리뷰 1). 키보드로 누른 click은 detail이 0이라 Tab으로 버튼에 간 사람의 Enter는 그대로다.
+// Enter를 동작에 붙인 사람에게는, 작전 중 마우스로 누른 버튼·링크에 포커스를 남기지 않는다. Chromium·Firefox(Windows·리눅스)는 누른 버튼에 포커스를
+// 남기고, 포커스가 버튼에 있으면 Enter는 그 버튼을 누르는 키다(keydown). "버그 제보"나 "초대 링크 복사"를 마우스로 누른 뒤 Enter로 싸우면 타격 대신
+// 그 버튼이 되풀이됐다(PR #45 셋째 리뷰 1). 키보드로 누른 click은 detail이 0이라 Tab으로 버튼에 간 사람의 Enter는 그대로다. Enter를 붙이지 않은
+// 사람에게는 예전처럼 포커스가 남는다(이슈 #44 장면 5, 일곱째 리뷰에서 좁힘).
 // 버튼이 포커스를 다른 곳(입력란)으로 옮겼으면 두고, 키 설정 화면이 열린 동안(고르는 키 상자에 포커스를 준다)도 둔다. 닫을 때 따로 뺀다(onClose).
 document.addEventListener('click', event => {
   if (!guest || keySettings.isOpen || event.detail === 0 || !(event.target instanceof Element)) return;
+  if (!keySettings.actionOf('Enter') && !keySettings.actionOf('NumpadEnter')) return;
   const pressed = event.target.closest('button, a[href]');
   if (pressed instanceof HTMLElement && document.activeElement === pressed) pressed.blur();
 });
@@ -1106,11 +1113,11 @@ let numpadShiftAt = -Infinity;
 // 이동에 붙인 Shift를 쥐고 있으면 되살린다. 다른 이동 키는 입력을 비운 뒤에도 자동 반복 keydown이 keys에 되살리지만, macOS는 Shift의 keydown을 자동
 // 반복하지 않아 쥐고 있어도 다시 걷지 않았다(PR #45 여섯째 리뷰 3). 그래서 다른 키나 포인터 이벤트의 shiftKey로 안다. 어느 쪽 Shift인지는 몰라도
 // 되는데, 뗄 때 shiftKey가 거짓이면 둘 다 뗀 것으로 치기 때문이다(forgetShiftUnlessHeld). 기술 칸의 Shift는 되살리지 않는다(다시 눌러야 한다).
-// 입력란에 대문자를 쓰는 중의 Shift와 조합 키의 Shift는 게임 키가 아니다(keydown과 같다).
+// 입력란에 대문자를 쓰는 중의 Shift는 게임 키가 아니다(keydown과 같다). 창에 포커스가 없을 때도 아니다. 다른 창에 대문자를 쓰는 동안 마우스가 게임
+// 화면 위를 지나면 걸었다(일곱째 리뷰 2).
 function reviveShift(event: KeyboardEvent | PointerEvent) {
-  if (!guest || keySettings.isOpen || document.activeElement instanceof HTMLInputElement) return;
-  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (isMove(keySettings.actionOf('Shift')) && !shiftCodes.some(code => keys.has(code))) keys.add(shiftCodes[0]);
+  if (!guest || keySettings.isOpen || !document.hasFocus() || document.activeElement instanceof HTMLInputElement) return;
+  if (event.shiftKey && isMove(keySettings.actionOf('Shift')) && !shiftCodes.some(code => keys.has(code))) keys.add(shiftCodes[0]);
 }
 const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
 window.addEventListener('keydown', event => {
@@ -1119,21 +1126,15 @@ window.addEventListener('keydown', event => {
   if (numpadDigit(event.code) && event.getModifierState('NumLock') && !event.shiftKey && event.key.length > 1) numpadShift = true;
   else if (!shiftCodes.includes(event.code)) numpadShift = false;
   if (!guest || event.target instanceof HTMLInputElement) return;
-  // 기록을 옮기는 브라우저 단축키(Alt+←, Cmd+[ 등)는 그 키를 동작에 붙였으면 기본 동작을 막는다. 게임 키로는 치지 않는다. 막지 않으면 방향키로
-  // 걷는 사람이 엄지를 Alt·Cmd에 얹은 채 ←를 누를 때 작전 화면을 떠났다(PR #45 넷째 리뷰 1). 키 설정 화면이 열려 있어도 같다.
-  if (historyShortcut(event)) {
-    if (keySettings.actionOf(keyInput(event.code))) event.preventDefault();
-    return;
-  }
   // 키 설정 화면이 열린 동안의 키는 그 화면이 받는다(키 고르기, Tab, Esc). 열 때 누르고 있던 입력은 비웠다(onOpen).
   if (keySettings.isOpen) return;
-  // Ctrl·Cmd·Alt와 함께 누른 키는 게임 키로 치지 않고 막지도 않는다. 브라우저 단축키(Ctrl+R 새로 고침, Ctrl+F 찾기)다. 막고 누름으로 치면
-  // 1번 칸을 R에 붙인 사람이 Ctrl+R로 새로 고치려다 타격이 나갔다(PR #45 재리뷰 2. 예전에도 Ctrl+S·Ctrl+D가 그랬다).
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
   // 포커스가 버튼·링크에 있으면 Enter는 그 버튼을 누르는 키다. Enter를 동작에 붙여도 막지 않는다. 막으면 Space(기본값)와 함께 키보드로
   // 버튼을 누를 길이 없었다(PR #45 재리뷰 3).
   if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, a[href]')) return;
   // 동작에 붙은 키의 기본 동작(Space의 스크롤과 버튼 누르기, 방향키의 스크롤 등)을 막는다. 붙지 않은 키는 그대로 둔다.
+  // Ctrl·Alt·Cmd와 함께여도 같다. 키 설정 전부터 그랬고, 키를 바꾸지 않은 사람에게는 지금과 똑같아야 한다(이슈 #44 장면 5). 싸우다 손가락이 Ctrl·Alt에
+  // 걸리는 일이 일부러 단축키를 쓰는 일보다 잦고, 브라우저에 넘기면 걷다가 주소창(Alt+D)으로 가거나 기술을 쓰다 탭이 바뀐다(Ctrl+1). 재리뷰 2에서
+  // 한 번 넘겼더니 작전 화면을 떠나는 단축키를 리뷰마다 하나씩 다시 막아야 했고, 일곱째 리뷰 1에서 되돌렸다(2026-12-08). 새로 고침은 F5로 된다.
   const action = keySettings.actionOf(keyInput(event.code));
   if (action) event.preventDefault();
   const pressed = slotOf(action);

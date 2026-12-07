@@ -65,8 +65,7 @@ export class KeySettings {
       <p class="key-help">바꿀 키 상자를 누르고 새 키를 누르세요. 마우스 버튼은 그 상자 위에서 누릅니다. 다른 동작에 쓰던 키를 고르면 두 동작의 키를 맞바꿉니다. 고르는 중에 Esc는 취소, Delete나 Backspace(맥의 delete)는 그 상자 비우기입니다.</p>
       <p id="key-note" class="key-message refused" hidden>Firefox에서는 Shift를 누른 채 우클릭하면 브라우저 메뉴가 뜹니다. 페이지가 막을 수 없으니 둘을 함께 쓰려면 하나를 다른 키로 옮기세요.</p>
       <div class="key-table">${groups.map(group => `<div class="key-group">${group.title}</div>${group.actions.map(action => `<div class="key-row"><span class="key-name">${actionNames[action]}${actionNotes[action] ? ` <small>${actionNotes[action]}</small>` : ''}</span>${[0, 1].map(index => `<button type="button" class="key-cell" data-action="${action}" data-index="${index}"></button>`).join('')}</div>`).join('')}`).join('')}</div>
-      <p id="key-message" class="key-message" role="status"></p>
-      <div class="key-actions"><button type="button" id="key-reset" class="secondary">기본값으로 되돌리기</button></div>`;
+      <div class="key-foot"><p id="key-message" class="key-message" role="status"></p><button type="button" id="key-reset" class="secondary">기본값으로 되돌리기</button></div>`;
     document.body.append(this.dialog);
     this.cells.push(...this.dialog.querySelectorAll<HTMLButtonElement>('.key-cell'));
     for (const cell of this.cells) {
@@ -208,6 +207,8 @@ export class KeySettings {
   }
 
   private keydown(event: KeyboardEvent) {
+    // 지금 탭의 주소를 옮기는 단축키(Alt+← 등)는 화면이 열린 동안 막는다. 작전 중에 키를 고르다 페이지를 떠나지 않게 한다(넷째 리뷰 1).
+    if (historyShortcut(event)) event.preventDefault();
     const target = this.capturing;
     if (!target) {
       // 붙인 키를 쥐고 있으면 자동 반복이 키 상자를 다시 눌러(Enter) 고르기가 다시 시작된다. 자동 반복은 상자에서 막는다.
@@ -221,12 +222,7 @@ export class KeySettings {
     if (event.code === 'Tab') { this.stopCapture(); return; }
     // Ctrl·Alt·Cmd와 함께 누른 키는 브라우저 단축키다. 붙이지도 막지도 않고 계속 기다린다. Ctrl+R의 R이 그 자리에 붙어, R을 쓰던 동작과 말없이
     // 맞바뀌었다(PR #45 재리뷰 6). Ctrl·Alt·Cmd 자체를 누르면 아래에서 고를 수 없는 까닭을 알린다.
-    // 다만 기록을 옮기는 단축키(Alt+← 등)는 막는다. 고르다가 페이지를 떠나지 않게 한다(넷째 리뷰 1).
-    if (!/^(Control|Alt|Meta|OS)/.test(event.code) && (event.ctrlKey || event.altKey || event.metaKey)) {
-      this.pendingShift = false;
-      if (historyShortcut(event)) event.preventDefault();
-      return;
-    }
+    if (!/^(Control|Alt|Meta|OS)/.test(event.code) && (event.ctrlKey || event.altKey || event.metaKey)) { this.pendingShift = false; return; }
     event.preventDefault();
     if (event.repeat) return;
     // Shift는 뗄 때 붙인다(keyup). 그 사이에 다른 키가 오면 Shift는 붙이지 않는다(Shift+Tab, Shift+E는 Tab·E).
