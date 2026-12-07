@@ -222,8 +222,8 @@ public sealed class Room
     // 이 방을 작전으로 시작한 분대의 값이다(SquadSecret.Key, 비밀이 아니다). 분대 주소 없이 만든 방(방 코드로 만든 방, 튜토리얼)은 null이다.
     // 방이 사라질 때 분대 등록부에서 이 방을 지우는 데 쓴다. 클라이언트에 보내지 않는다.
     public string? Squad { get; }
-    // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 가장 최근 작전의 방 코드다. 분대가 또 새 작전을 시작하면 고쳐 적는다.
-    // 이 방의 연결에 알린다(RoomHost.AnnounceNext).
+    // 끝난 분대 작전에서, 분대가 그 뒤에 시작한 가장 최근 작전의 방 코드다. 분대가 또 새 작전을 시작하면 고쳐 적고, 그 작전이 끝나거나 방이 사라지면
+    // 비운다(RoomHost.AnnounceNext·RetractNext). 바뀔 때마다 이 방의 연결에 알린다.
     // 방 잠금 안에서 읽고 쓴다.
     public string? Next { get; set; }
     // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
@@ -726,7 +726,7 @@ public sealed class RoomHost : BackgroundService
         if (room.Squad == null)
         {
             // 그 방에 남겨 둔 대원이 있으면 그 대원으로 돌아간다. 가득 찬 방이어도 그렇다. 한 사람이 두 자리를 차지하지 않는다.
-            Guest? back = Rejoin(room, request.Token);
+            Guest? back = Rejoin(room, request.Token, request.Slots);
             if (back != null)
             {
                 return back;
@@ -738,7 +738,7 @@ public sealed class RoomHost : BackgroundService
         // 혼자 남았다(PR #48 4차 리뷰 1). 차례는 분대 잠금 → 방 잠금 그대로다.
         lock (SquadGate(room.Squad))
         {
-            Guest? back = Rejoin(room, request.Token);
+            Guest? back = Rejoin(room, request.Token, request.Slots);
             if (back != null)
             {
                 return back;
@@ -748,7 +748,7 @@ public sealed class RoomHost : BackgroundService
             // 새 대원이 되어, 한 사람이 두 자리를 차지하고 다른 분대원이나 자신이 가득 참(409)을 받았다(PR #48 5차 리뷰 3).
             if (target != room)
             {
-                back = Rejoin(target, request.Token);
+                back = Rejoin(target, request.Token, request.Slots);
                 if (back != null)
                 {
                     return back;
@@ -935,7 +935,7 @@ public sealed class RoomHost : BackgroundService
                 }
                 if (current != null)
                 {
-                    Guest? back = Rejoin(current, rejoin);
+                    Guest? back = Rejoin(current, rejoin, request.Slots);
                     if (back != null)
                     {
                         return back;
@@ -1121,13 +1121,15 @@ public sealed class RoomHost : BackgroundService
     }
 
     // 그 방(분대의 지금 작전이나 방 코드로 고른 방)에 rejoin 토큰의 대원이 아직 있으면 그 대원의 참가 정보를 돌려준다. 없거나(유예가 끝나 빠짐,
-    // 다른 작전의 토큰, 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원의 상태와 기록은 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
+    // 다른 작전의 토큰, 모르는 토큰) 작전이 그 사이에 끝났으면 null이다. 대원의 상태는 투입 전의 장비 말고는 바꾸지 않는다. 그 토큰으로 접속(Attach)하는 것이 복구다.
     // 나간 표시만 지워, 접속(hello)이 닿기 전에도 그 대원을 있는 대원으로 센다. 지우지 않으면 돌아가는 사이에 그 작전이 모두 떠난 작전으로 보여
     // 거의 같은 때 누른 다른 분대원의 바꾸기가 통과해 분대가 갈라졌다(PR #48 3차 리뷰 1). 새 참가(JoinRoom)가 곧바로 세는 것과 같다.
     // 돌려줄 때 그 대원의 복구 토큰을 새로 내고 옛 토큰을 지운다. 나가기를 누를 때 연결이 없어 보낸 HTTP 나가기(MarkLeft(code, token))가 죽은 망에
     // 묶였다가 돌아간 뒤에 닿으면, 다시 싸우는 대원을 떠난 것으로 적어 분대가 갈라졌다(5차 리뷰 1). 옛 토큰은 이제 아무 대원도 가리키지 않으므로 그 알림은
     // 아무 일도 하지 않는다. "살아 있는 연결이 있으면 버림"은 쓰지 않았다. 서버가 아직 끊김을 모르는 반쯤 열린 연결이 남아 있으면 제때 온 나가기까지 버린다.
-    private Guest? Rejoin(Room room, string? rejoin)
+    // slots는 요청의 장비다(없으면 null). 아직 한 번도 투입하지 않은 대원이면 그 장비로 바꾼다. 작전 화면에는 장비를 바꾸는 곳이 없어, 투입 전에 장비를
+    // 바꾸러 나왔다 돌아온 사람의 새 장비를 버리면 잘못 고른 장비로 싸워야 했다(11차 리뷰 3). 투입한 대원이면 Match.SetLoadout이 거절한다.
+    private Guest? Rejoin(Room room, string? rejoin, string[]? slots)
     {
         if (rejoin == null)
         {
@@ -1155,6 +1157,11 @@ public sealed class RoomHost : BackgroundService
                 return null;
             }
             room.LeftPlayers.Remove(player.Id);
+            // 되풀이로 온 돌아가기도 같다. 답을 받지 못한 사람이 장비를 더 고친 뒤 다시 눌렀을 수 있다.
+            if (slots != null)
+            {
+                room.Match.SetLoadout(player, slots);
+            }
             if (repeated)
             {
                 // 지금 붙어 있는 연결이 있으면 바꾼 새 토큰으로 붙은 연결이라 건드리지 않는다. 옛 연결은 처음 바꿀 때 이미 표시했다.
@@ -1207,7 +1214,41 @@ public sealed class RoomHost : BackgroundService
         }
     }
 
-    private static byte[] NextMessage(string code)
+    // 작전이 끝났거나 방이 사라지면, 그 코드를 다음 작전으로 알렸던 같은 분대의 끝난 방에서 거두고 그 연결들에 알린다(room이 null인 next).
+    // 거두지 않았을 때는 앞선 결과 화면이 이미 끝난 작전의 합류를 계속 보였다. 방 코드로 들어온 사람이 누르면 409였고, 분대 주소로 들어온 사람이
+    // 누르면 합류가 아니라 새 작전이 시작됐다(PR #48 11차 리뷰). 그 사이에 AnnounceNext가 적은 더 새 코드는 건드리지 않는다.
+    // 방 잠금을 하나씩 잡으므로 다른 방의 잠금을 쥔 채 부르지 않는다.
+    private void RetractNext(Room gone)
+    {
+        if (gone.Squad == null)
+        {
+            return;
+        }
+        string code = gone.Match.Code;
+        byte[] message = NextMessage(null);
+        foreach (Room room in _rooms.Values)
+        {
+            if (room == gone || room.Squad != gone.Squad)
+            {
+                continue;
+            }
+            lock (room.Gate)
+            {
+                if (!IsRegistered(room) || room.Next != code)
+                {
+                    continue;
+                }
+                room.Next = null;
+                foreach (KeyValuePair<string, Peer> entry in room.Peers)
+                {
+                    entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                }
+            }
+        }
+    }
+
+    // 다음 작전의 알림이다. code가 null이면 앞서 알린 작전을 거둔다.
+    private static byte[] NextMessage(string? code)
     {
         return JsonSerializer.SerializeToUtf8Bytes(new { type = "next", room = code }, Json);
     }
@@ -1222,7 +1263,7 @@ public sealed class RoomHost : BackgroundService
         _squads.TryRemove(new KeyValuePair<string, Room>(room.Squad, room));
     }
 
-    // 분대 등록부의 분대 수다. 진행 중인 작전이 없는 분대를 쥐고 있지 않은지 검사가 본다.
+    // 분대 등록부의 분대 수다. 방이 하나도 남지 않은 분대를 쥐고 있지 않은지 검사가 본다.
     public int SquadCount
     {
         get
@@ -1361,6 +1402,7 @@ public sealed class RoomHost : BackgroundService
     public void StepRoom(string code, Room room, int ticks, bool publish)
     {
         bool ended = false;
+        bool removed = false;
         lock (room.Gate)
         {
             try
@@ -1401,18 +1443,24 @@ public sealed class RoomHost : BackgroundService
             {
                 _logger.LogError("Closing room after repeated simulation failures: {Room}", code);
                 CloseRoom(code, room);
-                return;
+                removed = true;
             }
-            // 진행에 실패한 틱에도 만료 검사는 한다.
-            if (room.Expired(DateTime.UtcNow))
+            else if (room.Expired(DateTime.UtcNow))
             {
+                // 진행에 실패한 틱에도 만료 검사는 한다.
                 room.CloseRecording("expired");
                 _rooms.TryRemove(code, out _);
                 ForgetSquad(room);
+                removed = true;
             }
         }
-        // 다른 방(분대의 지금 작전)의 잠금을 잡으므로 이 방의 잠금을 놓은 뒤에 한다.
-        if (ended)
+        // 아래 둘은 같은 분대의 다른 방 잠금을 잡으므로 이 방의 잠금을 놓은 뒤에 한다.
+        // 이 작전을 다음 작전으로 알렸던 앞선 결과 화면에서 거둔다. 끝나지 않은 채 사라진 방(대원이 모두 빠짐, 연속 실패)도 들어갈 수 없다.
+        if (ended || removed)
+        {
+            RetractNext(room);
+        }
+        if (ended && !removed)
         {
             FollowSquad(room);
         }
