@@ -15,7 +15,7 @@ function state(extra: Partial2 = {}): Snapshot {
   return {
     room: 'ROOM01', you: 'p', phase: 'active', result: null, extraction: null,
     players: [{ id: 'p', x: 500, y: 500, state: 'alive', hp: 6, maxHp: 6, mana: 0 }, { id: 'q', x: 900, y: 500, state: 'alive', hp: 6, maxHp: 6, mana: 0 }],
-    effects: [], enemies: [], facilities: [], supplies: [],
+    effects: [], enemies: [], facilities: [], supplies: [], map: { width: 1000, height: 1000 },
     ...extra,
   } as unknown as Snapshot;
 }
@@ -95,6 +95,20 @@ test('a sound sits left or right of me and fades with distance down to a floor',
   // 멀수록 작아지고, 아주 멀어도 가장 작은 값(0.25) 아래로는 줄지 않는다. 보이는 곳의 일이다.
   expect(place(760, 500, me).gain).toBeLessThan(place(600, 500, me).gain);
   expect(place(5000, 500, me).gain).toBeCloseTo(.25);
+  // 쓰러졌거나 투입을 기다리면 화면이 전체 지도라 맵 가운데(960)에서 듣는다. 맵 왼쪽 끝(200)에서 쓰러진 나에게는 오른쪽이지만 화면에서는 가운데의
+  // 왼쪽인 싸움(700)이 왼쪽에서 들린다. 맵의 끝(1920)이 소리의 끝이다. 여럿 가운데 가장 가까운 것도 맵 가운데에서 고른다(PR #42 리뷰, 4bb183a).
+  const heardFrom = (mine: string, ...xs: number[]) => {
+    const big = { map: { width: 1920, height: 1440 }, players: [{ id: 'p', x: 200, y: 720, state: mine }] };
+    return snapshotCues(state(big), state({ ...big, effects: xs.map((x, i) => effect(i + 1, 'hit', x, 720)) }))[0];
+  };
+  for (const mine of ['waiting', 'deploying']) {
+    expect(heardFrom(mine, 700).pan).toBeCloseTo(-260 / 960);
+    expect(heardFrom(mine, 1920).pan).toBe(1);
+    expect(heardFrom(mine, 1440).pan).toBeCloseTo(.5);
+    expect(heardFrom(mine, 300, 900).pan).toBeCloseTo(-60 / 960);
+  }
+  expect(heardFrom('alive', 700).pan).toBe(1);
+  expect(heardFrom('alive', 300, 900).pan).toBeCloseTo(100 / 480);
 });
 
 test('a telegraph sounds when it starts, by affinity and tier, once per affinity and tier for a crowd from the nearest', () => {
@@ -1110,7 +1124,7 @@ test.describe('on a real audio device', () => {
     expect(counts).toEqual({ full: 24, afterHit: 24, afterMine: 28 });
   });
 
-  test('the same sound within fifty milliseconds plays once, and turning the sound off ends what is playing', async ({ page }) => {
+  test('the same sound within fifty milliseconds plays once, turning the sound off ends what is playing, and a starting device keeps my own sounds', async ({ page }) => {
     // 밀렸던 스냅샷이 한꺼번에 와도 같은 소리는 하나만 난다(PR #42 리뷰, 572ee03). 소리를 끄면 울리던 소리를 그 자리에서 끝낸다. 멈춘 장치의
     // 소리가 다시 켤 때 멈춘 자리부터 이어 울리다 끊겼다(같은 리뷰).
     // 실제 장치의 시계는 느린 기계에서 잇단 호출 사이에도 50ms를 넘게 나아가므로, 시계가 멈춰 있는 메모리 장치로 본다.
@@ -1141,6 +1155,22 @@ test.describe('on a real audio device', () => {
       return { same, presses, different, off };
     });
     expect(counts).toEqual({ same: 1, presses: [2, 2, 4], different: 8, off: 0 });
+    // 장치가 켜지는 동안 온 소리는 여덟까지 모았다가 켜지면 낸다. 넘치면 오래된 싸움 소리부터 버리고, 장치를 켠 그 누름의 확인음과 내가 맞은 소리는
+    // 남긴다(PR #42 리뷰, 4bb183a). 켜지지 않은 장치(suspended)에 열둘을 낸 뒤 켠다.
+    const woken = await page.evaluate(() => {
+      type Waking = { unlock(): void; play(cue: unknown): void; active: number; context: EventTarget; waking: { cue: { kind: string } }[] };
+      const sound = (window as unknown as { offlineSound: () => Waking }).offlineSound();
+      let device = 'suspended';
+      Object.defineProperty(sound.context, 'state', { configurable: true, get: () => device });
+      sound.unlock();
+      const kinds = ['press', 'myHurt', 'break', 'partial', 'draw', 'guard', 'hit', 'hurt', 'heal', 'deploy', 'evade', 'facility'];
+      for (const kind of kinds) sound.play({ kind, pan: 0, gain: 1, affinity: kind === 'press' ? 'strike' : undefined });
+      const waiting = sound.waking.map(item => item.cue.kind);
+      device = 'running';
+      sound.context.dispatchEvent(new Event('statechange'));
+      return { waiting, played: sound.active };
+    });
+    expect(woken).toEqual({ waiting: ['press', 'myHurt', 'hit', 'hurt', 'heal', 'deploy', 'evade', 'facility'], played: 8 });
   });
 
   test('a crowded snapshot stays below clipping at full volume', async ({ page }) => {
