@@ -178,6 +178,10 @@ async function closeKeys(page: Page) {
   await page.locator('#key-close').click();
   await expect(page.locator('#key-dialog')).toBeHidden();
 }
+// 키를 붙이고 뗀 뒤 click 무시를 푸는 타이머(keysettings.ts의 released, setTimeout 0)가 돌 때까지 기다린다. 같은 문서의 타이머는 때가 된 차례로 돌아, 더
+// 늦은 타이머를 걸면 그 뒤다. 기다리지 않았을 때는 바쁜 CI에서 검사의 click이 타이머보다 먼저 닿아 무시됐다(2026-12-08 CI에서 한 번. 타이머를 일부러
+// 늦추면 같은 모양으로 실패한다).
+const afterRelease = (page: Page) => page.evaluate(() => new Promise<void>(resolve => { setTimeout(resolve, 50); }));
 // 조용한 방에 투입하고 캠프 옆 보급 상자에서 마나를 채운다. 마우스는 지도 위 왼쪽에 둔다.
 async function land(page: Page, player: () => Player | undefined, dash = false) {
   if (dash) await page.locator('label:has(input[name="free-slot"][value="dash"])').click();
@@ -925,6 +929,7 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   // 붙인 버튼을 뗀 뒤에 click만 오는 누름(keydown·mousedown이 없다. 화면 읽기 프로그램의 누름)은 고르기를 시작한다. 다음 keydown·mousedown까지
   // 삼켰을 때는 키를 붙인 뒤 다른 상자를 처음 누를 때 아무 일도 없었다(PR #45 셋째 리뷰 6). 우클릭은 뗄 때 키 상자에 click이 오지 않아, 뗀 것
   // (mouseup)으로만 삼키기가 풀린다. 좌클릭은 뗄 때 오는 click을 삼키며 풀린다. 붙인 키를 뗀 뒤는 아래에서 본다.
+  await afterRelease(page);
   await cell(page, 'down', 1).dispatchEvent('click');
   await expect(cell(page, 'down', 1)).toHaveText('키를 누르세요');
   await page.keyboard.press('Escape');
@@ -986,10 +991,12 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await expect(cell(page, 'left', 1)).toHaveText('K');
   await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
   // 붙인 키를 뗀 뒤에 click만 오는 누름도 고르기를 시작한다(셋째 리뷰 6). 뗄 때 붙이는 Shift도 같다.
+  await afterRelease(page);
   await cell(page, 'right', 1).dispatchEvent('click');
   await expect(cell(page, 'right', 1)).toHaveText('키를 누르세요');
   await page.keyboard.press('Shift');
   await expect(cell(page, 'right', 1)).toHaveText('Shift');
+  await afterRelease(page);
   await cell(page, 'up', 1).dispatchEvent('click');
   await expect(cell(page, 'up', 1)).toHaveText('키를 누르세요');
   await page.keyboard.press('Escape');
