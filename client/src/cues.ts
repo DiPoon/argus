@@ -24,13 +24,22 @@ export const maxCuesPerSnapshot = 8;
 // 나에게 일어난 일과 작전 종료다. 몰려도 늘 먼저 내고, 한 번에 울리는 소리가 상한에 닿아도 낸다(sound.ts).
 export const personal: CueKind[] = ['victory', 'defeat', 'down', 'myHurt'];
 
-// 듣는 자리(내 대원)에서 (x, y)의 소리가 어느 쪽에서 얼마나 크게 나는지다.
-export function place(x: number, y: number, listener: { x: number; y: number }) {
+// 듣는 자리에서 (x, y)의 소리가 어느 쪽에서 얼마나 크게 나는지다. scale은 거리를 늘려 잡는 배수다(전체 지도, listenerOf).
+export function place(x: number, y: number, listener: { x: number; y: number; scale?: number }) {
   const dx = x - listener.x, dy = y - listener.y;
-  const distance = Math.hypot(dx, dy);
+  const scale = listener.scale ?? 1;
+  const distance = Math.hypot(dx, dy) / scale;
   const gain = Math.max(farthest, 1 - (1 - farthest) * Math.min(1, distance / hearing));
-  const pan = Math.max(-1, Math.min(1, dx / panReach));
+  const pan = Math.max(-1, Math.min(1, dx / scale / panReach));
   return { pan, gain };
+}
+
+// 듣는 자리다. 살아 있으면 내 대원이다(M 키로 전체 지도를 볼 때도 같다. 나에게 다가오는 일이 어느 쪽인지가 먼저다). 쓰러졌거나 투입을 기다리면
+// 화면이 전체 지도(world.ts의 overview)이므로 맵 가운데이고, 맵의 왼쪽·오른쪽 끝이 소리의 끝이 되도록 거리도 늘려 잡는다. 내 대원의 마지막
+// 자리에서 들었을 때는 화면 왼쪽의 싸움이 오른쪽에서 작게 들렸다(PR #42 리뷰, 4bb183a).
+function listenerOf(current: Snapshot, me: { x: number; y: number; state: string }) {
+  if (me.state === 'alive') return { x: me.x, y: me.y, scale: 1 };
+  return { x: current.map.width / 2, y: current.map.height / 2, scale: Math.max(1, current.map.width / 2 / panReach) };
 }
 
 // 들은 예고와 효과다. id에서 그 행동·효과가 끝나는 서버 시각(초)으로 간다. 스냅샷은 지금 시야에 든 적과 효과만 담으므로, 바로 앞 스냅샷
@@ -61,7 +70,7 @@ export function snapshotCues(previous: Snapshot | undefined, current: Snapshot, 
   const me = current.players.find(player => player.id === current.you);
   if (!me) return [];
   const before = previous.players.find(player => player.id === previous.you);
-  const listener = { x: me.x, y: me.y };
+  const listener = listenerOf(current, me);
   const cues: Cue[] = [];
   const at = (kind: CueKind, x: number, y: number, extra: Partial<Cue> = {}) => cues.push({ kind, ...place(x, y, listener), ...extra });
 
@@ -80,7 +89,7 @@ export function snapshotCues(previous: Snapshot | undefined, current: Snapshot, 
   const effects = new Map<CueKind, { x: number; y: number; distance: number }>();
   for (const effect of fresh) {
     if (myHurts.has(effect.id)) continue;
-    const distance = Math.hypot(effect.x - me.x, effect.y - me.y);
+    const distance = Math.hypot(effect.x - listener.x, effect.y - listener.y);
     const kind = effectCues[effect.kind];
     const known = effects.get(kind);
     if (!known || distance < known.distance) effects.set(kind, { x: effect.x, y: effect.y, distance });

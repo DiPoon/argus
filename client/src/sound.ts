@@ -155,7 +155,9 @@ export class Sound {
       const now = performance.now();
       if (context.state !== 'closed' && now - this.wokeAt < wakeWindow) {
         this.waking.push({ cue, at: now });
-        if (this.waking.length > maxWaking) this.waking.shift();
+        // 넘치면 나에게 일어난 일과 누름의 소리(pastLimit)가 아닌 것 가운데 가장 오래된 것부터 버린다. 종류를 보지 않고 버렸을 때는 싸움 소리가
+        // 몰리면 장치를 켠 바로 그 누름의 확인음부터 밀려났다(PR #42 리뷰, 4bb183a).
+        if (this.waking.length > maxWaking) this.waking.splice(Math.max(0, this.waking.findIndex(item => !pastLimit.includes(item.cue.kind))), 1);
       }
       return;
     }
