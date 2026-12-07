@@ -20,9 +20,11 @@ const settingsKey = 'argus-sound';
 // 소리 장치의 시계는 성기게 나아가 그 소리들이 같은 순간에 시작한다. 같은 소리면 파형이 똑같이 겹쳐 그 수만큼 더해져, 1초 밀림에서도 1을
 // 넘었다(PR #42 리뷰, 572ee03). 한 스냅샷 안의 같은 종류 효과는 cues.ts가 묶는다(여덟 개 상한이 여기 앞에서 자르므로 그대로 둔다).
 const sameSoundGap = .05;
-// 50ms 틈을 두지 않는 소리다. 누름의 확인음과 막힌 소리는 스냅샷이 아니라 누를 때마다 한 번씩 나므로 밀린 스냅샷과 관계없다. 두면 거의 함께 누른
-// 같은 상성의 두 기술(근접 타격과 회전 베기) 가운데 하나의 소리가 빠졌다(PR #42 리뷰, be47593).
-const gapFree: CueKind[] = ['press', 'empty'];
+// 누름의 소리(확인음과 막힌 소리)는 50ms 대신 10ms만 둔다. 50ms를 두면 거의 함께 누른 같은 상성의 두 기술(근접 타격과 회전 베기) 가운데 하나의
+// 소리가 빠졌다(PR #42 리뷰, be47593). 틈을 아예 두지 않으면, 누름 여럿의 결과가 한 스냅샷에 오거나(마나 0에서 네 기술을 한꺼번에 누름) 장치가
+// 켜지는 동안 모은 소리를 한꺼번에 낼 때 똑같은 파형이 같은 순간에 겹쳐 그 수만큼 커졌다(막힌 소리 하나 0.058, 넷 0.23, PR #42 리뷰, 189c488).
+const pressKinds: CueKind[] = ['press', 'empty'];
+const samePressGap = .01;
 // 크기 막대 100이 소리 장치 전체의 크기 0.8이다. 서로 다른 큰 소리 여덟이 내 곁에서 한 스냅샷에 몰리면(받아침·부분 대응·비김·방어·타격·
 // 2티어 예고·내가 맞음·쓰러짐) 크기 1에서 가장 큰 값이 1.1쯤으로 넘쳤다(PR #42 리뷰, 572ee03). 0.8이면 0.9 아래다.
 const headroom = .8;
@@ -160,7 +162,7 @@ export class Sound {
     if (this.active >= maxVoices && !pastLimit.includes(cue.kind)) return;
     const key = `${cue.kind}-${cue.affinity ?? ''}-${cue.tier ?? ''}`;
     const last = this.lastStart.get(key);
-    if (last !== undefined && context.currentTime - last < sameSoundGap && !gapFree.includes(cue.kind)) return;
+    if (last !== undefined && context.currentTime - last < (pressKinds.includes(cue.kind) ? samePressGap : sameSoundGap)) return;
     const nodes: AudioNode[] = [];
     let counted = false;
     let finished = false;
