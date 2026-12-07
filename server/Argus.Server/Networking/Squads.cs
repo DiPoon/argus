@@ -82,7 +82,7 @@ public sealed class SquadEntry
     public string? Squad { get; }
     public string? Name { get; }
     public string[]? Slots { get; }
-    // 분대의 작전이 없어 새로 만들 때 고르는 맵이다(검사용 handmade·quiet). 튜토리얼은 분대의 작전이 아니라 받지 않는다.
+    // 분대의 작전이 없어 새로 만들 때 고르는 맵이다(검사용 handmade·quiet·brief). 튜토리얼은 분대의 작전이 아니라 받지 않는다.
     public string? Layout { get; }
     // 로비가 본, 아무도 없는 분대의 작전 코드다. 그 작전이 아직 분대의 작전이고 여전히 아무도 없을 때만 새 작전으로 바꾼다.
     // 그 사이에 누가 들어갔거나 다른 작전으로 바뀌었으면 보통 참가처럼 분대의 지금 작전에 들어간다. 둘이 함께 눌러도 한 작전에 모인다.

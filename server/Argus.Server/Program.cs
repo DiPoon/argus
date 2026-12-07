@@ -179,7 +179,8 @@ internal static class Program
         return EntryError(failure);
     }
 
-    // 연결 없이 작전에서 나간다고 알린다(재접속을 기다리는 동안 누른 나가기). 답은 늘 204다. 토큰이 맞는지는 알려 주지 않는다.
+    // 연결 없이 작전에서 나간다고 알린다. 클라이언트는 나갈 때 leave 메시지와 함께 늘 보낸다(끊긴 연결이 한동안 열려 보일 수 있다).
+    // 답은 늘 204다. 토큰이 맞는지는 알려 주지 않는다.
     private static IResult LeaveRoom(string code, LeaveRequest request, RoomHost host)
     {
         host.MarkLeft(code, request.Token);

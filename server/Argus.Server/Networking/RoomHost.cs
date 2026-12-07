@@ -507,7 +507,7 @@ public sealed class RoomHost : BackgroundService
             failure = EntryFailure.InvalidRequest;
             return null;
         }
-        // 운영 방은 모두 생성 작전이다. 손으로 만든 맵과 그 맵의 조용한 방은 서버 설정이 허락할 때 검사가 고를 수 있고,
+        // 운영 방은 모두 생성 작전이다. 손으로 만든 맵과 그 맵의 조용한 방·짧은 방은 서버 설정이 허락할 때 검사가 고를 수 있고,
         // 다른 값은 받지 않는다.
         // 튜토리얼 훈련장(tutorial)은 운영에서도 쓰므로 설정 없이 고를 수 있다(이슈 #36).
         bool handmade = false;
@@ -1062,8 +1062,9 @@ public sealed class RoomHost : BackgroundService
         return present;
     }
 
-    // 연결 없이 나가기를 알린다(POST /api/rooms/{code}/leave). 연결이 끊겨 재접속을 기다리는 동안 "작전에서 나가기"를 누르면 leave 메시지를 보낼
-    // 연결이 없어, 그 작전이 재접속 유예 동안 있는 대원 하나로 남았다(PR #48 4차 리뷰 3). 그 방의 토큰이 아니면 아무 일도 하지 않는다.
+    // 연결 없이 나가기를 알린다(POST /api/rooms/{code}/leave). 클라이언트는 나갈 때 leave 메시지와 함께 늘 보낸다. 재접속을 기다리는 동안에는 메시지를
+    // 보낼 연결이 없고(PR #48 4차 리뷰 3), 끊긴 연결이 한동안 열려 보이기도 한다(6차 리뷰 1). 닿지 않으면 그 작전이 재접속 유예 동안 있는 대원 하나로
+    // 남았다. 그 방의 토큰이 아니면 아무 일도 하지 않는다.
     public void MarkLeft(string code, string? token)
     {
         if (token == null || !_rooms.TryGetValue(code.ToUpperInvariant(), out Room? room))
