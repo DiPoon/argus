@@ -941,8 +941,10 @@ test('a lobby asks again at once when another tab switches the squad, and a stat
     await changer.goto('/');
     await expect(changer.locator('#new-squad')).toBeVisible();
     await lobby.waitForResponse(response => response.url().endsWith('/api/squads/status'));
-    const asked = lobby.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad !== secret, { timeout: 2500 });
+    const asked = lobby.waitForRequest(request => request.url().endsWith('/api/squads/status') && JSON.parse(request.postData() ?? '{}').squad !== secret, { timeout: 3500 });
     await changer.locator('#new-squad').click();
+    // 확인은 문구를 읽을 틈(0.7초) 뒤부터 받는다.
+    await changer.waitForTimeout(800);
     await changer.locator('#new-squad').click();
     await asked;
     await expect(lobby.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
@@ -970,11 +972,19 @@ test('a new squad gets a new link, the old link leads only to the old squad, and
     const room = await enterSquad(alpha, 'Alpha');
     const old = (await secretOf(alpha))!;
     await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
-    // 새 분대는 두 번 눌러 만든다. 한 번만 눌렀으면 그대로다.
+    // 새 분대는 두 번 눌러 만든다. 더블클릭은 한 번 누른 것과 같다. 둘째 누름이 확인이 되면 문구를 읽을 틈 없이 분대를 잃었다(PR #48 13차 리뷰 1).
     await expect(alpha.locator('#new-squad')).toHaveText('새 분대 만들기');
-    await alpha.locator('#new-squad').click();
+    await alpha.locator('#new-squad').dblclick();
     await expect(alpha.locator('#new-squad')).toHaveText('한 번 더 누르면 새 분대를 만듭니다');
     expect(await secretOf(alpha)).toBe(old);
+    // 4초가 지나면 처음으로 돌아간다. Enter를 누르고 있어도(자동 반복) 한 번 누른 것과 같다.
+    await expect(alpha.locator('#new-squad')).toHaveText('새 분대 만들기', { timeout: 8000 });
+    await alpha.locator('#new-squad').focus();
+    for (let i = 0; i < 12; i++) { await alpha.keyboard.down('Enter'); await alpha.waitForTimeout(100); }
+    await alpha.keyboard.up('Enter');
+    await expect(alpha.locator('#new-squad')).toHaveText('한 번 더 누르면 새 분대를 만듭니다');
+    expect(await secretOf(alpha)).toBe(old);
+    // 문구를 읽고 다시 누르면 만든다.
     await alpha.locator('#new-squad').click();
     const fresh = (await secretOf(alpha))!;
     expect(fresh).not.toBe(old);
