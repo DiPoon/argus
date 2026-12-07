@@ -511,6 +511,19 @@ internal static class EquipmentTests
         pad.Tap(1);
         long empty = player.LastSequence;
         Equal(Outcome(player, empty, 1), "dropped");
+        // 쉬는 중에 한 입력으로 1번, 2번, 다시 1번을 톡 눌렀다. 뗀 채 기다리던 1번을 다시 누르면 맨 뒤로 가므로 2번이 시작하고 1번은 버려진다.
+        // 화면은 1번을 누른 순간 확인음을 냈으므로, 이 결과를 보고 막힌 소리로 바로잡는다.
+        while (player.Actions.Count > 0)
+        {
+            pad.Play(0, 0);
+        }
+        player.Mana = 24;
+        pad.Send(new int[0], new int[] { 1, 2, 1 });
+        long swapped = player.LastSequence;
+        pad.F.Match.Step();
+        pad.F.Match.Step();
+        Equal(Outcome(player, swapped, 2), "started");
+        Equal(Outcome(player, swapped, 1), "dropped");
         // 한 입력에 같은 슬롯을 두 번 눌렀다. 서버의 누름은 하나라 결과도 하나다.
         while (player.Actions.Count > 0)
         {

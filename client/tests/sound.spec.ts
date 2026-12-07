@@ -228,9 +228,23 @@ test('sound starts with the first press, plays the landing and a press, and keep
   const heard = (await audioLog(page)).sounds.length;
   await page.keyboard.press('Digit1');
   await expect.poll(async () => (await audioLog(page)).sounds.slice(heard).filter(sound => sound.frequency === 150).length).toBe(2);
-  // 마나가 1일 때 거의 함께 누른 두 기술은 앞의 것만 확인음(타격 900Hz)을 내고 뒤의 것은 막힌 소리다. 앞의 누름이 마나를 쓸 것을 뺀다
-  // (PR #42 리뷰 5). 스냅샷의 마나를 1로 바꿔 만든다.
-  wire.change = data => { data.players.find(player => player.id === data.you)!.mana = 1; return data; };
+  // 마나가 없을 때 네 기술을 한꺼번에 눌렀다(합성 키라 한 입력에 실린다). 서버는 넷을 모두 버렸다고 한 스냅샷에 알린다. 똑같은 막힌 소리가 같은
+  // 순간에 겹치면 그 수만큼 커지므로 하나만 낸다(PR #42 리뷰, 189c488).
+  const four = (await audioLog(page)).sounds.length;
+  const blockedTones = async () => (await audioLog(page)).sounds.slice(four).filter(sound => sound.frequency === 150).length;
+  await page.evaluate(() => {
+    for (const slot of [1, 2, 3, 4]) for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code: `Digit${slot}`, key: String(slot) }));
+  });
+  await expect.poll(() => wire.inputs.some(input => input.pressed.length === 4)).toBe(true);
+  await expect.poll(blockedTones).toBe(2);
+  await page.waitForTimeout(500);
+  expect(await blockedTones()).toBe(2);
+  // 스냅샷의 마나가 1일 때 거의 함께 누른 두 기술은 앞의 것만 누른 순간에 확인음(타격 900Hz)을 낸다. 뒤의 것은 서버의 결과로 정해 막힌 소리다
+  // (PR #42 리뷰 5). 실제 서버의 마나는 0이라 둘 다 버리므로, 스냅샷의 마나를 1로 바꾸고 1번의 결과는 시작한 것으로 바꿔 만든다.
+  wire.change = data => {
+    data.players.find(player => player.id === data.you)!.mana = 1;
+    return { ...data, presses: data.presses?.map(press => (press.slot === 1 ? { ...press, result: 'started' as const } : press)) };
+  };
   await page.waitForTimeout(400);
   const pair = (await audioLog(page)).sounds.length;
   // 두 누름 사이에 1번을 확인한 스냅샷(마나는 다시 1)이 닿으면 2번도 확인음이라, 두 누름 동안 스냅샷을 잡아 둔다(PR #42 리뷰, 572ee03).
@@ -420,9 +434,10 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect((await heardSince(start)).blocked).toBe(false);
   await settle();
 
-  // 같은 입력 간격 안에 2번을 두 번 눌렀다(한 번의 처리 안에서 눌렀다 떼고 다시 누름). 한 입력에 실려 서버의 누름은 하나이고 결과도 그 순번의
-  // 것 하나다. 확인음도 하나다. 앞의 누름이 소리를 맡지 않으면 두 자리가 같은 결과로 확인음 둘을 냈다.
-  scene(2.5, pressed => (pressed(2).length === 0 ? {} : { done: true, presses: [{ seq: pressed(2)[0], slot: 2, result: 'started' }] }));
+  // 쉬는 중에 같은 입력 간격 안에 2번을 두 번 눌렀다(한 번의 처리 안에서 눌렀다 떼고 다시 누름). 첫 누름이 바로 확인음을 냈다. 한 입력에 실려
+  // 서버의 누름은 하나이고 결과도 그 순번의 것 하나라 확인음도 하나다. 거듭 누른 것도 자리를 만들면 그 결과로 확인음이 하나 더 났다. 쉬는 중이라야
+  // 가른다. 둘 다 결과로 나면 같은 순간이라 하나로 묶여 들린다(sound.ts의 samePressGap).
+  scene(2.5, pressed => ({ done: true, presses: pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })) }));
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   await page.evaluate(() => {
@@ -453,45 +468,36 @@ test('a skill pressed behind another one sounds by what the server says happened
   expect(await count(start, 520)).toBe(1);
   await settle();
 
-  // 한 입력 간격에 2번을 누른 뒤 3번을 여덟 번 눌렀다(합성 키). 입력 하나에는 누름이 여덟까지라 맨 앞의 2번이 버려져 서버에 가지 않는다. 다시
-  // 2번을 누르면 서버의 2번 누름은 그것 하나라 확인음도 하나다. 버린 누름의 자리를 남겼을 때는 뒤 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰,
-  // 54e1a01).
-  scene(2.5, pressed => ({
-    done: pressed(2).length > 0,
-    presses: [...pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })), ...pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const }))],
-  }));
+  // 쉬는 중에 2번을 눌러 바로 확인음이 났고, 같은 입력 간격에 3번을 여덟 번 눌렀다(합성 키). 입력 하나에는 누름이 여덟까지라 맨 앞의 2번이 버려져
+  // 서버에 가지 않는다. 버린 2번의 자리를 지우며 막힌 소리로 바로잡는다. 서버는 3번을 시작했다고 알리므로 막힌 소리는 그것 하나다. 다시 2번을
+  // 누르면 확인음이 하나 더 난다. 자리를 남겼을 때는 뒤 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, 54e1a01).
+  const burst = (codes: string[]) => page.evaluate(codes => {
+    for (const code of codes) for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code, key: code.slice(-1) }));
+  }, codes);
+  const started = (pressed: (slot: number) => number[], slot: number) => pressed(slot).map(seq => ({ seq, slot, result: 'started' as const }));
+  scene(2.5, pressed => ({ done: true, presses: [...started(pressed, 2), ...started(pressed, 3)] }));
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
   const sentTwos = pressesOf(2).length;
-  await page.evaluate(() => {
-    const tap = (code: string) => { for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code, key: code.slice(-1) })); };
-    tap('Digit2');
-    for (let i = 0; i < 8; i++) tap('Digit3');
-  });
+  await burst(['Digit2', ...Array<string>(8).fill('Digit3')]);
   await expect.poll(() => wire.inputs.some(input => input.pressed.length === 8 && input.pressed.every(slot => slot === 3))).toBe(true);
   expect(pressesOf(2)).toHaveLength(sentTwos);
+  await expect.poll(() => count(start, 700)).toBe(1);
+  expect([await count(start, 520), await count(start, 150)]).toEqual([1, 2]);
   await page.keyboard.press('Digit2');
-  await expect.poll(() => count(start, 520)).toBe(1);
+  await expect.poll(() => count(start, 520)).toBe(2);
   await page.waitForTimeout(500);
-  expect(await count(start, 520)).toBe(1);
+  expect(await count(start, 520)).toBe(2);
   await settle();
 
-  // 한 입력 간격에 2번, 3번 일곱 번, 다시 2번을 눌렀다(합성 키). 넘친 맨 앞의 2번은 버려지지만 뒤의 2번이 같은 입력에 실려, 서버의 2번 누름은
-  // 하나이고 확인음도 하나다. 넘친 누름을 버린 뒤에 같은 간격의 거듭 누름인지 보았을 때는 뒤의 2번이 자리를 하나 더 만들어 확인음이 둘 났다
-  // (PR #42 리뷰, fc340bd).
-  scene(2.5, pressed => ({
-    done: pressed(2).length > 0,
-    presses: [...pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })), ...pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const }))],
-  }));
+  // 쉬는 중에 2번을 눌러 바로 확인음이 났고, 같은 입력 간격에 3번 일곱 번과 다시 2번을 눌렀다(합성 키). 넘친 맨 앞의 2번은 버려지지만 뒤의 2번이 같은
+  // 입력에 실려, 서버의 2번 누름은 하나이고 확인음도 하나다. 넘친 누름을 버린 뒤에 같은 간격의 거듭 누름인지 보았을 때는 뒤의 2번이 자리를 하나 더
+  // 만들어 확인음이 둘 났다(PR #42 리뷰, fc340bd).
+  scene(2.5, pressed => ({ done: true, presses: started(pressed, 2) }));
   await page.waitForTimeout(400);
   start = (await audioLog(page)).sounds.length;
-  await page.evaluate(() => {
-    const tap = (code: string) => { for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, { code, key: code.slice(-1) })); };
-    tap('Digit2');
-    for (let i = 0; i < 7; i++) tap('Digit3');
-    tap('Digit2');
-  });
-  await expect.poll(() => wire.inputs.some(input => input.pressed.length === 8 && input.pressed.at(-1) === 2 && input.pressed.indexOf(2) === 7)).toBe(true);
+  await burst(['Digit2', ...Array<string>(7).fill('Digit3'), 'Digit2']);
+  await expect.poll(() => wire.inputs.some(input => input.pressed.length === 8 && input.pressed.indexOf(2) === 7)).toBe(true);
   await expect.poll(() => count(start, 520)).toBe(1);
   await page.waitForTimeout(500);
   expect(await count(start, 520)).toBe(1);
@@ -587,6 +593,41 @@ test('a skill pressed behind another one sounds by what the server says happened
   await page.waitForTimeout(200);
   expect(await count(start, 700)).toBe(1);
   expect((await heardSince(start)).blocked).toBe(false);
+  await settle();
+
+  // 쉬는 중에 3번을 톡 눌러 바로 확인음이 났고, 그 입력을 보내기 전에 2번과 3번을 또 톡 눌렀다(합성 키, 한 입력에 [3, 2, 3]). 서버는 다시 누른
+  // 3번을 2번 뒤로 보내 2번을 시작하고 3번은 버린다(서버 검사 PressOutcomes). 3번의 확인음을 막힌 소리로 바로잡는다. 소리 없이 지웠을 때는 나가지
+  // 않은 3번이 나간 것처럼 들렸다(PR #42 리뷰, 189c488).
+  scene(2.5, pressed => ({
+    done: true,
+    presses: [...pressed(2).map(seq => ({ seq, slot: 2, result: 'started' as const })), ...pressed(3).map(seq => ({ seq, slot: 3, result: 'dropped' as const }))],
+  }));
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  await burst(['Digit3', 'Digit2', 'Digit3']);
+  await expect.poll(() => wire.inputs.some(input => input.pressed.join() === '3,2,3')).toBe(true);
+  await expect.poll(() => count(start, 150)).toBe(2);
+  await page.waitForTimeout(500);
+  expect([await count(start, 700), await count(start, 520), await count(start, 150)]).toEqual([1, 1, 2]);
+  await settle();
+
+  // 쉬는 중에 3번을 톡 눌러 바로 확인음이 났고, 다음 입력에 2번과 3번을 톡 눌렀다. 두 입력이 서버의 한 틱 전에 함께 닿아 앞의 3번은 뒤의 3번이
+  // 대신하고(replaced), 뒤의 3번은 2번 뒤에서 버려졌다. 3번은 한 번도 나가지 않았으므로 확인음을 물려받은 뒤의 3번이 막힌 소리로 바로잡는다
+  // (PR #42 리뷰, 189c488).
+  scene(2.5, pressed => {
+    const threes = pressed(3), twos = pressed(2);
+    if (threes.length < 2) return { done: true, waiting: threes.length > 0 ? [3] : [] };
+    return { done: true, presses: [{ seq: threes[0], slot: 3, result: 'replaced' }, { seq: twos[0], slot: 2, result: 'started' }, { seq: threes[1], slot: 3, result: 'dropped' }] };
+  });
+  await page.waitForTimeout(400);
+  start = (await audioLog(page)).sounds.length;
+  const sentSwapped = pressesOf(3).length;
+  await page.keyboard.press('Digit3');
+  await expect.poll(() => pressesOf(3).length).toBe(sentSwapped + 1);
+  await burst(['Digit2', 'Digit3']);
+  await expect.poll(() => count(start, 150)).toBe(2);
+  await page.waitForTimeout(500);
+  expect([await count(start, 700), await count(start, 520), await count(start, 150)]).toEqual([1, 1, 2]);
   await settle();
 
   // 새 연결이 막 열리는 사이에(연결이 아직 CONNECTING) 3번을 눌렀고, 다음 입력을 보낼 때는 열려 있어 그 누름이 서버에 닿았다. 소리는 보낼 때와
@@ -1076,14 +1117,20 @@ test.describe('on a real audio device', () => {
     await page.goto(url);
     await page.waitForFunction(() => (window as unknown as { soundReady?: boolean }).soundReady === true);
     const counts = await page.evaluate(() => {
-      type Played = { play(cue: unknown): void; setEnabled(on: boolean): void; active: number };
+      type Played = { play(cue: unknown): void; setEnabled(on: boolean): void; active: number; context: object };
       const sound = (window as unknown as { offlineSound: () => Played }).offlineSound();
       for (let i = 0; i < 3; i++) sound.play({ kind: 'break', pan: 0, gain: 1 });
       const same = sound.active;
-      // 누름의 소리는 누를 때마다 한 번씩 나므로 50ms 틈을 두지 않는다. 같은 상성의 두 기술을 거의 함께 누르면 둘 다 확인음이다(PR #42 리뷰, be47593).
-      for (let i = 0; i < 2; i++) sound.play({ kind: 'press', pan: 0, gain: 1, affinity: 'strike' });
-      for (let i = 0; i < 2; i++) sound.play({ kind: 'empty', pan: 0, gain: 1 });
-      const presses = sound.active - same;
+      // 누름의 소리는 같은 순간(10ms 안)의 것만 하나로 묶는다. 겹치면 그 수만큼 커진다(PR #42 리뷰, 189c488). 20ms 벌어지면 따로 난다. 거의 함께 누른
+      // 같은 상성의 두 기술은 둘 다 확인음이다(PR #42 리뷰, be47593). 장치의 시계를 1초, 1.005초, 1.02초로 정해 확인음과 막힌 소리를 한 번씩 낸다.
+      let clock = 1;
+      Object.defineProperty(sound.context, 'currentTime', { configurable: true, get: () => clock });
+      const presses = [1, 1.005, 1.02].map(at => {
+        clock = at;
+        sound.play({ kind: 'press', pan: 0, gain: 1, affinity: 'strike' });
+        sound.play({ kind: 'empty', pan: 0, gain: 1 });
+        return sound.active - same;
+      });
       sound.play({ kind: 'defeat', pan: 0, gain: 1 });
       sound.play({ kind: 'telegraph', pan: 0, gain: 1, affinity: 'strike', tier: 1 });
       sound.play({ kind: 'telegraph', pan: 0, gain: 1, affinity: 'strike', tier: 2 });
@@ -1093,7 +1140,7 @@ test.describe('on a real audio device', () => {
       sound.setEnabled(true);
       return { same, presses, different, off };
     });
-    expect(counts).toEqual({ same: 1, presses: 4, different: 8, off: 0 });
+    expect(counts).toEqual({ same: 1, presses: [2, 2, 4], different: 8, off: 0 });
   });
 
   test('a crowded snapshot stays below clipping at full volume', async ({ page }) => {
