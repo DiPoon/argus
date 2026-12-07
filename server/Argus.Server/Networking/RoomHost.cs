@@ -1328,7 +1328,9 @@ public sealed class RoomHost : BackgroundService
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));
             // 결과 화면에서 끊겼다 다시 붙은 연결도 분대의 다음 작전을 알게 한다. 제어 통로라 위의 첫 스냅샷보다 먼저 간다(Peer.Send가 제어 통로를
             // 먼저 비운다). 스냅샷 통로는 오래된 것을 버리므로 거기에 넣지 않는다. 받는 쪽은 스냅샷 없이도 방 코드를 쓸 수 있다(PR #48 리뷰 7).
-            if (room.Next != null)
+            // 다음 작전이 없어도 없다고 알린다(null). 끊기기 전에 알린 작전을 끊긴 사이에 거뒀으면(RetractNext) 그 연결은 거두는 알림을 받지 못해,
+            // 다시 붙은 결과 화면이 끝난 작전의 합류를 계속 보였다(12차 리뷰 1).
+            if (room.Squad != null && room.Match.Phase == "ended")
             {
                 peer.Control.Writer.TryWrite(new OutgoingMessage(NextMessage(room.Next), -1, false));
             }
@@ -1470,6 +1472,8 @@ public sealed class RoomHost : BackgroundService
     // (모두 떠나 바꾸기로 둔 방에 누가 돌아와 이어 하다 끝남)은 AnnounceNext가 적지 않아, 그 방의 결과 화면은 분대가 다시 새 작전을 열 때까지
     // 분대의 지금 작전을 몰랐다(PR #48 3차 리뷰 5). 두 방의 잠금을 겹쳐 잡지 않는다. 분대의 지금 작전을 그 방 잠금 안에서 읽고, 놓은 뒤
     // 이 방 잠금 안에서 적는다. 그 사이에 분대가 또 새 작전을 시작했으면 AnnounceNext가 더 새 코드를 이미 적었으므로 Next가 비어 있을 때만 적는다.
+    // 읽은 뒤 적기 전에 그 작전이 끝났으면 그 작전의 RetractNext는 아직 비어 있는 이 방을 지나갔다. 그래서 적은 뒤에 다시 보고 끝났으면 거둔다.
+    // 보지 않으면 두 방이 거의 같은 순간에 끝났을 때 이미 끝난 작전이 다음 작전으로 남았다(12차 리뷰 3).
     private void FollowSquad(Room room)
     {
         if (room.Squad == null || !_squads.TryGetValue(room.Squad, out Room? current) || current == room)
@@ -1500,6 +1504,15 @@ public sealed class RoomHost : BackgroundService
             {
                 entry.Value.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
             }
+        }
+        bool over;
+        lock (current.Gate)
+        {
+            over = !IsRegistered(current) || current.Match.Phase == "ended";
+        }
+        if (over)
+        {
+            RetractNext(current);
         }
     }
 
