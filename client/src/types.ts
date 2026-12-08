@@ -71,7 +71,18 @@ export interface Snapshot {
   // waiting 가운데 버튼을 이미 뗀 누름의 슬롯이다. 방금 짧게 눌렀다 뗀 누름이 한 틱 더 남은 것이다. 다음 틱에 앞의 기술이 끝나면
   // 시작하고 아니면 버려진다. 없으면 빠진다. 내 기술 차례를 미리 계산할 때 쥐고 기다리는 누름과 가르는 데 쓴다.
   waitingReleased?: number[];
+  // 내가 체력을 깎인 횟수다(작전 내내 늘기만 함). 이 수가 늘면 화면이 "내가 맞은 소리"를 낸다(cues.ts). 수신자별 값이다.
+  hurtCount?: number;
+  // 지금 보이는 효과(effects) 가운데 나에게 난 피격 효과의 id다. 없으면 빠진다. 내 피격을 동료가 맞은 소리로 한 번 더 내지 않게 거른다.
+  hurtEffects?: number[];
+  // 지난 1초 동안 서버가 처리를 끝낸 내 누름과 그 결과다(난 차례). 없으면 빠진다. 앞 기술 뒤에서 기다리던 누름이 시작했는지, 버려졌는지,
+  // 같은 슬롯의 다른 누름이 대신했는지를 화면이 이것으로 안다(main.ts의 settleQueuedPresses). 수신자별 값이다.
+  presses?: PressOutcome[];
 }
+// 누름 하나의 결과다. seq는 그 누름을 실은 입력의 순번이다. 한 입력에 같은 슬롯을 여럿 눌렀으면 결과는 하나다.
+// started: 그 누름으로 기술을 시작함. dropped: 마나가 모자라거나 앞 기술이 끝나기 전에 떼어 버려짐.
+// replaced: 다른 입력에 실린 같은 슬롯의 누름이 대신함(그 누름의 결과가 따로 온다).
+export type PressOutcome = { seq: number; slot: number; result: 'started' | 'dropped' | 'replaced' };
 // 서버가 보내는 그대로의 스냅샷. 벽은 바뀔 때만, 규칙과 맵은 접속 직후에만 담긴다(protocol v3부터).
 // 벽은 전체(walls)가 오거나, 이미 받은 배열에서 바뀐 칸만(wallChanges: [칸 번호, 값, …], 앞에서부터 적용) 온다(protocol v5).
 export type SnapshotWire = Omit<Snapshot, 'walls' | 'rules' | 'map'> & Partial<Pick<Snapshot, 'walls' | 'rules' | 'map'>> & { wallChanges?: number[] };

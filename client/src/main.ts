@@ -3,6 +3,8 @@ import { slotMask, tickMilliseconds } from './movement';
 import { World } from './world';
 import { Minimap } from './minimap';
 import { handIcon } from './rps';
+import { Sound } from './sound';
+import { Heard, snapshotCues, type Cue } from './cues';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, withoutInvite } from './invite';
 import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
@@ -155,7 +157,7 @@ const pick = touchMode ? '누르세요' : '클릭하세요';
 $('app').innerHTML = `
   <header class="topbar">
     <a class="brand" href="/" aria-label="ARGUS 홈"><span class="brand-mark">△</span> ARGUS <span class="version">COMBAT TEST / 02</span></a>
-    <div class="top-right">${touchMode ? '' : '<button id="key-settings" type="button" class="key-settings-open">키 설정</button>'}<span id="connection" class="connection"><i></i> 투입 대기</span><span class="build-tag">CO-OP PVE · 1–4</span></div>
+    <div class="top-right"><div class="sound-top"><button id="sound-toggle" type="button" class="sound-toggle" aria-pressed="true">소리 <span class="sound-state" aria-hidden="true">켬</span></button><input id="sound-volume-top" type="range" min="0" max="100" step="5" aria-label="소리 크기"></div>${touchMode ? '' : '<button id="key-settings" type="button" class="key-settings-open">키 설정</button>'}<span id="connection" class="connection"><i></i> 투입 대기</span><span class="build-tag">CO-OP PVE · 1–4</span></div>
   </header>
 ${touchMode ? touchLobby : desktopLobby}
 ${welcome}
@@ -171,7 +173,7 @@ ${welcome}
         <div class="progress"><i id="extract-progress"></i></div>
       </div>
       <div class="side-section"><div class="section-label">SQUAD <span id="team-count">1 / 4</span></div><div id="roster"></div></div>
-      <div class="side-bottom"><div class="section-label">FIELD NOTES</div><p>밝은 구역은 분대의 공유 시야입니다. 어두운 곳에도 적이 있을 수 있습니다.</p><p class="combat-legend"><span class="skill-strike">타격</span>은 잡기를 이깁니다.<br><span class="skill-block">방어</span>는 타격을 이깁니다.<br><span class="skill-channel">잡기</span>는 방어를 이깁니다.</p><p>적의 예고 안에서 이기는 기술을 누르면 그 순간 처치합니다. 누르고 있으면 기운이 이어지고, 떼면 장판이 나갑니다. Ⅱ(대응 2)는 이기는 기운이 둘 겹쳐야 합니다. 동료와 함께 누르고 있으세요. 혼자 받아치면 나와 엘리트가 1씩, 같은 기술로 맞서면 나는 2, 엘리트는 1을 잃습니다.</p><button id="report" class="text-button">버그 제보 ↗</button><button id="leave" class="text-button">작전에서 나가기 ↗</button><form id="report-note" class="report-note" hidden><label for="report-text">무엇이 이상했나요? 비워 둬도 제보는 남았습니다.</label><input id="report-text" maxlength="200" autocomplete="off" placeholder="예: 적이 벽을 지나갔어요"><div class="report-actions"><button type="submit" class="secondary">덧붙이기</button><button type="button" id="report-close" class="text-button">닫기</button></div></form></div>
+      <div class="side-bottom"><div class="section-label">FIELD NOTES</div><p>밝은 구역은 분대의 공유 시야입니다. 어두운 곳에도 적이 있을 수 있습니다.</p><p class="combat-legend"><span class="skill-strike">타격</span>은 잡기를 이깁니다.<br><span class="skill-block">방어</span>는 타격을 이깁니다.<br><span class="skill-channel">잡기</span>는 방어를 이깁니다.</p><p>적의 예고 안에서 이기는 기술을 누르면 그 순간 처치합니다. 누르고 있으면 기운이 이어지고, 떼면 장판이 나갑니다. Ⅱ(대응 2)는 이기는 기운이 둘 겹쳐야 합니다. 동료와 함께 누르고 있으세요. 혼자 받아치면 나와 엘리트가 1씩, 같은 기술로 맞서면 나는 2, 엘리트는 1을 잃습니다.</p><div class="sound-controls"><button id="sound-side" type="button" class="text-button" aria-pressed="true">소리 <span class="sound-state" aria-hidden="true">켬</span></button><input id="sound-volume" type="range" min="0" max="100" step="5" aria-label="소리 크기"></div><button id="report" class="text-button">버그 제보 ↗</button><button id="leave" class="text-button">작전에서 나가기 ↗</button><form id="report-note" class="report-note" hidden><label for="report-text">무엇이 이상했나요? 비워 둬도 제보는 남았습니다.</label><input id="report-text" maxlength="200" autocomplete="off" placeholder="예: 적이 벽을 지나갔어요"><div class="report-actions"><button type="submit" class="secondary">덧붙이기</button><button type="button" id="report-close" class="text-button">닫기</button></div></form></div>
     </aside>
     <section id="battlefield" class="battlefield" aria-label="작전 지도">
       <div id="canvas-host" class="canvas-host"></div>
@@ -232,6 +234,47 @@ keySettings.onChange = showKeys;
 keySettings.onOpen = () => clearInput();
 keySettings.onClose = () => { if (guest && document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
 if (!touchMode) $('key-settings').addEventListener('click', () => keySettings.open());
+
+// 게임 소리다(이슈 #35). 무엇을 울릴지는 스냅샷으로 정하고(cues.ts, connect의 스냅샷 처리), 내가 누른 기술의 확인음은 서버가 쉬고 있을 때만 누른
+// 순간에 내고 그 밖에는 서버가 알린 그 누름의 결과로 낸다(pressSound·settleQueuedPresses).
+// 브라우저는 사용자의 누름 안에서만 소리를 켤 수 있어 첫 누름이나 키에서 켠다. 켬·끔과 크기는 PC는 위쪽 줄(로비에서도 보인다), 터치 화면은
+// 위쪽 줄이 없어 ☰ 서랍(옆 패널)에 있다. PC 옆 패널에 두면 높이 900px 화면에서 버그 제보·작전에서 나가기가 아래로 밀려 스크롤해야 보였다.
+const sound = new Sound();
+// 손가락 누름의 pointerdown은 사용자 동작(activation)으로 치지 않는 브라우저가 있다(HTML 규격은 손가락이면 pointerup·touchend). 그래서 떼는 때와
+// 클릭에서도 켠다(PR #42 리뷰 2). 이미 켜져 있으면 아무것도 하지 않는다.
+// 키의 자동 반복은 건너뛴다. 소리 장치가 켜지지 못하는 환경(출력 장치가 없는 PC, 이 개발 환경의 Firefox)에서는 resume()이 끝나지 않아,
+// 키를 쥐고 걷는 동안 반복마다 끝나지 않는 Promise가 쌓였다(PR #42 리뷰, 572ee03). 끝나지 않은 resume()이 있다고 다시 부르지 않으면 안 된다.
+// 손가락의 pointerdown에서 부른 resume()은 사용자 동작이 아니라 끝나지 않으므로 뒤따르는 pointerup·touchend의 호출까지 빠진다.
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const) {
+  window.addEventListener(type, event => { if (!(event instanceof KeyboardEvent && event.repeat)) sound.unlock(); }, { capture: true });
+}
+// 버튼의 이름은 "소리"로 두고 켬·끔은 aria-pressed로 알린다. 보이는 "켬·끔"은 화면 읽기 프로그램에 읽히지 않는다. 이름까지 "소리 끔"으로 바꾸면
+// "소리 끔, 누르지 않음"으로 읽혀 무엇이 꺼졌는지 헷갈렸다(PR #42 리뷰 7).
+function showSound() {
+  for (const id of ['sound-toggle', 'sound-side']) {
+    $(id).querySelector('.sound-state')!.textContent = sound.enabled ? '켬' : '끔';
+    $(id).setAttribute('aria-pressed', String(sound.enabled));
+  }
+  for (const id of ['sound-volume', 'sound-volume-top']) $<HTMLInputElement>(id).value = String(Math.round(sound.volume * 100));
+}
+for (const id of ['sound-toggle', 'sound-side']) $(id).addEventListener('click', () => { sound.setEnabled(!sound.enabled); showSound(); });
+for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('input', () => { sound.setVolume(Number($<HTMLInputElement>(id).value) / 100); showSound(); });
+// 크기 막대를 포인터(마우스·손가락)로 만졌으면 놓을 때 막대에서 포커스를 뺀다. 그래서 방향키는 "막대에 포커스가 있으면 막대, 아니면 대원"
+// 하나로 정한다(keydown). 마우스로 눌러도 포커스가 막대에 남아, 크기를 고친 뒤 방향키가 대원을 걷게 하지 않고 크기만 바꿨다(PR #42 재리뷰 가).
+// 그 뒤 막대에 어떻게 왔는지(Tab·Option+Tab·창을 다녀옴)를 짐작해 가리던 때는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 ee96b62·c1d5077·572ee03,
+// 총괄 지시 2026-11-29). 놓는 것은 막대 밖에서 손을 떼도 받도록 창에서 듣는다. 누른 폼 요소에 포커스를 주지 않는 브라우저(macOS Safari)는
+// 뺄 포커스가 없다.
+let sliderPointer = false;
+for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('pointerdown', () => { sliderPointer = true; });
+for (const type of ['pointerup', 'pointercancel'] as const) {
+  window.addEventListener(type, () => {
+    if (!sliderPointer) return;
+    sliderPointer = false;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLInputElement && focused.type === 'range') focused.blur();
+  }, { capture: true });
+}
+showSound();
 
 let guest: Guest | undefined;
 // 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
@@ -351,8 +394,98 @@ function pressSlot(slot: number) {
     if (holdMatters(slot)) return;
     spendSlot(slot);
   }
+  // 같은 입력 간격 안에 이미 누른 슬롯이면 서버에서 한 누름이다(결과도 그 순번의 것 하나). 앞의 누름이 소리를 맡는다. 넘친 누름을 버리기 전에
+  // 본다. 버린 뒤에 보면 그 슬롯의 앞 누름이 빠져 있어 새 누름이 자리를 하나 더 만들고, 두 자리가 같은 결과로 확인음을 둘 냈다(PR #42 리뷰, fc340bd).
+  const repeat = pressedSinceSend.includes(slot);
   pressedSinceSend.push(slot);
-  if (pressedSinceSend.length > maxPressesPerInput) pressedSinceSend.shift();
+  // 넘쳐 버린 누름은 서버에 가지 않는다. 그 슬롯의 누름이 이 간격에 더 없으면 그 누름의 기다리는 자리도 지운다. 남기면 나중에 같은 슬롯을
+  // 누를 때 그 누름의 순번을 가져가 확인음이 둘 났다(PR #42 리뷰, 54e1a01). 새 누름까지 쳐서 그 슬롯이 남으면 서버는 이 입력에서 그 슬롯을
+  // 누른 것이므로, 앞 누름의 자리가 그대로 그 누름의 소리를 맡는다.
+  if (pressedSinceSend.length > maxPressesPerInput) {
+    const dropped = pressedSinceSend.shift()!;
+    if (!pressedSinceSend.includes(dropped)) forgetUnsent(dropped);
+  }
+  // 소리를 고르다 예외가 나도 누름은 그대로 적는다. 부르는 곳은 이 함수가 끝난 뒤에 누르고 있는 버튼을 적으므로(keys·mouseButtons·
+  // touch.pointers), 예외가 새면 버튼이 뗀 것으로 가서 기운이 곧바로 끊긴다(PR #42 리뷰, be47593).
+  try { pressSound(slot, repeat); } catch { /* 이 누름의 소리만 빠진다. */ }
+}
+// 누른 기술의 확인음이다. 판정의 소리는 스냅샷의 효과로 따로 난다. 서버가 그 누름으로 기술을 시작하면 확인음, 버리면(마나가 모자람, 앞 기술이
+// 끝나기 전에 뗌) 막힌 소리다. 서버는 작전 중 살아 있는 대원의 입력만 받으므로 그 밖에는 소리를 내지 않는다.
+function pressSound(slot: number, repeat: boolean) {
+  const player = me(), definition = snapshot?.rules.skills.find(skill => skill.id === player?.slots[slot - 1]);
+  if (!player || !definition || player.state !== 'alive' || snapshot?.phase !== 'active') return;
+  // 같은 입력 간격 안에 이미 누른 슬롯이면 앞의 누름이 소리를 맡는다(repeat, pressSlot이 넘친 누름을 버리기 전에 본다).
+  if (repeat) return;
+  const confirm = { kind: 'press', pan: 0, gain: 1, affinity: definition.kind } as const;
+  const entry: QueuedPress = { slot, cue: confirm, heard: false };
+  // 서버가 알린 마지막 상태(스냅샷)에서 쓰는 기술도 기다리는 누름도 없고, 앞의 누름을 실은 입력은 모두 확인됐고(ack), 이 입력 간격의 누름이 이것
+  // 하나뿐이면 바로 낸다. 이 누름은 그 스냅샷보다 뒤에 서버에 닿으므로, 언제 닿든 서버는 닿은 첫 틱에 이 누름으로 기술을 시작하거나 마나가
+  // 모자라 버린다. 결과가 닿는 틱에 달리지 않는다. 예외는 이어 누른 것이다. 보내기 전이나 서버의 같은 틱 전에 다른 슬롯을 누르고 이 슬롯을 또 톡
+  // 누르면, 서버가 다시 누른 이 슬롯을 맨 뒤로 보내 앞의 다른 기술만 시작하고 이 누름은 버린다. 그때는 결과를 보고 막힌 소리로 바로잡는다
+  // (settleQueuedPresses, PR #42 리뷰, 189c488).
+  // 예측(World)으로 닿는 틱을 셈해 바로 냈을 때는, 입력이 예측보다 일찍 닿으면 앞 기술이 아직 끝나지 않아 짧게 누른 누름이 버려지는데 확인음이
+  // 이미 났다(PR #42 리뷰 f6aa71e·dc88a8a·5dd28f0).
+  // 바로 낸 누름도 자리를 둔다(heard). 다음 입력에 실린 같은 슬롯의 누름이 그 틱 전에 함께 닿으면(휴대폰에서 입력이 몰려 옴) 서버는 이 누름을
+  // 대신하게(replaced) 하고 뒤 누름으로 기술을 시작한다. 기술은 한 번이므로 뒤 누름은 소리를 내지 않는다(settleQueuedPresses, PR #42 리뷰, fc340bd).
+  // 연결이 열려 있지 않으면(재접속 중) 바로 내지 않는다. 그 누름은 보낼 때 정한다(sendControl).
+  const idle = socket?.readyState === WebSocket.OPEN && player.actions.length === 0 && (snapshot?.waiting ?? []).length === 0 &&
+    pressedSinceSend.length === 1 && pressSequence.every(seq => seq <= player.ack);
+  // 바로 내는 것은 스냅샷의 마나가 충분할 때(확인음)뿐이다. 쉬는 동안 마나는 보급으로만 늘어 마나 때문에 버려지지는 않는다. 모자라 보여도 보급 상자가 막
+  // 채웠을 수 있어(그 스냅샷이 오기 전 0.1초와 지연) 서버의 결과로 정한다(버려졌으면 막힌 소리가 한 스냅샷쯤 늦게 난다). 막힌 소리를 바로 냈을
+  // 때는 착지 뒤 마나 0으로 상자에 들어서며 누른 기술이 나갔는데 막힌 소리만 났다(PR #42 리뷰, 6d8a19a).
+  if (idle && player.mana >= definition.mana) {
+    sound.play(confirm);
+    entry.heard = true;
+  }
+  // 바로 내지 않은 누름은 서버가 그 누름을 처리한 결과로 정한다(settleQueuedPresses). 앞 기술 뒤에서 기다리는 동안 서버가 앞 기술을 일찍
+  // 끝내거나(완벽 대응·끊김) 누름을 버리거나 같은 슬롯의 새 누름이 대신할 수 있어, 누른 순간에는 알 수 없다. 그 확인음은 기술이 시작한 뒤 0.1초쯤 늦다.
+  queuedPresses.push(entry);
+}
+// 누른 순간에 결과를 알 수 없는 누름의 소리다(pressSound). 누른 차례대로 둔다. seq는 이 누름을 실은 입력의 순번이고, 그 입력을 보낸 자리에서
+// 붙인다(sendInput). 서버가 알린 그 누름의 결과(수신자별 값 presses: 순번과 슬롯으로 가림)로 정한다. 시작했으면 확인음,
+// 버려졌으면 막힌 소리, 같은 슬롯의 다른 누름이 대신했으면(replaced) 소리 없이 지운다. 대신한 누름의 결과로 소리가 난다. 슬롯마다 시작한 마지막
+// 순번 하나로 정했을 때는 같은 슬롯을 거듭 누르면 앞 누름의 결과로 뒤 누름의 소리가 빠지거나 둘이 났다(PR #42 리뷰 dc88a8a·5dd28f0).
+// 서버가 그 입력을 확인했는데(ack) 결과도 없고 그 슬롯이 기다리지도 않으면 결과가 1초 안에 오지 않은 것이라(스냅샷이 오래 끊김) 소리 없이 지운다.
+// 누른 순간 확인음을 낸 누름(heard)은 시작했다고 알려도 소리를 더 내지 않는다. 버려졌으면 막힌 소리로 바로잡는다. 소리 없이 지웠을 때는 나가지 않은
+// 기술이 나간 것처럼 들렸다(PR #42 리뷰, 189c488). 그 누름을 같은 슬롯의 뒤 누름이 대신했으면 확인음은 뒤 누름의 것이 되므로 heard를 넘긴다.
+// 입력을 보낼 때마다(초당 30번) 본다. 방을 나가거나 쓰러지거나 작전이 끝나거나 연결이 닫히면 소리 없이 버린다.
+const blocked = { kind: 'empty', pan: 0, gain: 1 } as const;
+type QueuedPress = { slot: number; seq?: number; cue: Cue; heard: boolean };
+const queuedPresses: QueuedPress[] = [];
+// 보내지 못하고 버린 누름의 기다리는 자리를 지운다(slot을 주면 그 슬롯만). 순번(seq)이 붙은 자리는 이미 보낸 것이라 남긴다. 버린 누름은 서버에 닿지
+// 않으므로 막힌 소리를 한 번 낸다. 쉬고 있어 누른 순간에 확인음을 낸 누름(heard)도 같다. 그 확인음을 바로잡는다. 바로 낸 누름만 소리 없이
+// 지웠을 때는, 보내지 못한 같은 누름이 앞 기술이 있었는지에 따라 막힌 소리와 확인음으로 반대로 들렸다(PR #42 리뷰, 8c12dd8).
+// 부르는 곳: 연결이 끊겨 입력을 보내지 못함(sendControl), 입력을 비움(clearInput: 포커스를 잃음·창이 숨음·연결이 닫힘·작전이 끝남), 넘친
+// 누름(pressSlot). 작전이 끝났거나 살아 있지 않으면 서버가 누름을 받지 않으므로 소리를 내지 않는다(pressSound와 같은 조건). 작전이 끝나는
+// 스냅샷 바로 앞(보내기 전 33ms 안)에 누른 누름이 여기에 든다.
+function forgetUnsent(slot?: number) {
+  let forgot = false;
+  for (const queued of [...queuedPresses]) {
+    if (slot !== undefined && queued.slot !== slot) continue;
+    if (queued.seq !== undefined) continue;
+    queuedPresses.splice(queuedPresses.indexOf(queued), 1);
+    forgot = true;
+  }
+  if (forgot && snapshot?.phase === 'active' && me()?.state === 'alive') sound.play(blocked);
+}
+function settleQueuedPresses() {
+  const player = me();
+  if (!player || !snapshot) return;
+  for (const queued of [...queuedPresses]) {
+    if (queued.seq === undefined) continue;
+    const outcome = snapshot.presses?.find(press => press.seq === queued.seq && press.slot === queued.slot);
+    if (!outcome) {
+      if (player.ack < queued.seq || (snapshot.waiting ?? []).includes(queued.slot)) continue;
+    } else if (outcome.result === 'dropped') sound.play(blocked);
+    else if (!queued.heard) {
+      if (outcome.result === 'started') sound.play(queued.cue);
+    } else if (outcome.result === 'replaced') {
+      // 바로 낸 누름을 대신한 누름은 같은 슬롯에서 이 누름 다음에 누른 것이다(같은 입력의 거듭 누름은 자리를 만들지 않는다).
+      const next = queuedPresses.slice(queuedPresses.indexOf(queued) + 1).find(other => other.slot === queued.slot);
+      if (next) next.heard = true;
+    }
+    queuedPresses.splice(queuedPresses.indexOf(queued), 1);
+  }
 }
 // 살아 있지 않을 때 누른 기술 키와, 살아 있는 상태를 벗어날 때 눌려 있던 기술 키다. 떼었다 다시 눌러야 기술이 나간다.
 // 그대로 두면 투입을 기다리며 쥔 키가 착지 뒤 마나가 차는 순간부터 기술을 계속 낸다.
@@ -362,6 +495,7 @@ const staleKeys = new Set<string>();
 // 기술 칸에 붙은 버튼만 비운다. 이동에 붙인 버튼은 키보드의 이동 키처럼 쥐고 있으면 다시 투입한 뒤에도 걷는다. 모두 비웠을 때는 쥔 버튼의 비트가
 // pointerButtons에 남아 새 누름도 생기지 않아, 쥔 채 다시 투입하면 걷지 않았다(PR #45 셋째 리뷰 5).
 function releaseSkills() {
+  queuedPresses.length = 0;
   for (const button of [...mouseButtons]) {
     if (slotOf(keySettings.actionOf(mouseInput(button))) > 0) mouseButtons.delete(button);
   }
@@ -429,9 +563,15 @@ function send(value: object) {
 // held는 지금 누르고 있는 슬롯 전부, pressed는 지난 입력 뒤에 누른 슬롯을 누른 차례대로 적은 것이다(protocol v6).
 function sendInput(x: number, y: number, aim: number, held: number[], pressed: number[] = []) {
   const seq = sequence++;
-  if (!send({ type: 'input', seq, moveX: x, moveY: y, aim, held, pressed })) return;
-  world?.recordInput(seq, x, y, { aim, held: slotMask(held), pressed });
+  if (!send({ type: 'input', seq, moveX: x, moveY: y, aim, held, pressed })) return false;
+  // 보낸 누름의 순번은 보낸 자리에서 바로 적고, 그 누름의 기다리는 자리(queuedPresses)에도 붙인다. 이 순번이 자리와 서버의 결과를 잇는다
+  // (settleQueuedPresses). 예측(recordInput)보다 먼저 한다. 뒤에서 순번을 짐작해 붙였을 때는, 예측이 예외를 내 그 차례가 건너뛰어지면 다음 입력의
+  // 같은 슬롯 누름과 앞 자리가 같은 순번을 가져가 확인음이 둘 났다(PR #42 리뷰 8c12dd8·b19ae2f). 보내지 않은 자리는 모두 이 입력의 누름이다.
+  // 넘쳐 버린 누름의 자리는 그 슬롯이 이 입력에 남을 때만 남아 있다(pressSlot).
   for (const slot of pressed) pressSequence[slot] = seq;
+  for (const queued of queuedPresses) if (queued.seq === undefined && pressed.includes(queued.slot)) queued.seq = seq;
+  world?.recordInput(seq, x, y, { aim, held: slotMask(held), pressed });
+  return true;
 }
 function status(text: string, connected = false) { $('connection').innerHTML = `<i class="${connected ? 'online' : ''}"></i> ${escape(text)}`; }
 // 알림을 한 줄씩 차례로 보이는 화면이다. style.css의 같은 조건(폭 403px 이하에서 기술 버튼 쪽을 비우는 화면)에서 가장 앞 줄만 보인다.
@@ -460,6 +600,9 @@ function renderToast() {
 }
 function clearInput() {
   keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
+  // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치우고 막힌 소리를 낸다(forgetUnsent). 남겨 두면 나중에 같은 슬롯을 누를 때
+  // 그 누름의 순번을 가져가 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a).
+  forgetUnsent();
   // 조이스틱과 기술 버튼을 쥔 손가락은 비우지 않는다. 포인터를 잡아 두므로 뗀 것은 늘 알 수 있다.
   // 비우면 움직이지 않는 손가락은 새 이벤트가 오지 않아 되살릴 길이 없다. 누르고 있던 이동 키는 자동 반복으로 되살아난다.
   // 누르고 있던 기술 키도 자동 반복으로 keys에 되살아나지만, 그런 키는 떼었다 다시 눌러야 하는 키로 둔다(keydown의 revived).
@@ -580,8 +723,14 @@ async function openOperation() {
   connect();
 }
 
+// 소리를 고를 때 견줄 지난 스냅샷과 들은 예고·효과다. 접속할 때마다(재접속 포함) 비워, 접속 뒤 첫 스냅샷은 소리 없이 기준으로만 받는다.
+// 비우지 않으면 끊기기 전 스냅샷과 견줘 끊긴 동안 일어난 일의 소리가 한꺼번에 늦게 났다(PR #42 리뷰 8).
+let soundBase: Snapshot | undefined;
+let soundHeard = new Heard();
 function connect() {
   if (!guest) return;
+  soundBase = undefined;
+  soundHeard = new Heard();
   window.clearTimeout(reconnectTimer);
   status('연결 중');
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
@@ -623,7 +772,7 @@ function connect() {
     // 서랍을 연 채 쓰러지거나 작전이 끝나면 서랍을 닫는다. 서랍이 투입 버튼이나 다음 작전 버튼을 덮으면 플레이어가 알아채기 어렵다.
     if (wasAlive && me()?.state !== 'alive') { releaseSkills(); closeMenu(); }
     // 작전이 끝나는 순간 한 번만 입력을 비운다. 끝난 뒤의 스냅샷마다 비울 필요는 없다.
-    if (!wasEnded && snapshot.phase === 'ended') { clearInput(); closeMenu(); }
+    if (!wasEnded && snapshot.phase === 'ended') { clearInput(); closeMenu(); queuedPresses.length = 0; }
     sequence = Math.max(sequence, (me()?.ack ?? -1) + 1);
     status('분대 연결됨', true);
     world!.update(snapshot);
@@ -635,11 +784,18 @@ function connect() {
       for (const notice of lastNotice === 0 ? fresh.slice(-1) : fresh) toast(notice.text, false);
       lastNotice = fresh[fresh.length - 1].id;
     }
+    // 지난 스냅샷 뒤로 새로 일어난 일의 소리다. 같은 방의 이전 스냅샷이 없으면(접속 직후) 지난 일은 울리지 않는다. 게임 처리 맨 뒤에 둔다.
+    // 소리를 내다 예외가 나도(Sound.play가 삼킨다) 안내와 기준 스냅샷은 이미 바뀌어 있다(PR #42 리뷰, ee96b62).
+    const base = soundBase;
+    soundBase = snapshot;
+    for (const cue of snapshotCues(base, snapshot, soundHeard)) sound.play(cue);
   });
   ws.addEventListener('close', event => {
     if (socket !== ws || !guest) return;
     deployRequested = false;
     clearInput();
+    // 기다리던 누름은 서버에 닿아 시작했을 수도 있어 소리 없이 버린다(PR #42 리뷰, f6aa71e).
+    queuedPresses.length = 0;
     // 초대 링크로 돌아가려던 방이면 로비가 그 방의 참가를 그대로 보인다(초대는 첫 스냅샷에서만 치운다).
     if (event.code === 1008) { leave(); $('lobby-error').textContent = invitedRoom ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.'; return; }
     if (event.code === 4001) { leave(); $('lobby-error').textContent = '같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'; return; }
@@ -710,6 +866,7 @@ function placeBefore(first: Element, second: Element) {
 }
 
 function leave() {
+  queuedPresses.length = 0;
   guest = undefined; snapshot = undefined; lastNotice = 0; sequence = 0; pressSequence.fill(-1);
   // 투입 답을 기다리던 표시도 되돌린다. 옛 연결의 처리기는 나간 뒤에는 돌지 않으므로, 여기서 되돌리지 않으면 다음 작전의 투입 버튼이 잠긴다.
   deployRequested = false;
@@ -1087,6 +1244,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) clear
 // 함께 쥐었다 떼면 먼저 뗀 쪽의 keyup을 보내지 않는 것으로 알려져 있어, code마다 따로 지우면 그 Shift가 눌린 채 남아 Shift에 붙은 동작이 계속
 // 눌려 있었다(PR #45 재리뷰 1). 실제 Windows에서는 확인하지 못했다(검증 기록).
 const shiftCodes = codesOf('Shift');
+// 글을 적는 입력란인지다. 소리 크기 막대(range)도 입력란(input)이지만 글을 적지 않는다.
+const writesText = (element: EventTarget | null) => element instanceof HTMLInputElement && element.type !== 'range';
 function forgetShiftUnlessHeld(event: KeyboardEvent | PointerEvent) {
   if (event.shiftKey) return;
   for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
@@ -1116,7 +1275,7 @@ let numpadShiftAt = -Infinity;
 // 입력란에 대문자를 쓰는 중의 Shift는 게임 키가 아니다(keydown과 같다). 창에 포커스가 없을 때도 아니다. 다른 창에 대문자를 쓰는 동안 마우스가 게임
 // 화면 위를 지나면 걸었다(일곱째 리뷰 2).
 function reviveShift(event: KeyboardEvent | PointerEvent) {
-  if (!guest || keySettings.isOpen || !document.hasFocus() || document.activeElement instanceof HTMLInputElement) return;
+  if (!guest || keySettings.isOpen || !document.hasFocus() || writesText(document.activeElement)) return;
   if (event.shiftKey && isMove(keySettings.actionOf('Shift')) && !shiftCodes.some(code => keys.has(code))) keys.add(shiftCodes[0]);
 }
 const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
@@ -1125,9 +1284,18 @@ window.addEventListener('keydown', event => {
   // 숫자판 키가 방향으로 왔다(NumLock이 켜져 있는데 Shift 때문에 뒤집힘). Windows가 Shift를 뗀 것처럼 끼워 넣은 뒤다.
   if (numpadDigit(event.code) && event.getModifierState('NumLock') && !event.shiftKey && event.key.length > 1) numpadShift = true;
   else if (!shiftCodes.includes(event.code)) numpadShift = false;
-  if (!guest || event.target instanceof HTMLInputElement) return;
+  // 글을 적는 입력란에서 친 키는 게임 키로 받지 않는다. 소리 크기 막대(range)는 글을 적지 않으므로 받는다. 받지 않으면 크기를 고친 뒤
+  // 지도를 다시 누를 때까지 WASD가 먹지 않는다.
+  if (!guest || writesText(event.target)) return;
   // 키 설정 화면이 열린 동안의 키는 그 화면이 받는다(키 고르기, Tab, Esc). 열 때 누르고 있던 입력은 비웠다(onOpen).
   if (keySettings.isOpen) return;
+  // 소리 크기 막대에 포커스가 있으면 방향키·Home·End·PageUp·PageDown은 막대를 움직인다. 게임 키로 막으면 작전 중에 키보드로 크기를 고칠
+  // 수 없었다(PR #42 리뷰 6). 포인터로 만진 막대는 놓을 때 포커스를 빼므로 방향키가 대원을 걷게 한다. WASD는 언제나 대원을 움직인다.
+  // 이미 대원의 키로 쥐고 있던 방향키(keys)의 자동 반복은 막대로 넘기지 않는다. →를 쥐고 걷다가 막대를 마우스로 끄는 동안(포커스가 막대에 있음)
+  // 반복마다 크기가 5씩 올라 1초 안에 100이 됐다(PR #42 리뷰 db998fb, 2026-12-05 Chromium·WebKit에서 재현).
+  // 막대가 받는 키를 다른 동작에 붙인 사람(Home을 1번 칸에 등)에게도 같다. 막대에 포커스가 있는 동안은 막대의 키다(이슈 #44의 "함께 볼 것").
+  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && !keys.has(event.code) &&
+    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
   // 포커스가 버튼·링크에 있으면 Enter는 그 버튼을 누르는 키다. Enter를 동작에 붙여도 막지 않는다. 막으면 Space(기본값)와 함께 키보드로
   // 버튼을 누를 길이 없었다(PR #45 재리뷰 3).
   if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, a[href]')) return;
@@ -1272,7 +1440,9 @@ function sendControl() {
   const pressed = pressedSinceSend;
   pressedSinceSend = [];
   world.control = { x, y, aim };
-  sendInput(x, y, aim, heldSlots(), pressed);
+  // 연결이 끊긴 동안(재접속 중) 보내지 못한 누름은 서버에 닿지 않고 사라진다. 그 누름은 여기서 막힌 소리를 낸다. 누른 순간에 연결을 보고 냈을
+  // 때는, 새 연결이 막 열리는 사이(33ms 안)에 누른 누름이 막힌 소리를 내고도 실려 가 기술이 나갔다(PR #42 리뷰 c1d5077·fc340bd).
+  if (!sendInput(x, y, aim, heldSlots(), pressed)) forgetUnsent();
 }
 // 입력은 서버의 틱과 같은 빠르기(초당 30번)로 보낸다. 클라이언트 예측이 보낸 입력 하나를 한 틱으로 치기 때문이다.
 // setInterval(…, 1000 / 30)은 브라우저가 33ms로 내려 초당 30.3번이 되고 예측이 조금씩 앞서므로, 보낼 시각을 1/30초씩 더해 정한다.
@@ -1284,6 +1454,7 @@ function pumpInput() {
   try {
     if (missed > 0) world?.holdLastInput(missed);
     sendControl();
+    settleQueuedPresses();
   } finally {
     // 입력이나 예측에서 예외가 나도 다음 차례는 반드시 예약한다. 예약이 끊기면 새로고침할 때까지 입력이 나가지 않는다.
     nextInputAt += (missed + 1) * tickMilliseconds;

@@ -241,6 +241,41 @@ public static class Snapshot
                 personal.WaitingReleased = released.ToArray();
             }
         }
+        // 내가 맞은 횟수와, 지금 보이는 효과 가운데 내 피격 효과다. 보이는지는 공통 효과 목록과 같은 검사(match.Visible)로 가린다.
+        personal.HurtCount = recipient.HurtCount;
+        // 지난 1초 동안 결과가 난 내 누름이다. 결과를 지울 때(RecordPress)만 기간을 보므로 여기서도 거른다.
+        List<PressOutcomeMessage> presses = new List<PressOutcomeMessage>();
+        for (int i = 0; i < recipient.PressOutcomes.Count; i++)
+        {
+            PressOutcome outcome = recipient.PressOutcomes[i];
+            if (outcome.Tick <= match.Tick - Match.PressOutcomeTicks)
+            {
+                continue;
+            }
+            PressOutcomeMessage press = new PressOutcomeMessage();
+            press.Seq = outcome.Sequence;
+            press.Slot = outcome.Slot;
+            press.Result = outcome.Result;
+            presses.Add(press);
+        }
+        if (presses.Count > 0)
+        {
+            personal.Presses = presses.ToArray();
+        }
+        List<int> hurtEffects = new List<int>();
+        for (int i = 0; i < match.Effects.Count; i++)
+        {
+            Effect effect = match.Effects[i];
+            if (effect.Kind != "hurt" || effect.PlayerId != recipient.Id || !match.Visible(effect.Position))
+            {
+                continue;
+            }
+            hurtEffects.Add(effect.Id);
+        }
+        if (hurtEffects.Count > 0)
+        {
+            personal.HurtEffects = hurtEffects.ToArray();
+        }
         // 분대가 보지 못한 칸은 모름(3)으로 가린 배열이다.
         int revision = match.WallsRevision;
         if (knownWalls != revision)

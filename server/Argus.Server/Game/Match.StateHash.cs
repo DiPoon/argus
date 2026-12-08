@@ -73,6 +73,13 @@ public sealed partial class Match
             hasher.AddPoint(effect.Position);
             hasher.AddText(effect.Kind);
             hasher.AddLong(effect.UntilTick);
+            // 대원에게 난 효과가 아니면 빈 글로 적는다.
+            string owner = "";
+            if (effect.PlayerId != null)
+            {
+                owner = effect.PlayerId;
+            }
+            hasher.AddText(owner);
         }
         hasher.AddInt(Notices.Count);
         for (int i = 0; i < Notices.Count; i++)
@@ -99,6 +106,16 @@ public sealed partial class Match
         hasher.AddDouble(player.MaxHp);
         hasher.AddInt(player.Mana);
         hasher.AddInt(player.MaxMana);
+        hasher.AddInt(player.HurtCount);
+        hasher.AddInt(player.PressOutcomes.Count);
+        for (int i = 0; i < player.PressOutcomes.Count; i++)
+        {
+            PressOutcome outcome = player.PressOutcomes[i];
+            hasher.AddLong(outcome.Sequence);
+            hasher.AddInt(outcome.Slot);
+            hasher.AddText(outcome.Result);
+            hasher.AddLong(outcome.Tick);
+        }
         // 기다리는 누름은 누른 차례대로 시작하므로 차례 그대로 적는다.
         hasher.AddInt(player.Waiting.Count);
         for (int i = 0; i < player.Waiting.Count; i++)
@@ -107,6 +124,7 @@ public sealed partial class Match
             hasher.AddInt(waiting.Slot);
             hasher.AddBool(waiting.Held);
             hasher.AddBool(waiting.Fresh);
+            hasher.AddLong(waiting.Sequence);
         }
         hasher.AddInt(player.Actions.Count);
         for (int i = 0; i < player.Actions.Count; i++)

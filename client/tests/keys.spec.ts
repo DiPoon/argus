@@ -566,6 +566,12 @@ test('Shift moved onto walking walks again when it is still held after the input
   await page.mouse.move(map.x - 180, map.y);
   await staysStill(wire);
   await page.evaluate(() => document.getElementById('probe')!.remove());
+  // 소리 크기 막대(#42)도 입력란(input)이지만 글을 적지 않는다. 막대에 포커스가 있어도 되살린다.
+  await page.locator('#sound-volume-top').focus();
+  await page.mouse.move(map.x - 175, map.y);
+  await expect.poll(moveY).toBe(-1);
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await blur();
   // 다른 창에 대문자를 쓰는 동안 마우스가 게임 화면 위를 지나는 장면이다(PR #45 일곱째 리뷰 2). 검사 브라우저는 늘 포커스가 있는 것으로 답해 바꿔 둔다.
   await page.evaluate(() => { document.hasFocus = () => false; });
   await page.mouse.move(map.x - 170, map.y);
@@ -1084,6 +1090,38 @@ test('opening the key settings in an operation stops the player, and keys presse
   expect(me.errors).toEqual([]);
 });
 
+test('a key moved onto a skill still moves the sound slider while the slider is focused', async ({ page }) => {
+  // 소리 크기 막대(#42)에 포커스가 있으면 방향키·Home·End·PageUp·PageDown은 막대의 키다. 그 키를 동작에 붙인 사람에게도 같다(이슈 #44의 "함께 볼 것").
+  // 막대가 쓰지 않는 키(옮긴 이동 키, 기술 키)는 막대에 포커스가 있어도 대원의 키다.
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await openKeys(page);
+  await rebind(page, 'slot1', 1, 'Home');
+  await rebind(page, 'up', 0, 'KeyI');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  const slider = page.locator('#sound-volume-top');
+  await slider.focus();
+  await expect(slider).not.toHaveValue('0');
+  await page.keyboard.press('Home');
+  await expect(slider).toHaveValue('0');
+  await page.keyboard.press('ArrowRight');
+  await expect(slider).toHaveValue('5');
+  expect(me.pressedCount(1)).toBe(0);
+  await page.keyboard.down('KeyI');
+  await expect.poll(() => me.inputs.at(-1)?.moveY).toBe(-1);
+  await page.keyboard.up('KeyI');
+  await page.keyboard.press('Digit2');
+  await expect.poll(() => me.pressedCount(2)).toBe(1);
+  // 막대에서 포커스를 빼면 Home은 1번 칸이고 막대는 그대로다.
+  await slider.blur();
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.press('Home');
+  await expect.poll(() => me.pressedCount(1)).toBe(1);
+  await expect(slider).toHaveValue('5');
+  expect(me.errors).toEqual([]);
+});
+
 test('a browser that never changed the keys still walks and casts while Alt, Ctrl or Cmd is held', async ({ page }) => {
   // 이슈 #44 장면 5: 키를 바꾸지 않은 사람에게는 지금과 똑같다. 기본 키는 조합 키와 함께여도 기본 동작을 막고 게임 키로 친다. 재리뷰 2에서 브라우저에
   // 넘겼을 때는 엄지가 Alt에 걸린 채 D로 피하면 서 있고 주소창으로 갔다(PR #45 일곱째 리뷰 1). 키 설정이 없던 master(4ba306e)의 화면에서도 통과한다
@@ -1153,7 +1191,7 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
   await page.goto(quietRoom);
   await land(page, () => me.player);
   await expect(page.locator('#skill-bar kbd').first()).toHaveText('Num Enter / Num .');
-  for (const width of [1440, 1100, 761, 760, 441, 440, 361, 360, 320]) {
+  for (const width of [1440, 1100, 901, 900, 761, 760, 441, 440, 381, 380, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     expect(await outside(page, '#skill-bar .key-label', '.skill-slot'), `${width}px 기술 막대`).toEqual([]);
     // 키 이름은 kbd의 글자 그대로다(전투 HUD의 설명 글 규칙인 블록·10px을 받지 않는다). 칸이 넓은 창에서는 두 이름이 한 줄에 든다.
@@ -1162,12 +1200,13 @@ test('long key names stay inside the skill bar, the top bar and the settings scr
       return style.display === 'inline' && style.fontSize === kbd.fontSize;
     })), `${width}px 키 이름의 글자`).toBe(true);
     if (width >= 1100) expect(await outside(page, '#skill-bar .skill-slot[data-slot="4"] kbd', '.skill-slot'), `${width}px Shift / 마우스4`).toEqual([]);
-    // 위쪽 줄의 여는 버튼은 화면 안에 있고, 이름과 연결 상태와 겹치지 않는다. 연결 상태도 한 줄이다.
+    // 위쪽 줄의 이름, 소리(#42), 여는 버튼, 연결 상태는 차례대로 떨어져 있고 모두 한 줄이다. 소리 버튼이 들어오자 폭 761px 언저리와 340px 아래에서
+    // 소리 버튼이 두세 줄로 꺾였다(2026-12-08).
     const top = await page.evaluate(() => {
       const box = (id: string) => document.querySelector(id)!.getBoundingClientRect();
-      const open = box('#key-settings'), brand = box('.brand'), connection = box('#connection');
-      return { inside: open.left >= 0 && open.right <= innerWidth && connection.right <= innerWidth, apart: open.left >= brand.right && open.right <= connection.left,
-        oneLine: open.height < 30 && connection.height < 20, scroll: document.documentElement.scrollWidth <= innerWidth };
+      const brand = box('.brand'), sound = box('.sound-top'), toggle = box('#sound-toggle'), open = box('#key-settings'), connection = box('#connection');
+      return { inside: brand.left >= 0 && connection.right <= innerWidth, apart: brand.right + 4 <= sound.left && sound.right <= open.left && open.right <= connection.left,
+        oneLine: toggle.height < 30 && open.height < 30 && connection.height < 20, scroll: document.documentElement.scrollWidth <= innerWidth };
     });
     expect(top, `${width}px 위쪽 줄`).toEqual({ inside: true, apart: true, oneLine: true, scroll: true });
   }
