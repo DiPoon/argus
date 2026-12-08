@@ -438,6 +438,8 @@ test('the end-of-mission card fits a short phone screen below the menu buttons',
     await expect(lobby).toBeVisible();
     // 서랍을 연 채 작전이 끝나도 서랍이 다음 작전 버튼을 덮지 않는다.
     await expect(page.locator('body')).not.toHaveClass(/\bmenu-open\b/);
+    // 카드가 막 떴을 때는 버튼이 누름을 받지 않는다(0.8초).
+    await expect(page.locator('#result')).not.toHaveClass(/\bheld\b/);
     // 높이 320px 휴대폰 가로 화면에서도 카드 전체가 화면 안에 있다. 위쪽 메뉴 버튼 줄은 카드를 덮지 않고,
     // 다음 작전 버튼의 가운데를 누르면 그 버튼이 받는다.
     for (const size of [phone.viewport, { width: 740, height: 320 }, { width: 568, height: 320 }]) {
