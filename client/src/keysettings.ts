@@ -214,8 +214,12 @@ export class KeySettings {
     if (historyShortcut(event)) event.preventDefault();
     const target = this.capturing;
     if (!target) {
-      // 붙인 키를 쥐고 있으면 자동 반복이 키 상자를 다시 눌러(Enter) 고르기가 다시 시작된다. 자동 반복은 상자에서 막는다.
-      if (event.repeat && event.target instanceof Element && event.target.closest('.key-cell')) event.preventDefault();
+      // 키 상자에서 두 가지 자동 반복을 막는다. 하나는 방금 붙이고 아직 떼지 않은 키다(Space면 뗄 때의 click을 계속 삼켜야 하고, ↓면 설정 화면이
+      // 스크롤된다). 다른 하나는 상자를 누르는 Enter와 화면을 닫는 Esc다(설정 화면을 연 Enter, 고르기를 그만둔 Esc를 쥐고 있을 때). 다른 키의
+      // 자동 반복은 그대로 둔다. 모두 막았을 때는 Tab이나 ↓를 누르고 있어도 한 번만 움직였다(PR #45 아홉째 리뷰 1).
+      const chosen = this.swallowClick && keyInput(event.code) === this.swallowRelease;
+      const stops = chosen || ['Enter', 'NumpadEnter', 'Escape'].includes(event.code);
+      if (event.repeat && stops && event.target instanceof Element && event.target.closest('.key-cell')) event.preventDefault();
       else this.swallowClick = false;
       return;
     }
