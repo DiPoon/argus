@@ -79,7 +79,7 @@ const desktopLobby = `  <main id="lobby" class="lobby">
       <div class="mission-steps"><div><b>01</b><span>적 시설 파괴</span></div><div><b>02</b><span>보급품 회수</span></div><div><b>03</b><span>탈출 지점 확보</span></div></div>
     </section>
     <section class="loadout-panel">
-      <div class="eyebrow">DEPLOYMENT PREP</div><h2>분대에 합류하세요</h2><p class="muted"><span class="unless-invited">혼자 시작해도, 작전 중 함께해도 됩니다.</span><span class="if-invited"><b class="invite-code"></b> 방에 초대받았습니다. 장비를 고르고 아래에서 참가하세요. 호출명을 적고 Enter를 눌러도 됩니다.</span></p>
+      <div class="eyebrow">DEPLOYMENT PREP</div><h2>분대에 합류하세요</h2><p class="muted"><span class="unless-invited unless-linked">혼자 시작해도, 작전 중 함께해도 됩니다.</span><span class="if-linked">분대 링크를 열었습니다. 장비를 고르고 아래에서 작전에 들어가세요. 호출명을 적고 Enter를 눌러도 됩니다.</span><span class="if-invited"><b class="invite-code"></b> 방에 초대받았습니다. 장비를 고르고 아래에서 참가하세요. 호출명을 적고 Enter를 눌러도 됩니다.</span></p>
       <p id="squad-status" class="squad-status" hidden><span id="squad-text"></span><button id="squad-rejoin" type="button" class="text-button" hidden>남은 작전에 참가 ↗</button></p>
       <p id="link-error" class="error link-error" role="alert"></p>
       <label class="field-label" for="callsign">호출명 <span>가입 없이 게스트로 참가</span></label>
@@ -296,6 +296,9 @@ function ownGuest(room: string): Guest | undefined {
 // 초대 링크(주소의 ?room=방 코드)로 들어와 아직 쓰지 않은 초대의 방 코드다. 있는 동안 로비가 그 방의 참가를 앞세운다(showInvite).
 // 그 방이든 다른 방이든 방의 첫 스냅샷을 받으면 다 쓴 것으로 치운다(connect).
 let invitedRoom: string | undefined;
+// 이 탭이 분대 주소로 연(또는 로비에 붙여 넣은) 분대다. 브라우저가 이 분대를 기억하는 동안, 방의 첫 스냅샷을 받을 때까지 PC 로비가 초대받은 로비처럼
+// 호출명에서 Enter를 받는다. "초대 링크 복사"가 분대 주소가 되면서, 받은 사람이 이름을 적고 Enter로 들어가던 길이 없어졌었다(PR #48 15차 리뷰 2).
+let linkedSquad: string | undefined;
 // 튜토리얼(이슈 #36)이다. 이 브라우저에서 훈련을 시작했거나 건너뛰었으면 localStorage에 적어 두고, 그 뒤로는 첫 방문 화면 없이 로비를 보인다.
 // 읽거나 쓸 수 없는 브라우저(저장소를 막은 창)는 마친 것으로 친다. 그런 창에서 들를 때마다 첫 방문 화면을 보이지 않는다. 로비의 훈련 버튼은 그대로 있다.
 const tutorialDoneKey = 'argus-tutorial';
@@ -370,6 +373,21 @@ const linkError = document.getElementById('link-error') ?? $('lobby-error');
 const lobbyHoldMilliseconds = 400;
 let lobbyHeldUntil = 0;
 function holdLobby() { $('lobby').classList.toggle('held', connecting || performance.now() < lobbyHeldUntil); }
+// 결과 카드의 버튼이 누름을 받지 않는 동안이다. 카드가 막 떴을 때와, 다음 작전 버튼이 하는 일이 그 자리에서 바뀌었을 때(방 코드로 들어온 사람의
+// 로비로 가기 → 분대원이 시작한 작전에 합류)의 0.8초다. 카드는 싸우던 손 밑에 뜬다. PC는 버튼이 대원 바로 아래라 타격하던 좌클릭이, 작은 휴대폰은
+// 기술 버튼 자리라 연타하던 손가락이 버튼을 눌러, 결과를 보지 못한 채 분대의 새 작전이 시작됐다(PR #48 15차 리뷰 1).
+// 막는 동안에도 누르고 있으면 아직 싸우던 손이라, 마지막 누름에서 0.4초 뒤까지 늘린다. 0.8초로 못 박았을 때는 0.91초의 클릭이 새 작전을 시작했다.
+// 버튼을 누르려고 거듭 누르는 사람을 끝없이 막지 않게 2초까지만 늘린다.
+const resultHoldMilliseconds = 800, resultSettleMilliseconds = 400, resultHoldLimitMilliseconds = 2000;
+let resultHeldFrom = 0, resultHeldUntil = 0, resultTimer: number | undefined;
+// 지금 보이는 결과 카드의 다음 작전 버튼이 하는 일이다. 아직 카드가 뜨지 않은 방이면 undefined다(leave가 비운다).
+let resultAction: string | undefined;
+function holdResult() {
+  const left = resultHeldUntil - performance.now();
+  $('result').classList.toggle('held', left > 0);
+  window.clearTimeout(resultTimer);
+  if (left > 0) resultTimer = window.setTimeout(holdResult, left + 10);
+}
 let reconnectTimer = 0;
 // 지금 방의 연결이 끊긴 때(재접속을 기다리기 시작한 때)다. 그 방의 스냅샷을 다시 받으면 비운다. 나간 기록(argus-left)의 시각을 이때로 적는다.
 // 서버의 재접속 유예는 연결이 끊긴 때부터 세므로, 재접속을 기다리다 나가기를 누른 때로 적으면 몸이 이미 빠진 뒤에도 돌아갈 몸이 있는 것으로 보여
@@ -749,7 +767,10 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     await openOperation();
   } catch (error) {
     // 첫 방문 화면에서 누른 훈련이면 그 화면에 알린다. 로비는 숨어 있다.
-    $(tutorial && !$('welcome').hidden ? 'welcome-error' : 'lobby-error').textContent = error instanceof Error ? error.message : '서버에 연결할 수 없습니다.';
+    const notice = $(tutorial && !$('welcome').hidden ? 'welcome-error' : 'lobby-error');
+    notice.textContent = error instanceof Error ? error.message : '서버에 연결할 수 없습니다.';
+    // PC 로비의 안내는 작전 버튼 아래라 첫 화면에 없다. 호출명에서 Enter를 눌렀거나 결과 화면에서 온 사람에게 보이게 내린다.
+    notice.scrollIntoView({ block: 'nearest' });
     // 분대의 작전에 들어가지 못했으면(가득 참 등) 로비의 분대 줄을 새로 묻는다.
     if (squadEntry) void refreshSquad();
   } finally { connecting = false; holdLobby(); for (const button of entryButtons) button.disabled = false; renderSquad(); }
@@ -777,6 +798,7 @@ function renderSquad() {
   $('squad-text').textContent = squadNote || text;
   $('squad-status').hidden = !touchMode && !squadNote && text === '';
   $('squad-status').classList.toggle('known', secret !== undefined || squadNote !== '');
+  $('lobby').classList.toggle('squad-linked', secret !== undefined && secret === linkedSquad);
   // 아무도 없는 작전은 새 작전 시작(바꾸기)을 앞세우고, 남은 작전에 참가는 분대 줄의 글 버튼으로 둔다. 모두 떠난 작전에 들어가면
   // 떠난 대원의 몸만 서 있는 지도에서 혼자 시작하게 된다. 그래도 그 작전을 이어 가고 싶은 사람은 고를 수 있다.
   $('squad-rejoin').hidden = !deserted || full || squadNote !== '';
@@ -932,6 +954,7 @@ function connect() {
     // 같은 방의 링크로 돌아간 방이든 같다. 그 전에 치우면, 복구 정보가 만료되어(1008) 들어가지 못했거나 그래픽 초기화에 실패해 로비로
     // 돌아왔을 때 받은 링크의 초대가 사라져 그 방에 들어갈 길이 없다(PR #31 리뷰 1·13). 화면을 그리기 전에 치워 방 코드가 보일 때 주소도 깨끗하다.
     if (invitedRoom !== undefined) showInvite();
+    linkedSquad = undefined;
     const self = me();
     // 나갔던 대원으로 돌아왔다(enter). 투입하기 전이었으면 서버가 로비에서 고른 장비로 바꿨다(11차 리뷰 3). 투입한 대원의 장비는 바꾸지 못한다.
     if (returned && self) {
@@ -1075,6 +1098,7 @@ function leave() {
   // 미니맵이 숨으므로 알림도 제자리로 돌아온다.
   if (world) { world.app.ticker.stop(); world.reset(); }
   $('operation').hidden = true; $('lobby').hidden = false; $('welcome').hidden = true; $('result').hidden = true; $('touch-controls').hidden = true;
+  resultAction = undefined;
   lobbyHeldUntil = performance.now() + lobbyHoldMilliseconds;
   holdLobby();
   window.setTimeout(holdLobby, lobbyHoldMilliseconds + 10);
@@ -1317,8 +1341,18 @@ function updateUi() {
     // 분대가 이미 다음 작전을 시작했으면(next) 합류라고 알리고, 방 코드로 들어온 사람은 그 코드로 참가한다. 그 밖에는 예전처럼 로비로 간다.
     const squadNext = squadRoom?.room === s.room;
     $('again').innerHTML = tutorial ? '작전 로비로 <span>↗</span>' : nextRoom ? '다음 작전에 합류 <span>↗</span>' : squadNext ? '다음 작전 시작 <span>↗</span>' : firstTexts.get('again')!;
-    $('result-next').hidden = tutorial || nextRoom === undefined;
-    $('result-next').textContent = nextRoom === undefined ? '' : `분대원이 다음 작전을 시작했습니다 · 방 ${nextRoom}`;
+    const action = tutorial ? 'lobby' : squadNext ? 'squad' : nextRoom ?? 'lobby';
+    if (action !== resultAction) {
+      resultAction = action;
+      resultHeldFrom = performance.now();
+      resultHeldUntil = resultHeldFrom + resultHoldMilliseconds;
+      holdResult();
+    }
+    // 분대의 작전이면 알림 줄의 자리를 미리 비워 둔다(같은 길이의 보이지 않는 글). 알림이 올 때 끼어들면 버튼이 밀려, 로비에서 장비 바꾸기를
+    // 누르려던 사람이 합류를 눌렀다(PR #48 15차 리뷰 3). 방 코드로 들어온 사람은 버튼이 하는 일까지 바뀌므로 위에서 잠깐 막는다.
+    $('result-next').hidden = tutorial || (!squadNext && nextRoom === undefined);
+    $('result-next').classList.toggle('reserved', nextRoom === undefined);
+    $('result-next').textContent = `분대원이 다음 작전을 시작했습니다 · 방 ${nextRoom ?? s.room}`;
     // 장비를 바꾸려면 로비를 거친다. 곧바로 들어가는 버튼이 있을 때만 따로 둔다.
     $('result-lobby').hidden = tutorial || (!squadNext && nextRoom === undefined);
     if (tutorial) {
@@ -1349,8 +1383,19 @@ $('tutorial-skip').addEventListener('click', () => {
 $('join').addEventListener('click', () => void enter($<HTMLInputElement>('room-input').value));
 $('room-input').addEventListener('keydown', event => { if (event.key === 'Enter') void enter($<HTMLInputElement>('room-input').value); });
 // 호출명을 적고 Enter를 누르면 초대받은 방에 참가한다. 평소에는 새 작전을 시작할지 참가할지 알 수 없어 아무 일도 하지 않는다.
-// 한글을 조합하는 중의 Enter(글자를 확정하는 Enter)는 참가로 치지 않는다.
-$('callsign').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing && invitedRoom) void enter(invitedRoom); });
+// 분대 주소로 연 PC 로비에서는 주된 버튼이 그것을 정하므로 그 버튼을 누른다. 버튼이 잠긴 동안은 아무 일도 없다. 터치 화면은 안내가 없고,
+// 자판을 닫으려는 Enter일 수 있어 받지 않는다. 한글을 조합하는 중의 Enter(글자를 확정하는 Enter)는 참가로 치지 않는다.
+$('callsign').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (invitedRoom) void enter(invitedRoom);
+  else if (!touchMode && !event.repeat && linkedSquad !== undefined && linkedSquad === rememberedSquad()) $('create').click();
+});
+// 링크로 온 사람이 곧바로 이름을 적고 Enter로 들어가게 호출명에 커서를 둔다. 터치 화면에서는 자판이 로비를 덮으므로 두지 않는다.
+function focusCallsign() {
+  if (touchMode) return;
+  $<HTMLInputElement>('callsign').focus({ preventScroll: true });
+  $<HTMLInputElement>('callsign').select();
+}
 // 글을 클립보드에 넣는다. navigator.clipboard는 보안 문맥(https, localhost)에만 있다. 사설 주소로 연 화면(같은 공유기의 휴대폰)에는
 // 없으므로, 그때와 권한이 없어 실패했을 때는 화면 밖의 입력란을 골라 복사한다. 입력란은 읽기 전용이라 휴대폰에서 자판이 뜨지 않는다.
 async function copyText(text: string): Promise<boolean> {
@@ -1469,6 +1514,13 @@ function closeReportNote() {
   $('report-note').hidden = true;
   reportTick = null;
 }
+// 결과 카드가 막는 동안의 누름이다. 아직 싸우던 손이므로 더 막는다(holdResult).
+$('result').addEventListener('pointerdown', () => {
+  const now = performance.now();
+  if (now >= resultHeldUntil) return;
+  resultHeldUntil = Math.min(Math.max(resultHeldUntil, now + resultSettleMilliseconds), resultHeldFrom + resultHoldLimitMilliseconds);
+  holdResult();
+});
 // 결과 화면의 다음 작전이다. 분대의 방이면 분대의 다음 작전에, 분대가 시작한 다음 작전을 받았으면 그 방에 곧바로 들어간다.
 // 훈련이거나 방 코드로 들어와 다음 작전을 받지 못했으면 로비로 간다.
 // 분대의 방이면 그 방에 들어갈 때 쓴 분대로 간다. 브라우저가 기억하는 분대는 그 사이에 다른 탭이 바꿨을 수 있다(다른 분대 링크를 열거나 새 분대를
@@ -1696,6 +1748,7 @@ function takeSquadLink(link: { secret?: string; malformed: boolean }) {
   if (link.secret === undefined) return false;
   const before = rememberedSquad();
   rememberSquad(link.secret);
+  linkedSquad = link.secret;
   return before !== undefined && before !== link.secret;
 }
 // 열려 있는 탭의 주소창에 분대 주소를 붙여 넣으면 페이지를 다시 읽지 않고 # 뒤만 바뀐다(hashchange). 처음 열 때만 읽으면 아무 일도 없고
@@ -1720,6 +1773,7 @@ window.addEventListener('hashchange', () => {
   if (link.secret !== undefined) {
     squadOp = undefined;
     if (switched) showSquadNote('받은 링크의 분대로 바꿨습니다'); else renderSquad();
+    focusCallsign();
   }
   // 로비를 아래로 내려 둔 채 붙여 넣었으면 그 결과가 보이게 올린다.
   (link.malformed ? linkError : $('squad-status')).scrollIntoView({ block: 'nearest' });
@@ -1753,8 +1807,7 @@ if (saved && squadInvite.secret === undefined && (invite.room === undefined || i
   showInvite(invite.room);
   if (invite.malformed) $('lobby-error').textContent = '초대 링크의 방 코드가 올바르지 않습니다. 방 코드를 직접 입력해 주세요.';
   else if (squadInvite.malformed) linkError.textContent = '분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.';
-  // 초대받은 사람이 곧바로 이름을 적고 Enter로 들어가게 한다. 터치 화면에서는 자판이 로비를 덮으므로 커서를 두지 않는다.
-  if (invite.room && !touchMode) { $<HTMLInputElement>('callsign').focus(); $<HTMLInputElement>('callsign').select(); }
+  if (invite.room !== undefined || squadInvite.secret !== undefined) focusCallsign();
   // 처음 온 사람은 로비 대신 첫 방문 화면을 본다. 초대 링크로 온 사람(모양이 틀린 초대 포함)은 그 방의 참가 로비를 바로 보고,
   // 훈련은 나중에 로비의 훈련 버튼으로 한다(2026-11-24 사용자 결정). 친구를 기다리게 하지 않으려는 것이다.
   // PC에서는 훈련 시작 버튼에 커서를 두어 Enter로 시작한다. 터치 화면은 커서를 두지 않는다.

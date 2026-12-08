@@ -443,9 +443,9 @@ p.squad-status {
   margin:-8px 0 18px
 }
 
-/* 로비를 내려 둔 채 분대 링크를 붙여 넣으면 여기까지 올린다(main.ts). 여백이 없으면 안내가 화면 모서리에 붙어 조금 잘린다. */
+/* 로비를 내려 둔 채 분대 링크를 붙여 넣거나 들어가지 못하면 안내가 보이게 스크롤한다(main.ts). 여백이 없으면 안내가 화면 모서리에 붙어 조금 잘린다. */
 p.squad-status,
-.error.link-error {
+.loadout-panel>.error {
   scroll-margin:24px
 }
 
@@ -514,12 +514,13 @@ p.squad-status,
 /* 초대 링크로 들어온 로비(#lobby.invited)다. 그 방의 참가가 주된 버튼이 되어 위로 오고, 새 작전 시작은 보조 버튼이 되어 아래로 간다.
    방 코드는 참가 버튼에 적히므로 입력란은 숨긴다. 버튼의 모양(primary·secondary)과 차례는 main.ts(showInvite)가 정하고,
    여기서는 숨길 글과 폭만 맞춘다. 차례를 order로 바꾸지 않는다. Tab과 화면 읽기 프로그램은 DOM 차례를 따른다(PR #31 리뷰 6).
-   if-invited는 초대받았을 때만, unless-invited는 평소에만 보이는 글이다. */
-.if-invited, .invited .unless-invited {
+   if-invited는 초대받았을 때만, unless-invited는 평소에만 보이는 글이다.
+   분대 주소로 연 로비(.squad-linked)의 if-linked·unless-linked도 같다. 초대받았으면 초대의 글이 먼저다. */
+.if-invited, .invited .unless-invited, .if-linked, .squad-linked .unless-linked {
   display:none
 }
 
-.invited .if-invited {
+.invited .if-invited, .squad-linked:not(.invited) .if-linked {
   display:inline
 }
 
@@ -1193,6 +1194,17 @@ kbd {
 .result-card .result-next {
   color:var(--lime);
   margin:0 0 10px
+}
+
+/* 분대의 작전이면 줄의 자리를 미리 비워 둔다. 알림이 올 때 아래 버튼이 밀리지 않는다(PR #48 15차 리뷰 3). */
+.result-next.reserved {
+  visibility:hidden
+}
+
+/* 카드가 막 떠(또는 싸우던 누름이 이어져) 버튼이 누름을 받지 않는 동안이다(main.ts의 holdResult). 카드는 그대로 누름을 받아 뒤의 지도로 새지 않는다. */
+.result-overlay.held button {
+  pointer-events:none;
+  opacity:.5
 }
 
 .result-card>.text-button {
