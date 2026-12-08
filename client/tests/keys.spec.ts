@@ -882,6 +882,43 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
       return event.defaultPrevented;
     }, code), code).toBe(expected);
   }
+  // 쥐고 있는 키의 자동 반복이다(Playwright는 이미 눌린 키를 다시 누르면 repeat=true로 보낸다). Tab을 누르고 있으면 키 상자를 차례로 지나고, ↓를 누르고
+  // 있으면 계속 스크롤된다. 키 상자의 자동 반복을 모두 막았을 때는 한 번만 움직였다(PR #45 아홉째 리뷰 1).
+  await page.evaluate(() => {
+    const log: string[] = [];
+    Object.assign(window, { repeats: log });
+    window.addEventListener('keydown', event => { if (event.repeat) log.push(`${event.code} ${event.defaultPrevented ? '막음' : '둠'}`); });
+  });
+  const lastRepeat = () => page.evaluate(() => (window as unknown as { repeats: string[] }).repeats.at(-1));
+  await cell(page, 'slot1', 0).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Tab');
+  await page.keyboard.up('Tab');
+  await expect(cell(page, 'slot2', 1)).toBeFocused();
+  const holdDown = async () => { for (let i = 0; i < 2; i++) await page.keyboard.down('ArrowDown'); };
+  await holdDown();
+  await page.keyboard.up('ArrowDown');
+  expect(await lastRepeat()).toBe('ArrowDown 둠');
+  // 방금 붙인 키를 쥐고 있는 동안은 막는다. 막지 않으면 ↓를 붙이며 조금 길게 누를 때 설정 화면이 스크롤된다. 떼고 다시 누르면 스크롤된다.
+  await cell(page, 'down', 1).click();
+  await holdDown();
+  expect(await lastRepeat()).toBe('ArrowDown 막음');
+  await page.keyboard.up('ArrowDown');
+  await expect(cell(page, 'down', 1)).toHaveText('↓');
+  await holdDown();
+  await page.keyboard.up('ArrowDown');
+  expect(await lastRepeat()).toBe('ArrowDown 둠');
+  // Space를 붙이고 쥐고 있다 떼도 그 상자가 다시 눌리지 않는다.
+  await cell(page, 'slot3', 0).click();
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Space');
+  await page.keyboard.up('Space');
+  await afterRelease(page);
+  await expect(cell(page, 'slot3', 0)).toHaveText('Space');
+  // 고르기를 그만둔 Esc를 쥐고 있어도 설정 화면은 닫히지 않는다.
+  await cell(page, 'slot3', 0).click();
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Escape');
+  await page.keyboard.up('Escape');
+  await expect(cell(page, 'slot3', 0)).toHaveText('Space');
+  await expect(page.locator('#key-dialog')).toBeVisible();
   // 다른 동작의 키를 고르면 맞바꾸고 그렇다고 알린다.
   await rebind(page, 'slot4', 0, 'KeyW');
   await expect(page.locator('#key-message')).toHaveText('4번 칸: W · 위로 걷기: Q(맞바꿈)');
@@ -1021,6 +1058,15 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('#key-dialog')).toBeHidden();
+  // 설정 화면을 연 Enter를 쥐고 있어도, 포커스를 받은 첫 키 상자가 눌리지 않는다.
+  await page.locator('#key-settings').focus();
+  await page.keyboard.down('Enter');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  await expect(cell(page, 'slot1', 0)).toBeFocused();
+  for (let i = 0; i < 2; i++) await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(page.locator('#key-dialog')).toBeVisible();
+  await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
 });
 
 test('a Firefox player who puts Shift and the right button together is told that Firefox shows its menu on Shift+right click', async ({ browser }) => {
