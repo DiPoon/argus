@@ -76,7 +76,7 @@ cd client && PLAYWRIGHT_BROWSERS_PATH=$D/browsers LD_LIBRARY_PATH=$D/root/usr/li
 
 CI와 기본 설정은 Chromium(Canvas 렌더러)만 쓴다. 다른 엔진의 동작이 걸린 변경(이미지 읽기 등)은 임시 설정 파일로 WebKit·Firefox에서도 돌려 본다(2026-11-22, PR #37 리뷰 1번). 설정에 `projects: [{ name: 'webkit', use: { browserName: 'webkit' } }, { name: 'firefox', use: { browserName: 'firefox' } }]`만 두고 Chromium 전용 `--disable-webgl`은 뺀다. 두 엔진은 이 환경에서 소프트웨어 WebGL로 그려, Pixi가 WebGL 렌더러를 쓴다. 그래서 화소를 읽는 검사는 그린 직후 캔버스를 2D 캔버스로 옮겨 읽는다(WebGL 캔버스는 `getContext('2d')`가 없다).
 
-- `npx playwright install webkit firefox`(위의 `PLAYWRIGHT_BROWSERS_PATH`). Firefox는 그대로 돌았다.
+- `npx playwright install webkit firefox`(위의 `PLAYWRIGHT_BROWSERS_PATH`). Firefox는 그대로 돌았다. 다만 글자 폭을 재려면 홈 폴더에 둔 한글 글꼴을 Firefox의 샌드박스가 읽게 해야 한다(임시 설정의 `launchOptions.firefoxUserPrefs`에 `security.sandbox.content.read_path_whitelist`로 글꼴 폴더). `FONTCONFIG_FILE`만 주면 한글을 네모로 그려 폭이 40%쯤 넓다. 폭 441px의 위쪽 줄이 그렇게 맞닿은 것처럼 보였고, 글꼴을 읽게 하니 31px 떨어져 있었다(2026-12-09).
 - WebKit은 시스템 라이브러리 마흔 개쯤이 빠져 있었다. Playwright 소스(`playwright-core`의 `nativeDeps`, `ubuntu24.04-x64`의 `webkit` 목록)의 꾸러미를 위처럼 `apt-get download`로 받아 따로 푼다(`$D/root-webkit`). 없는 이름이 하나라도 있으면 전체가 멈추므로 하나씩 받는다. 받은 뒤 `ldd`로 `not found`를 다시 찾아 그 꾸러미도 받는다(두세 번 되풀이). `libbacktrace`·`libjxl`은 WebKit 묶음의 `sys/lib`에 들어 있다.
 - WebKit의 감싸는 스크립트(`webkit-*/minibrowser-wpe/MiniBrowser`, `minibrowser-gtk/MiniBrowser`)가 `LD_LIBRARY_PATH`를 덮어쓰므로, 바깥 값을 뒤에 잇게 고친다(`…/sys/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}`).
 - 실행: `LD_LIBRARY_PATH=$D/root-webkit/usr/lib/x86_64-linux-gnu:$D/root/usr/lib/x86_64-linux-gnu PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 PLAYWRIGHT_BROWSERS_PATH=$D/browsers npx playwright test -c <임시 설정> …`. 미리 확인하는 라이브러리 검사는 gstreamer 플러그인까지 요구해 건너뛴다.
