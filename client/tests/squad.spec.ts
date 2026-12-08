@@ -377,7 +377,7 @@ test('a squad link pasted into an open tab switches the squad at once and leaves
 
     // 모양이 틀린 링크는 알리고 주소에서 뺀다. 기억하던 분대는 그대로다.
     await page.evaluate(() => { location.hash = 'squad=short'; });
-    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#link-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
     expect(new URL(page.url()).hash).toBe('');
     expect(await secretOf(page)).toBe(old);
   } finally { await context.close(); }
@@ -990,6 +990,8 @@ test('a new squad gets a new link, the old link leads only to the old squad, and
     expect(fresh).not.toBe(old);
     expect(validSquadSecret(fresh)).toBe(true);
     await expect(alpha.locator('#squad-text')).toHaveText('새 분대를 만들었습니다 · 작전을 시작하고 링크를 나누세요');
+    // 이 버튼은 PC 로비 맨 아래라 위쪽 분대 줄의 안내가 보이지 않을 수 있다. 누른 자리에서도 알린다.
+    await expect(alpha.locator('#new-squad')).toHaveText('새 분대를 만들었습니다');
     await expect(alpha.locator('#create')).toHaveText('새 작전 시작 ↗');
     const next = await enterSquad(alpha, 'Alpha');
     expect(next).not.toBe(room);
@@ -1028,7 +1030,7 @@ test('a first visit by a squad link shows the lobby instead of the welcome, and 
     // 모양이 틀린 링크는 알리고 주소에서 뺀다. 기억하던 분대는 그대로다.
     await page.goto('about:blank');
     await page.goto('/#squad=short');
-    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#link-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
     expect(new URL(page.url()).hash).toBe('');
     expect(await secretOf(page)).toBe(secret);
     // 첫 방문 화면이 열린 탭에 모양이 틀린 링크를 붙여 넣어도 로비로 바뀌고, 기억하는 분대를 물어 주된 버튼이 풀린다.
@@ -1038,12 +1040,110 @@ test('a first visit by a squad link shows the lobby instead of the welcome, and 
     await expect(page.locator('#welcome')).toBeVisible();
     await page.evaluate(() => { location.hash = 'squad=short'; });
     await expect(page.locator('#lobby')).toBeVisible();
-    await expect(page.locator('#lobby-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#link-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
     await expect(page.locator('#squad-text')).toHaveText('내 분대 · 진행 중인 작전 없음');
     await expect(page.locator('#create')).toBeEnabled();
     expect(new URL(page.url()).hash).toBe('');
   } finally { await context.close(); }
 });
+
+test('on a PC the squad line, the note that the squad changed and a wrong squad link are on the first screen of the lobby', async ({ page, baseURL }) => {
+  const operation = { room: 'ABCDEF', players: 2, present: 1, fighting: 1, maxPlayers: 4, phase: 'active', elapsed: 754 };
+  await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
+  await page.goto(linkOf(baseURL, newSquadSecret()));
+  // 작전 버튼 위에 두었을 때는 장비 선택지에 밀려 1080p 이하의 첫 화면에 없었다. 분대 링크를 열어도 분대에 관한 것이 하나도 보이지 않았고, 분대가
+  // 바뀌었다는 6초짜리 안내는 스크롤하기 전에 사라졌다(PR #48 14차 리뷰 1). toBeVisible은 화면 밖이어도 통과하므로 toBeInViewport로 본다.
+  for (const size of [{ width: 1920, height: 945 }, { width: 1536, height: 730 }, { width: 1366, height: 650 }, { width: 1024, height: 600 }]) {
+    const name = `${size.width}x${size.height}`;
+    await page.setViewportSize(size);
+    await page.goto('about:blank');
+    await page.goto('/');
+    await expect(page.locator('#squad-text'), name).toHaveText('분대 작전 12:34 · 2/4명 · 전투 1');
+    await expect(page.locator('#squad-text'), name).toBeInViewport({ ratio: 1 });
+    await page.goto('about:blank');
+    await page.goto(linkOf(baseURL, newSquadSecret()));
+    await expect(page.locator('#squad-text'), name).toHaveText('받은 링크의 분대로 바꿨습니다');
+    await expect(page.locator('#squad-text'), name).toBeInViewport({ ratio: 1 });
+    await page.goto('about:blank');
+    await page.goto('/#squad=short');
+    await expect(page.locator('#link-error'), name).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+    await expect(page.locator('#link-error'), name).toBeInViewport({ ratio: 1 });
+  }
+  // 로비를 맨 아래로 내려 둔 채 주소창에 붙여 넣어도 결과가 보인다.
+  const paste = async (hash: string) => {
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await expect(page.locator('#squad-text')).not.toBeInViewport();
+    await page.evaluate(value => { location.hash = value; }, hash);
+  };
+  await paste(`squad=${newSquadSecret()}`);
+  await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+  await expect(page.locator('#squad-text')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#link-error')).toHaveText('');
+  await paste('squad=short');
+  await expect(page.locator('#link-error')).toHaveText('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+  await expect(page.locator('#link-error')).toBeInViewport({ ratio: 1 });
+});
+
+test('a press on the arrow of the main button still counts when the squad status arrives in the middle of it', async ({ page }) => {
+  await page.addInitScript(secret => localStorage.setItem('argus-squad', secret), newSquadSecret());
+  await page.route('**/api/squads/status', route => route.fulfill({ json: { operation: null } }));
+  await page.route('**/api/squads/enter', route => route.fulfill({ status: 409, json: { error: '시험' } }));
+  await page.goto('/');
+  await expect(page.locator('#create')).toBeEnabled();
+  const arrow = page.locator('#create span');
+  await arrow.scrollIntoViewIfNeeded();
+  const area = (await arrow.boundingBox())!;
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.down();
+  // 누르고 있는 사이에 상태의 답이 와서 로비를 다시 그린다. 버튼의 내용까지 다시 썼을 때는 누르고 있던 ↗가 사라져 클릭이 없어졌다(PR #48 14차 리뷰 3).
+  const answered = page.waitForResponse('**/api/squads/status');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await answered;
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await expect(page.locator('#lobby-error')).toHaveText('시험');
+});
+
+for (const [id, name] of [['again', 'the next operation'], ['result-lobby', 'the lobby']] as const) {
+  test(`a second press right after leaving the result screen for ${name} does not change the loadout behind it`, async ({ page }) => {
+    const state = await fakeEndWithNext(page);
+    await page.goto(quietRoom);
+    const chosen = page.locator('input[name="slot-2"][value="spinblock"]');
+    const other = page.locator('label:has(input[name="slot-2"][value="parry"])');
+    await page.locator('label:has(input[name="slot-2"][value="spinblock"])').click();
+    await enterSquad(page, 'Alpha');
+    // 느린 망이다. 다음 작전에 들어가는 요청의 답을 붙잡아 둔다.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/squads/enter', async route => { await held; await route.fulfill({ status: 409, json: { error: '시험' } }); });
+    state.ending = true;
+    await expect(page.locator(`#${id}`)).toBeVisible();
+    // 결과 화면의 버튼을 더블클릭한 것이다. 둘째 누름은 막 나타난 로비의 장비 선택지 위에 떨어진다. 어느 선택지인지는 창 크기에 달렸으므로
+    // 첫 누름 바로 뒤에 그 선택지 자리를 누가 받는지 본다. 선택지가 받았을 때는 장비가 말없이 바뀐 채 들어갔다(PR #48 14차 리뷰 2).
+    const sent = id === 'again' ? page.waitForRequest('**/api/squads/enter') : undefined;
+    const reached = await page.evaluate(id => {
+      document.getElementById(id)!.click();
+      const label = document.querySelector('input[name="slot-2"][value="parry"]')!.closest('label')!;
+      label.scrollIntoView({ block: 'center' });
+      const area = label.getBoundingClientRect();
+      return label.contains(document.elementFromPoint(area.left + area.width / 2, area.top + area.height / 2));
+    }, id);
+    expect(reached).toBe(false);
+    if (sent) {
+      expect((JSON.parse((await sent).postData()!) as { slots: string[] }).slots[1]).toBe('spinblock');
+      // 답을 기다리는 동안은 시간이 지나도 받지 않는다.
+      await page.waitForTimeout(700);
+      const area = (await other.boundingBox())!;
+      await page.mouse.click(area.x + area.width / 2, area.y + area.height / 2);
+      await expect(chosen).toBeChecked();
+      release();
+      await expect(page.locator('#lobby-error')).toHaveText('시험');
+    }
+    // 그 뒤에는 로비에서 장비를 바꿀 수 있다.
+    await other.click();
+    await expect(chosen).not.toBeChecked();
+  });
+}
 
 test('on a phone the button that joins the operation everyone left is tall enough for a finger and the lobby still fits', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
