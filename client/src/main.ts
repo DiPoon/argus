@@ -264,9 +264,13 @@ for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('i
 // 그 뒤 막대에 어떻게 왔는지(Tab·Option+Tab·창을 다녀옴)를 짐작해 가리던 때는 리뷰마다 빈틈이 나왔다(PR #42 리뷰 ee96b62·c1d5077·572ee03,
 // 총괄 지시 2026-11-29). 놓는 것은 막대 밖에서 손을 떼도 받도록 창에서 듣는다. 누른 폼 요소에 포커스를 주지 않는 브라우저(macOS Safari)는
 // 뺄 포커스가 없다.
+// 마우스 버튼을 이미 쥔 채 누르면 pointerdown·pointerup이 오지 않으므로 mousedown·mouseup도 듣는다. 듣지 않았을 때는 이동에 붙인 버튼을 쥐고 걸으며
+// 크기를 고치면 포커스가 막대에 남아, 그 뒤의 방향키가 걷지 않고 크기를 바꿨다(PR #45 여덟째 리뷰 2).
 let sliderPointer = false;
-for (const id of ['sound-volume', 'sound-volume-top']) $(id).addEventListener('pointerdown', () => { sliderPointer = true; });
-for (const type of ['pointerup', 'pointercancel'] as const) {
+for (const id of ['sound-volume', 'sound-volume-top']) {
+  for (const type of ['pointerdown', 'mousedown'] as const) $(id).addEventListener(type, () => { sliderPointer = true; });
+}
+for (const type of ['pointerup', 'pointercancel', 'mouseup'] as const) {
   window.addEventListener(type, () => {
     if (!sliderPointer) return;
     sliderPointer = false;

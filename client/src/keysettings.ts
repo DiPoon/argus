@@ -162,8 +162,11 @@ export class KeySettings {
       const capturing = this.capturing?.cell === cell;
       cell.classList.toggle('capturing', capturing);
       cell.classList.toggle('unset', !input);
-      cell.textContent = capturing ? '키를 누르세요' : input ? this.label(input) : '없음';
-      cell.setAttribute('aria-label', `${actionNames[action]} ${places[index]} 키: ${capturing ? '키를 누르세요' : input ? this.label(input) : '없음'}`);
+      const text = capturing ? '키를 누르세요' : input ? this.label(input) : '없음';
+      // 글자가 바뀔 때만 쓴다. 같은 글자를 다시 써도 글자 노드가 바뀌고, WebKit은 누른 글자 노드가 뗄 때 문서에 없으면 click을 보내지 않는다(이슈 #52와
+      // 같은 성질). 고르는 중에 다른 키 상자를 누르면 그 mousedown이 고르기를 끝내며 여기로 와, 누른 상자의 click이 사라졌다(PR #45 여덟째 리뷰 1).
+      if (cell.textContent !== text) cell.textContent = text;
+      cell.setAttribute('aria-label', `${actionNames[action]} ${places[index]} 키: ${text}`);
     }
     this.dialog.querySelector<HTMLElement>('#key-note')!.hidden = !(firefox && this.actionOf('Shift') && this.actionOf(mouseInput(2)));
   }
