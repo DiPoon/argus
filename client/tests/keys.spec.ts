@@ -58,7 +58,7 @@ test('saved keys that are malformed, refused or used twice fall back to the defa
 });
 
 test('keys that the browser or the system takes are refused with a reason, and the two Shift keys are one key', () => {
-  // 기록을 옮기는 단축키(뒤로·앞으로 가기)다. 붙은 키가 이것을 이루면 기본 동작만 막는다(PR #45 넷째 리뷰 1). 다른 조합(Ctrl+←, Alt+E, Cmd+R)은 아니다.
+  // 지금 탭의 주소를 옮기는 단축키(뒤로·앞으로 가기)다. 키 설정 화면이 열린 동안 막는다(PR #45 넷째 리뷰 1). 다른 조합(Ctrl+←, Alt+E, Cmd+R)은 아니다.
   const shortcut = (code: string, altKey: boolean, metaKey: boolean) => historyShortcut({ code, altKey, metaKey });
   expect([shortcut('ArrowLeft', true, false), shortcut('ArrowRight', true, false), shortcut('ArrowLeft', false, true), shortcut('ArrowRight', false, true),
     shortcut('BracketLeft', false, true), shortcut('BracketRight', false, true), shortcut('Home', true, false)]).toEqual([true, true, true, true, true, true, true]);
@@ -919,6 +919,18 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await page.keyboard.press('Tab');
   await expect(cell(page, 'slot3', 1)).toHaveText('3');
   await expect(cell(page, 'slot4', 0)).toBeFocused();
+  // 고르는 중에 다른 키 상자를 누르면 앞의 것은 그만두고 누른 상자를 고른다. 누르는 순간 앞의 상자를 되돌리며 누른 상자의 글자까지 다시 썼을 때는 WebKit이
+  // click을 보내지 않아 한 번 더 눌러야 했다(PR #45 여덟째 리뷰 1). 이 검사는 Chromium으로 돌므로, 누른 상자의 글자 노드가 그대로인지를 본다.
+  await cell(page, 'slot3', 1).click();
+  const textNode = await cell(page, 'up', 1).evaluateHandle(element => element.firstChild);
+  await cell(page, 'up', 1).hover();
+  await page.mouse.down();
+  await expect(cell(page, 'slot3', 1)).toHaveText('3');
+  expect(await cell(page, 'up', 1).evaluate((element, node) => element.firstChild === node, textNode), '누른 키 상자의 글자 노드').toBe(true);
+  await page.mouse.up();
+  await expect(cell(page, 'up', 1)).toHaveText('키를 누르세요');
+  await page.keyboard.press('Escape');
+  await expect(cell(page, 'up', 1)).toHaveText('↑');
   // Delete는 그 키 상자를 비운다.
   await cell(page, 'slot3', 1).click();
   await page.keyboard.press('Delete');
@@ -1090,7 +1102,7 @@ test('opening the key settings in an operation stops the player, and keys presse
   expect(me.errors).toEqual([]);
 });
 
-test('a key moved onto a skill still moves the sound slider while the slider is focused', async ({ page }) => {
+test('a key moved onto a skill still moves the sound slider while the slider is focused, and dragging it with a walking mouse button held drops the focus', async ({ page }) => {
   // 소리 크기 막대(#42)에 포커스가 있으면 방향키·Home·End·PageUp·PageDown은 막대의 키다. 그 키를 동작에 붙인 사람에게도 같다(이슈 #44의 "함께 볼 것").
   // 막대가 쓰지 않는 키(옮긴 이동 키, 기술 키)는 막대에 포커스가 있어도 대원의 키다.
   const me = watch(page);
@@ -1098,6 +1110,9 @@ test('a key moved onto a skill still moves the sound slider while the slider is 
   await openKeys(page);
   await rebind(page, 'slot1', 1, 'Home');
   await rebind(page, 'up', 0, 'KeyI');
+  await cell(page, 'up', 1).click();
+  await cell(page, 'up', 1).click({ button: 'middle' });
+  await expect(cell(page, 'up', 1)).toHaveText('휠 클릭');
   await closeKeys(page);
   await land(page, () => me.player);
   const slider = page.locator('#sound-volume-top');
@@ -1119,6 +1134,26 @@ test('a key moved onto a skill still moves the sound slider while the slider is 
   await page.keyboard.press('Home');
   await expect.poll(() => me.pressedCount(1)).toBe(1);
   await expect(slider).toHaveValue('5');
+  // 이동에 붙인 마우스 버튼(휠 클릭)을 쥐고 걸으면서 막대를 끈다. 겹쳐 누르면 pointerdown·pointerup이 오지 않아, 놓아도 포커스가 막대에 남고 방향키가 걷지
+  // 않고 크기를 바꿨다(PR #45 여덟째 리뷰 2). 놓으면 휠 클릭을 쥔 채여도 포커스가 빠지고 →는 걷는다.
+  const map = await centerOf(page, '#canvas-host canvas');
+  await page.mouse.move(map.x, map.y);
+  await page.mouse.down({ button: 'middle' });
+  await expect.poll(() => me.inputs.at(-1)?.moveY).toBe(-1);
+  const bar = await centerOf(page, '#sound-volume-top');
+  await page.mouse.move(bar.x, bar.y);
+  await page.mouse.down();
+  await expect(slider).toBeFocused();
+  await page.mouse.move(bar.x + 15, bar.y, { steps: 3 });
+  await page.mouse.up();
+  await expect(slider).not.toBeFocused();
+  const dragged = await slider.inputValue();
+  await page.keyboard.down('ArrowRight');
+  await expect.poll(() => me.inputs.at(-1)?.moveX).toBeGreaterThan(0);
+  expect(me.inputs.at(-1)?.moveY).toBeLessThan(0);
+  await page.keyboard.up('ArrowRight');
+  await page.mouse.up({ button: 'middle' });
+  await expect(slider).toHaveValue(dragged);
   expect(me.errors).toEqual([]);
 });
 
