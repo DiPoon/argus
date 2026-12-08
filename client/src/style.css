@@ -426,12 +426,32 @@ input::placeholder {
 
 /* 로비의 분대 줄(이슈 #46)이다. 이 브라우저가 기억하는 분대의 지금 작전(경과 시간, 인원, 싸우는 대원)이나 잠깐의 안내를 한 줄로 보인다.
    분대를 기억하지 않으면 PC에서는 숨고, 터치 로비에서는 원래의 머리글(ARGUS · 협동 전투)이다. 아무도 없는 작전이면 그 작전에 그대로 들어가는
-   글 버튼이 붙는다(main.ts의 renderSquad). PC는 작전 버튼 위의 문단(p)이고, 터치 로비는 머리글(.eyebrow)을 그대로 쓴다(아래 터치 절). */
+   글 버튼이 붙는다(main.ts의 renderSquad). PC는 호출명 위의 문단(p)이고, 터치 로비는 머리글(.eyebrow)을 그대로 쓴다(아래 터치 절).
+   PC에서 작전 버튼 위에 두었을 때는 장비 선택지에 밀려 1080p 이하의 첫 화면에 보이지 않았다. 분대 링크를 열어도 분대에 관한 것이 하나도 없었고
+   6초짜리 안내는 스크롤하기 전에 사라졌다(PR #48 14차 리뷰 1). */
 p.squad-status {
-  margin:0 0 12px;
-  font-size:11px;
+  margin:-10px 0 20px;
+  padding:9px 12px;
+  border-left:2px solid var(--lime);
+  background:#202e27;
+  font-size:12px;
   line-height:1.6;
-  color:#b9c8ad
+  color:#d6dfcd
+}
+
+.error.link-error {
+  margin:-8px 0 18px
+}
+
+/* 로비를 내려 둔 채 분대 링크를 붙여 넣으면 여기까지 올린다(main.ts). 여백이 없으면 안내가 화면 모서리에 붙어 조금 잘린다. */
+p.squad-status,
+.error.link-error {
+  scroll-margin:24px
+}
+
+/* 로비가 마우스와 손가락의 누름을 받지 않는 동안이다(main.ts의 holdLobby). */
+.lobby.held {
+  pointer-events:none
 }
 
 .squad-status .text-button {
