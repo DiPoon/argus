@@ -407,7 +407,7 @@ public sealed partial class Match
         {
             mask |= SlotBit(held[i]);
         }
-        ApplyButtons(player, mask, pressed);
+        ApplyButtons(player, mask, pressed, sequence);
         return true;
     }
 
@@ -445,7 +445,7 @@ public sealed partial class Match
     // 변화를 놓친다. 예를 들어 [뗌, 다시 누름]이 한 틱 사이에 오면 틱에서는 계속 누르고 있던 것으로 보여, 이미 놓은 기술의
     // 기운이 이어진다. [앞 버튼 누름, 뒤 버튼 누름]이 한 틱 사이에 오면 한 자리에 적은 누름은 앞의 것이 덮인다.
     // 2026-11-05 휴대폰 시험에서 입력이 0.17초 끊겼다가 한꺼번에 왔으므로, 한 틱 사이에 입력이 여럿 오는 것은 드문 일이 아니다.
-    private void ApplyButtons(Player player, int held, int[] pressed)
+    private void ApplyButtons(Player player, int held, int[] pressed, long sequence)
     {
         // 1. 뗀 버튼이다. 그 버튼으로 쓰던 기술은 기운을 더 잇지 않고, 그 버튼의 기다리는 누름은 뗀 것으로 적는다.
         for (int i = 0; i < player.Actions.Count; i++)
@@ -468,12 +468,13 @@ public sealed partial class Match
         for (int i = 0; i < pressed.Length; i++)
         {
             int slot = pressed[i];
-            Press(player, slot, (held & SlotBit(slot)) != 0);
+            Press(player, slot, (held & SlotBit(slot)) != 0, sequence);
         }
     }
 
     // 버튼 하나를 새로 눌렀다. held는 이 입력을 보낸 순간에도 그 버튼을 누르고 있었는지다(아니면 짧게 눌렀다 뗀 것이다).
-    private void Press(Player player, int slot, bool held)
+    // sequence는 이 누름을 실은 입력의 순번이다.
+    private void Press(Player player, int slot, bool held, long sequence)
     {
         // 버튼을 새로 누르면 쓰던 기술의 버튼은 놓은 것으로 본다. 기운을 잇던 기술은 장판이 나간다. 다른 버튼이든 같은 버튼이든 같다.
         // 같은 버튼을 새로 눌렀다면 그 사이에 뗀 것이고, 새 누름은 새 시전이다.
@@ -488,15 +489,25 @@ public sealed partial class Match
             {
                 continue;
             }
-            // 누른 채 기다리던 버튼을 또 눌렀다(같은 슬롯에 묶인 다른 키). 기다리던 자리를 그대로 둔다.
+            // 누른 채 기다리던 버튼을 또 눌렀다(같은 슬롯에 묶인 다른 키, 또는 한 입력 간격 안에 뗐다 다시 누름). 기다리던 자리를 그대로 두고,
+            // 새 누름은 그 누름에 합쳐진다. 다른 입력에 실린 누름이면 화면이 그 누름의 결과를 따로 기다리므로 대신한다고 알린다.
             if (waiting.Held)
             {
+                if (waiting.Sequence != sequence)
+                {
+                    RecordPress(player, slot, sequence, PressOutcome.Replaced);
+                }
                 return;
             }
-            // 뗐다가 다시 누른 버튼이다. 앞의 누름은 버리고 새 누름을 맨 뒤에 넣는다.
+            // 뗐다가 다시 누른 버튼이다. 앞의 누름은 버리고 새 누름을 맨 뒤에 넣는다. 앞 누름은 새 누름이 대신한다. 같은 입력의 누름이면
+            // 결과는 그 순번의 마지막 누름 하나로 충분하므로 적지 않는다.
+            if (waiting.Sequence != sequence)
+            {
+                RecordPress(player, slot, waiting.Sequence, PressOutcome.Replaced);
+            }
             player.Waiting.RemoveAt(i);
         }
-        player.Waiting.Add(new WaitingPress(slot, held));
+        player.Waiting.Add(new WaitingPress(slot, held, sequence));
     }
 
     // 누르고 있던 버튼을 모두 뗀 것으로 본다. 입력이 끊겼거나 연결이 끊겼을 때다.
@@ -834,9 +845,11 @@ public sealed partial class Match
             SkillDefinition skill = Rules.Skill(player.Slots[press.Slot - 1]);
             if (player.Mana < skill.Mana)
             {
+                RecordPress(player, press.Slot, press.Sequence, PressOutcome.Dropped);
                 continue;
             }
             player.Mana -= skill.Mana;
+            RecordPress(player, press.Slot, press.Sequence, PressOutcome.Started);
             _nextId++;
             PlayerAction started = new PlayerAction(_nextId, skill, press.Slot, Tick, _maxAuraTicks);
             // 이미 뗀 누름이거나 뒤에 누른 버튼이 기다리고 있으면 기운을 잇지 않는다. 뒤의 버튼을 누른 것은 앞의 버튼을 놓은 것이다.
@@ -858,10 +871,38 @@ public sealed partial class Match
             WaitingPress press = player.Waiting[i];
             if (!press.Held && !press.Fresh)
             {
+                RecordPress(player, press.Slot, press.Sequence, PressOutcome.Dropped);
                 player.Waiting.RemoveAt(i);
                 continue;
             }
             press.Fresh = false;
+        }
+    }
+
+    // 누름의 결과를 지난 1초 동안 남기는 기간이다. 스냅샷은 0.1초마다 가고 느린 연결에서는 몇 개가 버려지므로, 화면이 한 번은 받도록 넉넉히 둔다.
+    // 그보다 오래 스냅샷을 받지 못한 화면은 그 누름의 소리를 내지 않는다(main.ts의 settleQueuedPresses).
+    public const long PressOutcomeTicks = Rules.TicksPerSecond;
+    // 한 대원이 남기는 결과 수의 상한이다. 한 입력에 누름이 여덟까지 올 수 있어, 기간만으로는 스냅샷이 커질 수 있다.
+    private const int MaxPressOutcomes = 32;
+
+    // 누름 하나의 결과를 적는다. 화면은 누른 순간에 결과를 알 수 없는 누름(앞 기술 뒤에서 기다리는 누름 등)의 소리를 이것으로 고른다.
+    // 기간이 지난 것과 상한을 넘는 오래된 것은 여기서 지운다.
+    // 한 입력의 같은 슬롯에는 결과를 하나만 적는다. 쥐고 기다리는 누름에 같은 입력의 누름이 두 번 합쳐지면(pressed에 같은 슬롯이 둘,
+    // 그 슬롯을 쥔 채 보냄) replaced가 두 번 적혀, 상한을 채워 다른 누름의 결과를 1초보다 먼저 밀어냈다(PR #42 리뷰, 8c12dd8).
+    private void RecordPress(Player player, int slot, long sequence, string result)
+    {
+        for (int i = 0; i < player.PressOutcomes.Count; i++)
+        {
+            PressOutcome recorded = player.PressOutcomes[i];
+            if (recorded.Sequence == sequence && recorded.Slot == slot)
+            {
+                return;
+            }
+        }
+        player.PressOutcomes.Add(new PressOutcome(sequence, slot, result, Tick));
+        while (player.PressOutcomes.Count > MaxPressOutcomes || player.PressOutcomes[0].Tick <= Tick - PressOutcomeTicks)
+        {
+            player.PressOutcomes.RemoveAt(0);
         }
     }
 
@@ -979,7 +1020,8 @@ public sealed partial class Match
             return false;
         }
         player.Hp = Math.Max(0, player.Hp - damage);
-        Effect(player.Position, "hurt", 0.4);
+        player.HurtCount++;
+        PlayerEffect(player, "hurt", 0.4);
         return true;
     }
 
@@ -1298,5 +1340,12 @@ public sealed partial class Match
     {
         _nextId++;
         Effects.Add(new Effect(_nextId, at, kind, Tick + Rules.ToTicks(duration)));
+    }
+
+    // 대원에게 난 효과다. 그 대원의 자리에 내고, 누구에게 난 것인지 적어 둔다.
+    private void PlayerEffect(Player player, string kind, double duration)
+    {
+        _nextId++;
+        Effects.Add(new Effect(_nextId, player.Position, kind, Tick + Rules.ToTicks(duration), player.Id));
     }
 }

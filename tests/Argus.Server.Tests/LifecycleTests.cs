@@ -30,6 +30,7 @@ internal static class LifecycleTests
         tests.Add(new TestCase("Snapshots omit hidden enemy actions and effects and share teammate sight", Visibility));
         tests.Add(new TestCase("Deployment never discloses hidden occupancy; a blocked arrival lands nearby without overlap", BlockedDeployment));
         tests.Add(new TestCase("A broadcast serializes the shared part once and matches a snapshot built for one recipient", SharedSnapshot));
+        tests.Add(new TestCase("How often a player was hurt and their own visible hurt effects go only to that player", PersonalHurt));
         tests.Add(new TestCase("Effects, notices and actions keep their wire shape and send tick times as seconds rounded like now", TimedWireShape));
         tests.Add(new TestCase("A skill's wire phases change on the ticks its contactAt and activeUntil name, and its wire times are the scheduled ticks, never a guess that the button stays held", SkillWireTimes));
         tests.Add(new TestCase("Presses that wait behind a running skill go out to their own player only, in the order pressed, from the input that brought them", WaitingWire));
@@ -1082,7 +1083,7 @@ internal static class LifecycleTests
         byte[] body = Snapshot.SerializeShared(Snapshot.CreateShared(f.Match), RoomHost.Json);
         JsonObject shared = JsonNode.Parse(body)!.AsObject();
         // 공통 몸통에는 수신자별 값이 들어가지 않는다. SnapshotMessage에 그런 속성이 없다.
-        string[] personalKeys = new string[] { "you", "supplies", "waiting", "waitingReleased", "walls", "wallChanges", "map", "rules" };
+        string[] personalKeys = new string[] { "you", "supplies", "waiting", "waitingReleased", "hurtCount", "hurtEffects", "presses", "walls", "wallChanges", "map", "rules" };
         for (int i = 0; i < personalKeys.Length; i++)
         {
             Check(!shared.ContainsKey(personalKeys[i]), $"공통 부분에 수신자별 값 {personalKeys[i]}이 섞였습니다");
@@ -1126,6 +1127,55 @@ internal static class LifecycleTests
                 Check(value.TryGetInt32(out int _), "시야 좌표가 정수가 아닙니다");
             }
         }
+    }
+
+    // 대원이 체력을 깎인 횟수와, 지금 보이는 효과 가운데 그 대원의 피격 효과는 그 대원의 수신자별 스냅샷에만 간다. 화면은 이것으로
+    // "내가 맞은 소리"를 내고, 내 피격 효과를 동료가 맞은 소리로 한 번 더 내지 않는다(PR #42 총괄 지시, 2026-11-29).
+    private static void PersonalHurt()
+    {
+        Fixture f = new Fixture();
+        Player ally = Ally(f, "scout");
+        // 동료는 타격 장판 밖(위로 200)에 둔다.
+        ally.Position = f.Player.Position + FixedVector.FromInt(0, 200);
+        Threat(f, "strike");
+        double before = f.Player.Hp;
+        for (int i = 0; i < 30; i++)
+        {
+            if (f.Player.Hp < before)
+            {
+                break;
+            }
+            f.Match.Step();
+        }
+        Check(f.Player.Hp < before, "대원이 맞지 않았습니다");
+        Equal(f.Player.HurtCount, 1);
+        Equal(ally.HurtCount, 0);
+
+        PersonalSnapshot pilot = Snapshot.CreatePersonal(f.Match, f.Player, f.Match.WallsRevision, false);
+        PersonalSnapshot scout = Snapshot.CreatePersonal(f.Match, ally, f.Match.WallsRevision, false);
+        Equal(pilot.HurtCount, 1);
+        Equal(scout.HurtCount, 0);
+        Check(pilot.HurtEffects != null && pilot.HurtEffects.Length == 1, "맞은 대원에게 자기 피격 효과가 빠졌습니다");
+        Check(scout.HurtEffects == null, "동료에게 다른 대원의 피격 효과를 내 것으로 보냈습니다");
+        Effect? hurt = null;
+        for (int i = 0; i < f.Match.Effects.Count; i++)
+        {
+            if (f.Match.Effects[i].Id == pilot.HurtEffects![0])
+            {
+                hurt = f.Match.Effects[i];
+            }
+        }
+        Check(hurt != null && hurt.Kind == "hurt" && hurt.PlayerId == f.Player.Id, "보낸 id가 그 대원의 피격 효과가 아닙니다");
+
+        // 보이지 않는 곳의 내 피격 효과는 id를 보내지 않는다. 맞은 횟수는 그대로 보낸다.
+        f.Match.Effects.Add(new Effect(9103, FixedVector.FromInt(1300, 1100), "hurt", f.Match.Tick + Rules.ToTicks(1), f.Player.Id));
+        PersonalSnapshot hidden = Snapshot.CreatePersonal(f.Match, f.Player, f.Match.WallsRevision, false);
+        Check(Array.IndexOf(hidden.HurtEffects!, 9103) < 0, "보이지 않는 피격 효과의 id를 보냈습니다");
+        Equal(hidden.HurtCount, 1);
+
+        // 실제로 보내는 JSON의 이름이다. 맞은 적이 없으면 hurtEffects는 빠진다.
+        string json = Encoding.UTF8.GetString(Snapshot.Create(f.Match, ally, RoomHost.Json));
+        Check(json.Contains("\"hurtCount\":0") && !json.Contains("\"hurtEffects\""), "동료의 스냅샷 모양이 다릅니다");
     }
 
     private static void FirstConnectGrace()

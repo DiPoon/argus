@@ -56,6 +56,14 @@ public sealed class Player
     public bool AwaitingFirstConnection;
     public int Kills;
     public int Deaths;
+    // 서버가 처리를 끝낸 누름의 결과다(Match.RecordPress). 지난 1초(Match.PressOutcomeTicks) 것만 두고, 수신자별 스냅샷으로 그 대원에게만
+    // 보낸다. 화면은 누른 순간에 결과를 알 수 없는 누름의 소리를 이것으로 고른다(PR #42 리뷰 dc88a8a·5dd28f0, 총괄 지시 2026-11-29).
+    // 슬롯마다 기술을 시작한 마지막 누름의 순번 하나만 보냈을 때는, 같은 슬롯을 거듭 누르면 어느 누름이 시작하고 버려졌는지 가를 수 없었다.
+    public List<PressOutcome> PressOutcomes = new List<PressOutcome>();
+    // 체력을 깎인 횟수다(TakeDamage). 작전 내내 늘기만 한다. 수신자별 스냅샷으로 그 대원에게만 보내, 화면이 "내가 맞았다"는 소리를
+    // 체력이나 효과 자리로 짐작하지 않고 낸다(PR #42 총괄 지시, 2026-11-29). 같은 0.1초에 보급으로 체력이 도로 차도, 내 피격 효과가
+    // 시야 밖이어도 이 수는 는다.
+    public int HurtCount;
     // 입력을 받은 적이 없다는 표시다. 입력이 끊겼는지 볼 때 언제나 오래전으로 보이도록 충분히 이른 틱으로 둔다.
     // long.MinValue로 두면 지금 틱에서 뺄 때 넘쳐서 음수가 된다.
     public const long NoInputTick = -1_000_000;
@@ -75,11 +83,41 @@ public sealed class WaitingPress
     public bool Held;
     // 방금 들어온 누름인지다. 들어온 뒤 첫 틱이 지나면 끈다. 방금 들어온 누름은 이미 뗐더라도 다음 틱까지 남는다.
     public bool Fresh = true;
+    // 이 누름을 실은 입력의 순번이다. 이 누름의 결과(PressOutcome)를 이 순번으로 적는다.
+    public long Sequence { get; }
 
-    public WaitingPress(int slot, bool held)
+    public WaitingPress(int slot, bool held, long sequence)
     {
         Slot = slot;
         Held = held;
+        Sequence = sequence;
+    }
+}
+
+// 서버가 처리를 끝낸 누름 하나의 결과다. 누름은 그 누름을 실은 입력의 순번과 슬롯으로 가린다. 한 입력에 같은 슬롯이 여럿이면 결과는
+// 마지막 누름의 것 하나다(앞의 것은 같은 순번의 뒤 누름이 대신한다).
+public sealed class PressOutcome
+{
+    // 그 누름으로 기술을 시작했다.
+    public const string Started = "started";
+    // 기술을 시작하지 못하고 버렸다. 마나가 모자랐거나, 앞 기술이 끝나기 전에 버튼을 뗐다.
+    public const string Dropped = "dropped";
+    // 다른 입력에 실린 같은 슬롯의 누름이 대신한다. 뗀 누름을 다시 눌러 새 누름이 앞 누름을 밀어냈거나, 누른 채 기다리던 누름에 새 누름이
+    // 합쳐졌다. 대신하는 누름의 결과가 따로 온다.
+    public const string Replaced = "replaced";
+
+    public long Sequence { get; }
+    public int Slot { get; }
+    public string Result { get; }
+    // 결과가 난 틱이다. 지난 1초 것만 남긴다.
+    public long Tick { get; }
+
+    public PressOutcome(long sequence, int slot, string result, long tick)
+    {
+        Sequence = sequence;
+        Slot = slot;
+        Result = result;
+        Tick = tick;
     }
 }
 
@@ -400,6 +438,9 @@ public sealed class Effect
     public string Kind { get; }
     // 이 틱이 되면 지운다. 스냅샷에는 초로 바꿔 보낸다.
     public long UntilTick { get; }
+    // 이 효과가 난 대원의 id다(피격). 대원에게 난 효과가 아니면 null이다. 공통 스냅샷에는 싣지 않고, 그 대원의 수신자별 스냅샷에만
+    // 자기 효과의 id를 보낸다(Snapshot.CreatePersonal의 HurtEffects).
+    public string? PlayerId { get; }
 
     public Effect(int id, FixedVector position, string kind, long untilTick)
     {
@@ -407,6 +448,16 @@ public sealed class Effect
         Position = position;
         Kind = kind;
         UntilTick = untilTick;
+        PlayerId = null;
+    }
+
+    public Effect(int id, FixedVector position, string kind, long untilTick, string playerId)
+    {
+        Id = id;
+        Position = position;
+        Kind = kind;
+        UntilTick = untilTick;
+        PlayerId = playerId;
     }
 }
 
