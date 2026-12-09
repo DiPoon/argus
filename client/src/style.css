@@ -791,6 +791,11 @@ p.squad-status,
   background:var(--lime)
 }
 
+/* 자리가 모두 차서 구경하는 사람이다(이슈 #47). 자리를 가진 대원 아래에 흐리게 둔다. */
+.member.watching {
+  opacity:.55
+}
+
 .side-bottom {
   margin-top:auto;
   padding-top:30px

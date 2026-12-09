@@ -825,11 +825,13 @@ export class World {
       }
     }
     const minimapPlayers: MinimapScene['players'] = [];
-    s.players.forEach((player, index) => {
+    s.players.forEach(player => {
       if (player.state !== 'alive') return;
       const isMe = player.id === s.you;
       const p = isMe ? this.predicted! : interpolate(player, this.previous?.players.find(old => old.id === player.id));
-      const color = team[index % team.length];
+      // 색은 투입 자리의 번호로 고른다(이슈 #47). 명단의 차례로 고르면 구경하는 사람이 끼거나 빠질 때 싸우는 대원의 색이 바뀐다.
+      // 살아 있는 대원은 늘 자리를 가진다.
+      const color = team[Math.max(0, player.seat - 1) % team.length];
       minimapPlayers.push({ x: p.x, y: p.y, color, me: isMe });
       const aim = isMe ? this.control.aim : player.aim;
       // 내 대시는 예측 상태로 그린다(drawPredictedDash). 예측을 끈 동안에는 다른 대원처럼 스냅샷의 기술 객체로 그린다.
