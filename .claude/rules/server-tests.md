@@ -7,9 +7,9 @@ paths:
 
 ## 실행과 하나만 실행하기
 
-서버 검사는 xUnit이 아니라 `tests/Argus.Server.Tests/Program.cs`의 자체 콘솔 하네스다. 인자 없이 돌리면 `Main()`이 열다섯 개의 `Register` 호출로 모든 검사를 등록한 뒤 순서대로 실행한다. 이름으로 고르는 필터는 없고, `-- determinism`을 주면 결정론 검사(`DeterminismTests`, `FixedTests`, `ClientParityTests`, `GeneratorTests`)만 돌린다. `-- vectors`는 검사 대신 클라이언트 예측 대조 자료를 다시 쓴다. 전체가 빌드를 포함해 20초 안팎이면 끝나므로 보통 그대로 돌린다. 하나만 보려면 `Program.cs`의 `Register` 호출을 임시로 줄이거나 해당 `*Tests.cs`의 `Register`에서 `tests.Add` 줄을 임시로 주석 처리한다. **임시 수정을 되돌리고 전체를 다시 통과시킨 뒤 커밋한다.**
+서버 검사는 xUnit이 아니라 `tests/Argus.Server.Tests/Program.cs`의 자체 콘솔 하네스다. 인자 없이 돌리면 `Main()`이 열여섯 개의 `Register` 호출로 모든 검사를 등록한 뒤 순서대로 실행한다. 이름으로 고르는 필터는 없고, `-- determinism`을 주면 결정론 검사(`DeterminismTests`, `FixedTests`, `ClientParityTests`, `GeneratorTests`)만 돌린다. `-- vectors`는 검사 대신 클라이언트 예측 대조 자료를 다시 쓴다. 전체가 빌드를 포함해 20초 안팎이면 끝나므로 보통 그대로 돌린다. 하나만 보려면 `Program.cs`의 `Register` 호출을 임시로 줄이거나 해당 `*Tests.cs`의 `Register`에서 `tests.Add` 줄을 임시로 주석 처리한다. **임시 수정을 되돌리고 전체를 다시 통과시킨 뒤 커밋한다.**
 
-검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `257/257 checks passed`다(2026-12-08. `-- determinism`은 26개, 약 13초).
+검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `269/269 checks passed`다(2026-12-09. `-- determinism`은 26개, 약 13초).
 
 ## 파일마다 다루는 것
 
@@ -29,6 +29,7 @@ paths:
 | `GeneratorTests.cs` | 8 | 맵 생성 조건과 고정값(SHA-256) | `mission.md` |
 | `ExplorationTests.cs` | 8 | 분대가 본 칸, 바뀐 벽 보내기 | `authority.md` |
 | `SquadTests.cs` | 28 | 분대 주소의 지시문 장면(따라가기, 다음 작전, 동시에 누름, 가득 참, 모두 떠난 작전과 바꾸기, 방 코드로 들어온 사람, 쉬는 분대, 새 분대), 비밀이 기록·응답·스냅샷·`next`에 남지 않음(`SecretStaysOut`), 요청 검증, 끝난 방이 주소별 방 수 상한을 빨리 놓음(`EndedRoomRelease`), 모두 끊긴 뒤 한참 지나 끝난 작전도 끝난 때부터 유예(`LateEnd`), 상태 조회 한도가 넘치지 않음(`StatusLimitBound`), 바꾸기가 방을 만들지 못해도 남은 작전을 쥠(`FailedReplace`), 나왔던 대원으로는 분대의 지금 작전에서만 돌아감(`RejoinCurrent`), 분대의 끝난 작전 모두가 가장 새 작전을 받음(`LatestNext`), 나가기로 나온 대원만 떠난 것으로 셈(`DropIsNotLeaving`), 돌아가면 접속 전에도 곧바로 있는 대원(`ReturnCountsAtOnce`, 분대 주소와 방 코드), 분대가 옮긴 뒤에 끝난 작전도 분대의 지금 작전을 받음(`LateEndFollowsSquad`), 분대가 떠난 방의 코드로 새로 오면 분대의 지금 작전(`CodeJoinFollowsSquad`), 방 코드 참가와 바꾸기를 함께 눌러도 한 작전(`CodeJoinAndReplaceTogether`, 검사의 시드 함수가 새 방을 만드는 틈에 참가를 끼워 넣는다. 경합을 재는 검사는 스레드를 함께 출발시키기보다 이렇게 틈을 정해 끼워 넣어야 변형이 잡힌다), 연결 없는 나가기(`LeaveWithoutConnection`, 돌아간 뒤 늦게 닿은 옛 토큰의 알림은 아무 일도 하지 않음), 같은 옛 토큰으로 돌아가기를 다시 보내도 같은 대원과 토큰·옛 연결의 늦은 leave는 버림(`RepeatedReturn`), 돌아가기의 답을 받기 전에 새로 고친 탭이 옛 토큰으로 같은 대원에 접속하고 그 탭의 나가기가 들음(`ReturnAnswerLost`), 투입하기 전에 돌아오면 요청의 장비이고 투입한 뒤에는 그대로(`ReturnLoadout`), 알린 다음 작전이 끝나거나 사라지면 거두되 더 새 작전은 그대로이고 끊긴 사이에 거둔 것은 다시 붙을 때 알림(`NextTakenBack`), 같은 분대의 두 방이 같은 순간에 끝나도 끝난 작전이 다음 작전으로 남지 않음(`EndedTogether`, 방 잠금을 쥐어 그 틈을 만든다). 나가기를 흉내 낼 때는 `LeaveOperation`(`MarkLeft` 뒤 `Detach`)을 쓰고, `Detach`만 부르면 망이 끊긴 것이다 | `server-runtime.md`, `authority.md` |
+| `SeatTests.cs` | 12 | 구경과 투입 자리의 지시문 장면(이슈 #47): 넷이 싸우는 방의 다섯째는 들어와 구경하고 투입은 자리가 찼다는 까닭으로 거절, 쓰러진 사람의 자리, 쓰러진 뒤 양보하면 구경하던 사람이 그 자리 번호로 투입하고 양보한 사람은 방에 남음, 양보할 수 없는 때(살아 있음·투입 중·자리 없음·끝난 작전), 아무도 갖지 않은 자리 되찾기, 나간 사람의 자리(싸우는 몸은 쓰러질 때, 기다리는 몸은 다음 틱에 빔. 몸은 남아 돌아오면 구경, 빈 자리면 다시 투입)와 빈 자리 하나에 둘이 누름, 자리가 남은 방, 구경하는 사람이 몇이든 실패, 방의 인원 상한 8(분대는 409), 싸우다 나갔다 돌아오면 자리 그대로, 요약과 기록 재생(`yield`·`leave`·`return` 줄과 유예로 빈 자리), 분대 상태의 `seated`·`seats` | `server-runtime.md`, `authority.md` |
 | `TutorialTests.cs` | 7 | 튜토리얼 훈련장의 배치, 훈련 병사(한 상성·제자리·체력 3), 증원 없음, 방, 요약, 기록 재생 | `mission.md` |
 
 ## 도우미(`Program.cs`, `Pad.cs`)

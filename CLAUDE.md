@@ -41,13 +41,13 @@ npm --prefix client run typecheck                              # tsc --noEmit
 npm --prefix client run build                                  # 타입 검사 + vite build → server/Argus.Server/wwwroot
 dotnet build server/Argus.Server/Argus.Server.csproj           # 경고 하나로 실패한다
 dotnet run --project server/Argus.Server --urls http://127.0.0.1:5077
-dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (257개, 빌드 포함 약 20초)
+dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (269개, 빌드 포함 약 20초)
 dotnet run --project tests/Argus.Server.Tests -- determinism   # 결정론 묶음만 (CI의 Windows·macOS가 쓴다)
 dotnet run --project tests/Argus.Server.Tests -- vectors       # client/tests/fixed-vectors.json을 지금 서버 계산으로 다시 쓰기
 dotnet run --project tools/Argus.Replay -- <기록.jsonl.gz> [--until <틱> [--snapshot <대원 id>]]   # 기록 하나 재생. 그 틱에서 멈춰 상태와 그 대원의 화면 보기
 dotnet run --project tools/Argus.Replay -- <기록 폴더> [--strict]   # 폴더 전체 확인. --strict는 폴더에만 듣는다(파일에 주면 말없이 무시한다)
 cd client && npx playwright install --with-deps chromium       # 브라우저 설치(처음 한 번. root 권한이 없으면 browser-tests.md)
-cd client && npm run test:e2e                                  # 브라우저 검사 전체 (187개, 서버가 5077에 떠 있어야 한다)
+cd client && npm run test:e2e                                  # 브라우저 검사 전체 (199개, 서버가 5077에 떠 있어야 한다)
 cd client && npx playwright test tests/world.spec.ts -g "이름 일부"
 ```
 
@@ -68,13 +68,13 @@ server/Argus.Server/
                             방 만들기(Create)·참가(Join)·분대(EnterSquad)·접속(Attach/Detach)·진행(StepRoom)·방송(PublishSnapshots)·제보(Report)
   Networking/Squads.cs      분대 주소의 비밀 모양과 분대 값(SquadSecret), 요청·응답 모양. AddressKeys.cs는 주소별 제한의 키(IPv6 /64, 사설망 제외)
   Game/                     결정론 시뮬레이션. Networking과 Recording을 참조하지 않는다
-    Match.cs                한 방의 상태. 바깥 요청(Join·SetLoadout·Deploy·Input·Disconnect·AwaitConnection·Connect),
+    Match.cs                한 방의 상태. 바깥 요청(Join·SetLoadout·Deploy·Input·Disconnect·AwaitConnection·Connect·YieldSeat·Leave·Return),
                             Step/RunTick, 대원의 한 틱(UpdatePlayer), 보급·증원·임무 종료, 본 칸(Explore)·Visible·PublicTiles
     Match.Combat.cs         ResolveCombat → 적마다 ResolveEnemy → ApplyCombatResults. 잡기 대상, 시설·벽 파괴
     Match.Movement.cs       몸 충돌(CanOccupy·MoveBody), 적 생성, 흐름장, 적 조향(ActEnemies → PlanMoves → MoveEnemies)
     Match.StateHash.cs      진행 상태 전체의 요약값
-    Model.cs                Player·WaitingPress·PlayerAction·EnemyAction·EnemyPlan·Enemy·Facility·Supply·Effect·Notice
-    Rules.cs                틱 상수(초당 30), 규칙 값, 대원 기술 정의(AllSkills), 장비 검사(ValidSlots)
+    Model.cs                Player(투입 자리 Seat, 나간 표시 Left)·DeployRefusal·WaitingPress·PlayerAction·EnemyAction·EnemyPlan·Enemy·Facility·Supply·Effect·Notice
+    Rules.cs                틱 상수(초당 30), 방 인원(MaxPlayers 8)과 투입 자리(Seats 4), 규칙 값, 대원 기술 정의(AllSkills), 장비 검사(ValidSlots)
     SkillDefinition.cs      SkillDefinition, Affinity.Beats, EnemySkill, EnemyDefinition(Grunt·Breaker·Warden·Chainer)
     Fixed.cs FixedVector.cs Angle.cs   고정소수점(1/4096), 벡터, 각도(한 바퀴 65536칸)
     SeededRandom.cs         HMAC-SHA256 카운터 난수, 용도별 시드(Derive)
@@ -85,7 +85,7 @@ server/Argus.Server/
     SnapshotMessage.cs      전송 자료구조(SnapshotMessage, PersonalSnapshot, …)
     MatchRecord.cs MatchReplay.cs LayoutRecord.cs StateHasher.cs   기록 한 줄·헤더·IMatchRecorder, 재생, 배치의 기록 형식, 요약 계산
   Recording/                RecordingStore(폴더와 보관 수) → RecordingFile(쓰기), RecordingReader, RecordingCheck(폴더 판정), RecordingFormat
-tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 15개
+tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 16개
 tools/Argus.Replay/         기록 재생 명령(Program.cs 하나)
 client/src/
   main.ts invite.ts squad.ts 로비, 접속, 입력(키·마우스·터치), HUD, 재접속. invite.ts는 초대 링크(?room=), squad.ts는 분대 주소(#squad=)
@@ -96,7 +96,7 @@ client/src/
   types.ts                  통신 형식의 TypeScript 쪽
   palette.ts rps.ts loadout.ts   색과 그리는 규칙, 손 그림 SVG, 로비의 장비 표
   style.css                 모든 화면의 CSS
-client/tests/               Playwright 스펙 11개, 도우미 rooms.ts·wire.ts, 서버가 만든 fixed-vectors.json
+client/tests/               Playwright 스펙 12개, 도우미 rooms.ts·wire.ts, 서버가 만든 fixed-vectors.json
 docs/                       requirements·combat·protocol·verification (아래 "문서")
 ```
 
@@ -112,7 +112,7 @@ docs/                       requirements·combat·protocol·verification (아래
 - `RoomHost`의 타이머 하나가 33ms마다 깨어 `TickClock`이 정한 틱 수(한 번에 8틱까지)만큼 방마다 `Match.Step()`을 부른다. 스냅샷은 0.1초마다 보낸다. 방이 둘 이상이면 방마다 동시에 진행한다.
 - `Match.Step()`은 정확히 한 틱(1/30초)이다: `Tick++` → `RunTick` → `Explore` → 30틱마다 기록에 요약값.
 - `RunTick`의 차례: 끝난 효과와 유예가 지난 대원 치우기 → 전멸 확인 → 착지 → 대원마다 `UpdatePlayer`(입력 끊김 처리 → 끝난 기술 치우기 → 기운 잇기 → 기다리는 누름으로 시작 → 이동 → 보급) → 증원 → 흐름장(0.5초마다) → `UpdateEnemies` → `ResolveCombat` → 쓰러진 적 치우기 → 전멸 확인 → 탈출 진행.
-- 방의 종류: 운영 방은 생성 맵에 `Rules.ForGeneratedMission()`(엘리트 켬, 선딜 1배)이다. 기본 규칙 `new Rules()`는 검사가 쓰는 튜토리얼 수준(병사만, 선딜 2배)이다. 손으로 만든 40×30 맵(`layout: "handmade"`), 적이 없는 조용한 방(`"quiet"`), 착지하면 곧 끝나는 짧은 방(`"brief"`)은 검사용이고 `Argus:Missions:AllowHandmade`가 켜져 있어야 만들 수 있다. 튜토리얼 훈련장(`"tutorial"`, 기본 규칙에 증원 끔·캠프 상자 20번)은 처음 온 사람이 쓰는 운영 방이라 설정 없이 만든다(`mission.md`, 화면은 `client-main.md`).
+- 방의 종류: 운영 방은 생성 맵에 `Rules.ForGeneratedMission()`(엘리트 켬, 선딜 1배)이다. 기본 규칙 `new Rules()`는 검사가 쓰는 튜토리얼 수준(병사만, 선딜 2배)이다. 손으로 만든 40×30 맵(`layout: "handmade"`), 적이 없는 조용한 방(`"quiet"`), 착지하면 곧 끝나는 짧은 방(`"brief"`)은 검사용이고 `Argus:Missions:AllowHandmade`가 켜져 있어야 만들 수 있다. 튜토리얼 훈련장(`"tutorial"`, 기본 규칙에 증원 끔·캠프 상자 20번)은 처음 온 사람이 쓰는 운영 방이라 설정 없이 만든다(`mission.md`, 화면은 `client-main.md`). 방에는 8명(`Rules.MaxPlayers`)까지 들고 투입은 자리 넷(`Rules.Seats`)을 가진 사람만 한다(이슈 #47, 자리 없는 사람은 구경).
 - 메모리 기반 단일 인스턴스다. DB가 없고 재시작하면 방과 토큰이 사라진다. 디스크에 남는 것은 재현용 기록(`recordings/`, git 제외)뿐이다. 역방향 프록시 뒤에서는 `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`를 켜야 주소 기준 제한이 사용자마다 따로 센다. 이 설정은 앞단을 모두 믿으므로 프록시가 X-Forwarded-For를 덮어쓰거나 뒤에 덧붙이는 구성에서만 켜고, 서버를 직접 노출할 때는 켜지 않는다(켜면 클라이언트가 헤더로 주소를 바꿔 제한을 피한다). 공개 배포 전에는 서버가 보는 접속 주소부터 확인한다(`server-runtime.md`).
 
 ## 깨면 안 되는 규칙
