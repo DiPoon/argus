@@ -41,7 +41,7 @@ npm --prefix client run typecheck                              # tsc --noEmit
 npm --prefix client run build                                  # 타입 검사 + vite build → server/Argus.Server/wwwroot
 dotnet build server/Argus.Server/Argus.Server.csproj           # 경고 하나로 실패한다
 dotnet run --project server/Argus.Server --urls http://127.0.0.1:5077
-dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (269개, 빌드 포함 약 20초)
+dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (270개, 빌드 포함 약 20초)
 dotnet run --project tests/Argus.Server.Tests -- determinism   # 결정론 묶음만 (CI의 Windows·macOS가 쓴다)
 dotnet run --project tests/Argus.Server.Tests -- vectors       # client/tests/fixed-vectors.json을 지금 서버 계산으로 다시 쓰기
 dotnet run --project tools/Argus.Replay -- <기록.jsonl.gz> [--until <틱> [--snapshot <대원 id>]]   # 기록 하나 재생. 그 틱에서 멈춰 상태와 그 대원의 화면 보기

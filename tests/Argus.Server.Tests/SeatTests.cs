@@ -21,6 +21,7 @@ internal static class SeatTests
         tests.Add(new TestCase("A member who left while fighting and goes back keeps the seat", ReturnKeepsSeat));
         tests.Add(new TestCase("Seats and leaving are in the state hash and replay the same from a recording", SeatsRecorded));
         tests.Add(new TestCase("The squad status tells seat holders apart from the rest", SquadStatusSeats));
+        tests.Add(new TestCase("A seat yielded by a member enemies knocked down replays the same from a recording", YieldReplays));
     }
 
     private const string Alpha = "Alpha1squad2secret3abcd";
@@ -76,7 +77,7 @@ internal static class SeatTests
     private static void Spectating()
     {
         Match match = NewRoom();
-        FourFighters(match);
+        Player[] fighters = FourFighters(match);
         Player fifth = Person(match, "fifth");
         Equal(fifth.Seat, 0);
         DeployRefusal refusal;
@@ -90,16 +91,23 @@ internal static class SeatTests
         Equal(mine.You, fifth.Id);
         SnapshotMessage shared = Snapshot.CreateShared(match);
         Equal(shared.Seats, Rules.Seats);
+        // 명단의 자리 번호는 대원마다 가진 자리다. 화면이 이것으로 색과 구경을 가른다.
         PlayerSnapshot? entry = null;
+        PlayerSnapshot? third = null;
         for (int i = 0; i < shared.Players.Count; i++)
         {
             if (shared.Players[i].Id == fifth.Id)
             {
                 entry = shared.Players[i];
             }
+            if (shared.Players[i].Id == fighters[2].Id)
+            {
+                third = shared.Players[i];
+            }
         }
-        Check(entry != null, "구경하는 사람이 명단에 없습니다");
+        Check(entry != null && third != null, "명단에 대원이 빠졌습니다");
         Equal(entry!.Seat, 0);
+        Equal(third!.Seat, 3);
         Match alone = NewRoom();
         FourFighters(alone);
         Advance(alone, 1);
@@ -418,6 +426,75 @@ internal static class SeatTests
             }
         }
         Check(sawYield && sawLeave && sawReturn, "자리 내놓기·나가기·돌아가기를 기록에 적지 않았습니다");
+    }
+
+    // 적이 있는 방(손으로 만든 맵, 기본 규칙)에서 서 있는 넷 가운데 하나가 쓰러지면 그 사람이 자리를 내놓고 구경하던 사람이 그 자리로 투입한다. 쓰러짐은 진행 안의 일이라
+    // 기록만으로 같은 곳에서 다시 일어난다. 위 SeatsRecorded의 내놓기는 살아 있는 대원의 것이라 늘 거절되어, 재생이 내놓기 줄을 버려도 몰랐다.
+    private static void YieldReplays()
+    {
+        // 흩어 서도 같은 순간에 모두 쓰러지는 시드가 있을 수 있다. 하나만 먼저 쓰러지는 첫 시드를 쓴다(시드마다 결과가 정해져 있어 늘 같은 시드다).
+        for (int number = 1; number <= 20; number++)
+        {
+            if (YieldReplays(number))
+            {
+                return;
+            }
+        }
+        Check(false, "시드 20개에서 하나만 먼저 쓰러지는 장면을 찾지 못했습니다");
+    }
+
+    private static bool YieldReplays(int number)
+    {
+        Rules rules = new Rules();
+        byte[] seed = SeededRandom.SeedFromNumber(number);
+        Match match = new Match("SEAT03", rules, seed);
+        MemoryRecorder recorder = new MemoryRecorder();
+        match.Recorder = recorder;
+        Player[] fighters = new Player[Rules.Seats];
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            fighters[i] = match.Join("f" + i, "f" + i)!;
+            match.Connect(fighters[i]);
+            // 넷이 한 자리에 서면 똑같이 맞아 같은 순간에 모두 쓰러진다. 캠프 둘레에 흩어 둔다.
+            double x = match.Layout.Camp.X.ToDouble() + (i % 2) * 60 - 30;
+            double y = match.Layout.Camp.Y.ToDouble() + (i / 2) * 60 - 30;
+            Check(match.Deploy(fighters[i], x, y), "캠프 둘레에 투입하지 못했습니다");
+        }
+        Player watcher = match.Join("w", "w")!;
+        match.Connect(watcher);
+        Player? fallen = null;
+        for (int tick = 0; tick < Rules.ToTicks(180) && fallen == null && match.Phase != "ended"; tick++)
+        {
+            match.Step();
+            for (int i = 0; i < fighters.Length; i++)
+            {
+                if (fighters[i].HasDeployed && fighters[i].State == "waiting")
+                {
+                    fallen = fighters[i];
+                }
+            }
+        }
+        if (fallen == null || match.Phase != "active")
+        {
+            return false;
+        }
+        int seat = fallen.Seat;
+        Check(match.YieldSeat(fallen), "쓰러진 사람이 자리를 내놓지 못했습니다");
+        Check(match.Deploy(watcher, match.Layout.Camp.X.ToDouble(), match.Layout.Camp.Y.ToDouble()), "구경하던 사람이 내놓은 자리로 투입하지 못했습니다");
+        Equal(watcher.Seat, seat);
+        match.Disconnect(fallen);
+
+        RecordingHeader header = new RecordingHeader();
+        header.Version = "test";
+        header.Room = "SEAT03";
+        header.Seed = Convert.ToHexString(seed);
+        header.Rules = rules;
+        header.Layout = LayoutRecord.From(match.Layout);
+        ReplayResult result = MatchReplay.Run(header, recorder.Records);
+        Check(!result.DivergedAt.HasValue, $"내놓기 기록이 {result.DivergedAt}틱에서 갈라졌습니다");
+        Equal(result.Match.StateHash(), match.StateHash());
+        Equal(result.Match.FindPlayer("w")!.Seat, seat);
+        return true;
     }
 
     private static void SquadStatusSeats()
