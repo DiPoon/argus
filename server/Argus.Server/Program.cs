@@ -628,7 +628,8 @@ internal static class Program
                 else if (type == "yield")
                 {
                     // 쓰러져 다시 투입을 기다리는 대원이 투입 자리를 내놓는다(이슈 #47). 살아 있거나 투입 중이면 거절한다.
-                    if (!room.Match.YieldSeat(player))
+                    // 이미 자리가 없으면 알리지 않는다. 더블클릭한 둘째 누름이 첫 누름으로 된 양보를 실패처럼 알렸다(PR #53 2차 리뷰 3).
+                    if (!room.Match.YieldSeat(player) && player.Seat > 0)
                     {
                         byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
                         {
