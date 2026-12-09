@@ -125,19 +125,26 @@ public sealed class SquadOperation
     public int Present { get; }
     // 지금 싸우는 대원 수다. 접속해 있고 살아 있거나 투입 중인 대원이다.
     public int Fighting { get; }
+    // 방에 들 수 있는 사람의 수다(Rules.MaxPlayers). 이만큼 차면 들어오지 못한다(가득 참). 넘지 않으면 투입 자리가 찼어도 들어와 구경한다(이슈 #47).
     public int MaxPlayers { get; }
+    // 투입 자리를 가진 대원 수다. 나머지(players - seated)는 자리 없이 구경하거나 아직 한 번도 투입하지 않은 대원이다.
+    public int Seated { get; }
+    // 투입 자리의 수다(Rules.Seats).
+    public int Seats { get; }
     // staging(아직 아무도 투입하지 않음)이나 active다.
     public string Phase { get; }
     // 첫 투입 뒤 지난 초다. 스냅샷의 elapsed와 같다.
     public double Elapsed { get; }
 
-    public SquadOperation(string room, int players, int present, int fighting, int maxPlayers, string phase, double elapsed)
+    public SquadOperation(string room, int players, int present, int fighting, int maxPlayers, int seated, int seats, string phase, double elapsed)
     {
         Room = room;
         Players = players;
         Present = present;
         Fighting = fighting;
         MaxPlayers = maxPlayers;
+        Seated = seated;
+        Seats = seats;
         Phase = phase;
         Elapsed = elapsed;
     }

@@ -606,12 +606,35 @@ internal static class Program
                 {
                     double x = Number(root, "x", double.NaN);
                     double y = Number(root, "y", double.NaN);
-                    if (!room.Match.Deploy(player, x, y))
+                    if (!room.Match.Deploy(player, x, y, out DeployRefusal refusal))
+                    {
+                        // 자리가 찬 것은 명단에 공개된 사실이라 따로 알린다(이슈 #47). reason으로 화면이 안내를 고른다.
+                        string reason = "position";
+                        string text = "해당 위치에는 투입할 수 없습니다. 빈 지면을 선택하세요.";
+                        if (refusal == DeployRefusal.Seats)
+                        {
+                            reason = "seats";
+                            text = "투입 자리가 모두 찼습니다. 자리가 나면 투입할 수 있습니다.";
+                        }
+                        byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            type = "error",
+                            reason = reason,
+                            message = text
+                        }, RoomHost.Json);
+                        peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                    }
+                }
+                else if (type == "yield")
+                {
+                    // 쓰러져 다시 투입을 기다리는 대원이 투입 자리를 내놓는다(이슈 #47). 살아 있거나 투입 중이면 거절한다.
+                    if (!room.Match.YieldSeat(player))
                     {
                         byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
                         {
                             type = "error",
-                            message = "해당 위치에는 투입할 수 없습니다. 빈 지면을 선택하세요."
+                            reason = "yield",
+                            message = "쓰러져 투입을 기다리는 동안에만 자리를 내놓을 수 있습니다."
                         }, RoomHost.Json);
                         peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
                     }

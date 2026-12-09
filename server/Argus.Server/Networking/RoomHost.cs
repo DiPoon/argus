@@ -229,11 +229,6 @@ public sealed class Room
     // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
     // 늦은 때부터 센다. 방 잠금 안에서 읽고 쓴다.
     public DateTime? EndedAt { get; set; }
-    // "작전에서 나가기"로 나온 대원의 id다(클라이언트의 leave 메시지, RoomHost.MarkLeft). 분대의 작전에 지금 있는 대원을 셀 때 뺀다(RoomHost.CountPresent).
-    // 연결이 끊긴 것만으로는 넣지 않는다. 망이 바뀌어 잠깐 끊긴 대원은 곧 돌아오므로 그 작전은 아직 모두 떠난 작전이 아니다(PR #48 3차 리뷰 2).
-    // 그 대원이 다시 접속하거나(Attach) 그 대원으로 돌아가면(Rejoin) 뺀다. 들어 있는지만 보고 순회하지 않는다. 게임 진행에 쓰지 않아 기록하지 않는다.
-    // 방 잠금 안에서 읽고 쓴다.
-    public HashSet<string> LeftPlayers { get; } = new HashSet<string>();
     // 돌아갈 때(RoomHost.Rejoin) 바꾼 옛 복구 토큰 → 그 대원이다. 같은 옛 토큰으로 다시 오면 다시 바꾸지 않고 그 대원의 지금 토큰을 돌려준다.
     // 옛 토큰으로 접속(Attach)하면 그 토큰을 다시 지금 토큰으로 삼는다(9차 리뷰 1, 답을 받기 전에 새로 고친 탭).
     // 돌아가기의 답(새 토큰)이 망에서 사라지거나 답을 받기 전에 새로 고치면, 클라이언트에는 옛 토큰만 남는다. 표가 없을 때는 다시 누르면 새 대원으로
@@ -1007,7 +1002,7 @@ public sealed class RoomHost : BackgroundService
             }
             double elapsed = Snapshot.Seconds(room.Match.ElapsedTicks);
             SquadOperation operation = new SquadOperation(room.Match.Code, room.Match.Players.Count, present, fighting,
-                Rules.MaxPlayers, room.Match.Phase, elapsed);
+                Rules.MaxPlayers, room.Match.SeatedCount, Rules.Seats, room.Match.Phase, elapsed);
             return new SquadStatus(operation);
         }
     }
@@ -1054,7 +1049,7 @@ public sealed class RoomHost : BackgroundService
         int present = 0;
         for (int i = 0; i < room.Match.Players.Count; i++)
         {
-            if (!room.LeftPlayers.Contains(room.Match.Players[i].Id))
+            if (!room.Match.Players[i].Left)
             {
                 present++;
             }
@@ -1081,7 +1076,7 @@ public sealed class RoomHost : BackgroundService
             {
                 return;
             }
-            room.LeftPlayers.Add(player.Id);
+            room.Match.Leave(player);
         }
     }
 
@@ -1104,11 +1099,11 @@ public sealed class RoomHost : BackgroundService
     {
         lock (room.Gate)
         {
-            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired)
+            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired || !room.Match.Players.Contains(player))
             {
                 return;
             }
-            room.LeftPlayers.Add(player.Id);
+            room.Match.Leave(player);
         }
     }
 
@@ -1157,7 +1152,12 @@ public sealed class RoomHost : BackgroundService
             {
                 return null;
             }
-            room.LeftPlayers.Remove(player.Id);
+            // 나가기로 나와 재접속 유예 동안 남은 몸이다. 살아서 싸우던 몸이면 자리도 그대로다. 쓰러져 기다리던 몸이면 나간 다음 틱에 자리를 잃었으므로
+            // 구경하는 대원으로 돌아온다(자리가 비어 있으면 다시 투입해 갖는다).
+            if (player.Left)
+            {
+                room.Match.Return(player);
+            }
             // 되풀이로 온 돌아가기도 같다. 답을 받지 못한 사람이 장비를 더 고친 뒤 다시 눌렀을 수 있다.
             if (slots != null)
             {
@@ -1321,9 +1321,8 @@ public sealed class RoomHost : BackgroundService
             Peer peer = new Peer(Interlocked.Increment(ref _connection));
             room.Peers[player.Id] = peer;
             player.Connection = peer.Connection;
+            // 나가기로 나왔던 대원이 다시 접속했으면 Connect가 나간 표시도 지운다. 다시 있는 대원이다.
             room.Match.Connect(player);
-            // 나가기로 나왔던 대원이 다시 접속했다. 다시 있는 대원이다.
-            room.LeftPlayers.Remove(player.Id);
             room.LastVisit = DateTime.UtcNow;
             byte[] snapshot = Snapshot.Create(room.Match, player, Json);
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));

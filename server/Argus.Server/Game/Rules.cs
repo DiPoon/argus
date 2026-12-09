@@ -20,7 +20,11 @@ public sealed class Rules
     {
         return (double)ticks / TicksPerSecond;
     }
-    public const int MaxPlayers = 4;
+    // 투입 자리의 수다. 동시에 투입할 수 있는 대원은 넷까지다(이슈 #47, 사용자 결정 2026-12-02). 적의 수와 보급 횟수는 이 값에 맞춰 정했다.
+    public const int Seats = 4;
+    // 방 하나에 들 수 있는 사람의 수다. 자리 넷을 넘는 사람은 구경한다(이슈 #47). 8은 총괄이 권한 시험 수치다(사용자가 따로 정하지 않음).
+    // 한 사람마다 스냅샷 하나를 만들어 보내므로 방송 비용이 사람 수에 비례한다(docs/verification.md 2026-12-09에 잰 값).
+    public const int MaxPlayers = 8;
 
     // 운영 방(생성 작전)의 규칙이다. 엘리트가 나오고 적의 준비 동작은 기본 길이(1배)다.
     // 기본 규칙(new Rules())은 튜토리얼 수준(병사만, 준비 동작 두 배)이다. 손으로 만든 맵의 검사와, 운영의 튜토리얼 훈련장(RoomHost의

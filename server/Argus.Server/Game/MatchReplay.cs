@@ -206,6 +206,18 @@ public static class MatchReplay
         {
             match.Connect(player);
         }
+        else if (record.Type == "yield")
+        {
+            match.YieldSeat(player);
+        }
+        else if (record.Type == "leave")
+        {
+            match.Leave(player);
+        }
+        else if (record.Type == "return")
+        {
+            match.Return(player);
+        }
         else
         {
             result.Problems.Add($"{record.Tick}틱: 모르는 종류 {record.Type}");

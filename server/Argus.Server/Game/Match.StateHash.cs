@@ -100,6 +100,8 @@ public sealed partial class Match
         hasher.AddInt(player.Aim.Units);
         hasher.AddText(player.State);
         hasher.AddBool(player.HasDeployed);
+        hasher.AddInt(player.Seat);
+        hasher.AddBool(player.Left);
         hasher.AddLong(player.DeployTick);
         hasher.AddPoint(player.Landing);
         hasher.AddDouble(player.Hp);

@@ -287,6 +287,14 @@ public sealed partial class Match
 
     public bool Deploy(Player player, double x, double y)
     {
+        DeployRefusal refusal;
+        return Deploy(player, x, y, out refusal);
+    }
+
+    // 투입을 거절하면 refusal에 까닭을 담는다. 자리가 찼다(Seats)는 숨은 정보와 관계없는 공개된 사실(명단의 자리)이라 따로 알린다.
+    public bool Deploy(Player player, double x, double y, out DeployRefusal refusal)
+    {
+        refusal = DeployRefusal.None;
         if (Recorder != null)
         {
             MatchRecord record = new MatchRecord(Tick, "deploy");
@@ -301,13 +309,32 @@ public sealed partial class Match
         {
             return true;
         }
-        if (Phase == "ended" || player.State != "waiting" || !double.IsFinite(x) || !double.IsFinite(y))
+        if (Phase == "ended" || player.State != "waiting")
         {
+            refusal = DeployRefusal.Position;
+            return false;
+        }
+        // 자리 없는 사람은 빈 자리가 있을 때만 투입한다. 자리는 먼저 투입한 사람이 갖고, 가진 사람의 뜻(YieldSeat) 없이 넘어가지 않는다(이슈 #47).
+        // 자리를 먼저 본다. 자리가 찬 방에서는 어디를 골라도 투입할 수 없으므로, 고른 위치 탓으로 알리면 위치만 바꿔 다시 누르게 된다.
+        int seat = player.Seat;
+        if (seat == 0)
+        {
+            seat = FreeSeat();
+            if (seat == 0)
+            {
+                refusal = DeployRefusal.Seats;
+                return false;
+            }
+        }
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+        {
+            refusal = DeployRefusal.Position;
             return false;
         }
         // 맵에서 아주 먼 값은 고정소수점으로 바꿀 수 없으므로 먼저 거른다. 어차피 맵 밖이라 아래 벽 검사에서도 거절된다.
         if (Math.Abs(x) > MaxCoordinate || Math.Abs(y) > MaxCoordinate)
         {
+            refusal = DeployRefusal.Position;
             return false;
         }
         FixedVector target = FixedVector.FromDouble(x, y);
@@ -316,12 +343,87 @@ public sealed partial class Match
         // 검사하고, 겹치면 가까운 빈 자리로 옮긴다(FindLanding).
         if (!Explored(target) || !Map.CanStand(target, Rules.PlayerRadius, _explored))
         {
+            refusal = DeployRefusal.Position;
             return false;
         }
+        // 투입을 받아들인 때 자리를 갖는다. 5초를 세는 동안에도 그 사람의 자리다. 같은 방의 요청은 방 잠금 안에서 차례로 오므로,
+        // 거의 함께 누른 두 사람 가운데 먼저 닿은 사람만 갖고 다음 사람은 자리가 찼다는 답을 받는다.
+        player.Seat = seat;
         player.Landing = target;
         player.DeployTick = Tick + Rules.ToTicks(Rules.DeploySeconds);
         player.State = "deploying";
         return true;
+    }
+
+    // 비어 있는 투입 자리 가운데 가장 작은 번호다. 모두 찼으면 0이다.
+    private int FreeSeat()
+    {
+        for (int seat = 1; seat <= Rules.Seats; seat++)
+        {
+            bool taken = false;
+            for (int i = 0; i < Players.Count; i++)
+            {
+                if (Players[i].Seat == seat)
+                {
+                    taken = true;
+                    break;
+                }
+            }
+            if (!taken)
+            {
+                return seat;
+            }
+        }
+        return 0;
+    }
+
+    // 자리를 가진 대원 수다.
+    public int SeatedCount
+    {
+        get
+        {
+            int seated = 0;
+            for (int i = 0; i < Players.Count; i++)
+            {
+                if (Players[i].Seat > 0)
+                {
+                    seated++;
+                }
+            }
+            return seated;
+        }
+    }
+
+    // 쓰러져 다시 투입을 기다리는 대원이 자리를 내놓는다(이슈 #47). 받을 사람을 고르지 않는다. 내놓은 자리는 구경하던 사람 가운데 먼저 투입을
+    // 누른 사람이 갖고, 아무도 갖지 않았으면 내놓은 사람이 다시 투입해 되찾을 수 있다. 살아 있거나 투입 중(5초를 세는 중)이면 내놓지 못한다.
+    // 내놓은 사람은 방에 남아 구경한다.
+    public bool YieldSeat(Player player)
+    {
+        Record("yield", player);
+        if (Phase == "ended" || player.Seat == 0 || player.State != "waiting")
+        {
+            return false;
+        }
+        player.Seat = 0;
+        Note($"{player.Name} 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다");
+        return true;
+    }
+
+    // 대원이 "작전에서 나가기"로 나왔다. 투입을 기다리는 몸이면 다음 틱에 자리가 빈다(RemoveExpiredObjects). 살아서 싸우는 몸과 투입 중인 몸은
+    // 자리를 지닌 채 싸우다 쓰러지면 그때 빈다. 나가기로 나온 사람이 자리를 붙잡아 두면 구경하던 사람이 재접속 유예(2분) 동안 투입하지 못한다
+    // (이슈 #47 장면 5). 몸은 빼지 않는다. 유예 안에 돌아오면 같은 대원(장비, 처치·사망 수)으로 돌아오고(PR #48), 자리가 비어 있으면 다시 투입해
+    // 갖는다. 망이 끊긴 것만으로는 부르지 않는다(Disconnect). 돌아올 사람이다.
+    public void Leave(Player player)
+    {
+        Record("leave", player);
+        player.Left = true;
+    }
+
+    // 나가기로 나왔던 대원이 그 몸으로 돌아간다(RoomHost.Rejoin). 아직 방에 남은 몸일 때만 부른다. 접속(Connect)도 나간 표시를 지운다.
+    public void Return(Player player)
+    {
+        Record("return", player);
+        player.Left = false;
     }
 
     // id로 대원을 찾는다. id가 null이거나 그런 대원이 없으면 null이다.
@@ -549,6 +651,8 @@ public sealed partial class Match
         player.Connected = true;
         player.DisconnectedTick = null;
         player.AwaitingFirstConnection = false;
+        // 나가기로 나왔던 대원이 다시 접속했다. 다시 있는 대원이다.
+        player.Left = false;
     }
 
     // 정확히 한 틱(Rules.Step)을 진행한다. 진행할 시간을 받지 않으므로, 같은 입력을 같은 틱에 넣으면
@@ -643,6 +747,12 @@ public sealed partial class Match
         for (int i = Players.Count - 1; i >= 0; i--)
         {
             Player player = Players[i];
+            // 나가기로 나온 대원은 투입을 기다리는 몸이 되면 자리를 잃는다(Leave). 몸은 재접속 유예 동안 남아, 돌아오면 같은 대원으로 구경한다.
+            if (player.Left && player.State == "waiting" && player.Seat > 0)
+            {
+                player.Seat = 0;
+                Note($"{player.Name} 작전에서 나감 · 구경 중인 대원이 투입할 수 있습니다");
+            }
             if (!player.DisconnectedTick.HasValue)
             {
                 continue;
@@ -661,12 +771,19 @@ public sealed partial class Match
                 continue;
             }
             Note(notice);
-            Players.RemoveAt(i);
-            Departures++;
-            for (int j = 0; j < Supplies.Count; j++)
-            {
-                Supplies[j].ReadyTicks.Remove(player.Id);
-            }
+            RemovePlayer(i);
+        }
+    }
+
+    // 대원을 방에서 뺀다. 그 대원의 자리도 함께 빈다(자리는 대원이 들고 있다).
+    private void RemovePlayer(int index)
+    {
+        Player player = Players[index];
+        Players.RemoveAt(index);
+        Departures++;
+        for (int j = 0; j < Supplies.Count; j++)
+        {
+            Supplies[j].ReadyTicks.Remove(player.Id);
         }
     }
 
