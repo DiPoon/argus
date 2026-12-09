@@ -139,6 +139,8 @@ internal static class SeatTests
         Player friend = Person(match, "friend");
         match.Hurt(fighters[2], 1000);
         Check(match.YieldSeat(fighters[2]), "쓰러진 사람이 자리를 내놓지 못했습니다");
+        // 구경하는 사람(friend)이 있으니 투입할 수 있다고 덧붙인다.
+        Equal(match.Notices[match.Notices.Count - 1].Text, "f2 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다");
         Equal(fighters[2].Seat, 0);
         Check(match.Players.Contains(fighters[2]), "자리를 내놓은 사람이 방에서 빠졌습니다");
         Equal(match.SeatedCount, Rules.Seats - 1);
@@ -185,6 +187,8 @@ internal static class SeatTests
         Player[] fighters = FourFighters(match);
         match.Hurt(fighters[3], 1000);
         Check(match.YieldSeat(fighters[3]));
+        // 구경하는 사람이 없는 방이라 투입할 수 있다는 말을 덧붙이지 않는다(PR #53 리뷰 nit 1).
+        Equal(match.Notices[match.Notices.Count - 1].Text, "f3 투입 자리 양보");
         DeployAtCamp(match, fighters[3]);
         Equal(fighters[3].Seat, 4);
     }
@@ -206,6 +210,15 @@ internal static class SeatTests
         match.Hurt(fighters[0], 1000);
         Advance(match, 0.1);
         Check(match.Players.Contains(fighters[0]), "나간 사람의 쓰러진 몸이 유예 전에 빠졌습니다");
+        bool told = false;
+        for (int i = 0; i < match.Notices.Count; i++)
+        {
+            if (match.Notices[i].Text == "f0 작전에서 나감 · 구경 중인 대원이 투입할 수 있습니다")
+            {
+                told = true;
+            }
+        }
+        Check(told, "구경하는 사람이 있는데 나간 사람의 자리가 났다고 알리지 않았습니다");
         Equal(fighters[0].Seat, 0);
         Equal(match.SeatedCount, Rules.Seats - 1);
         // 거의 함께 누른 두 사람 가운데 먼저 닿은 사람만 갖는다. 다른 사람은 자리가 찼다는 까닭을 받는다.

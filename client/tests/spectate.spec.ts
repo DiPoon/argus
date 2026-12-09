@@ -95,7 +95,7 @@ test('a fifth person watches a room of four fighters and cannot deploy, and a fi
   }
 });
 
-test('a seat holder waiting to redeploy sees the yield button and the server answers it', async ({ browser, request }) => {
+test('a seat holder waiting to redeploy sees the yield button only while someone watches, and the server answers it', async ({ browser, request }) => {
   const host = await browser.newContext();
   const fighters: Fighter[] = [];
   try {
@@ -109,11 +109,17 @@ test('a seat holder waiting to redeploy sees the yield button and the server ans
     await holder.locator('#deploy').click();
     await expect(holder.locator('#combat-hud')).toBeVisible({ timeout: 10000 });
     await expect(holder.locator('#yield')).toBeHidden();
-    for (const name of ['A', 'B', 'C', 'D']) fighters.push(await Fighter.join(request, room, name));
-    for (const fighter of fighters.slice(0, 3)) await fighter.deploy();
+    for (const name of ['A', 'B', 'C']) fighters.push(await Fighter.join(request, room, name));
+    for (const fighter of fighters) await fighter.deploy();
     wire.change = data => ({ ...data, players: data.players.map(player => player.id === data.you ? { ...player, state: 'waiting', actions: [] } : player) });
     await expect(holder.locator('#deploy-panel')).toBeVisible();
     await expect(holder.locator('#deploy-kicker')).toHaveText('REINFORCEMENT');
+    // 자리 없는 사람이 아무도 없으면 받을 사람이 없어 양보 버튼을 보이지 않는다. 캠프 선택 옆에 쓸 일 없는 버튼을 두지 않는다(PR #53 리뷰 nit 1).
+    await expect(holder.locator('#camp')).toBeVisible();
+    await expect(holder.locator('#yield')).toBeHidden();
+    await expect(holder.locator('#deploy-description')).not.toContainText('양보');
+    // 다섯째(D)가 들어와 구경하면 보인다.
+    fighters.push(await Fighter.join(request, room, 'D'));
     await expect(holder.locator('#yield')).toBeVisible();
     // 구경하는 사람(D)이 있으니 양보할 수 있다고 알린다.
     await expect(holder.locator('#deploy-description')).toContainText('구경하는 대원에게 자리를 양보할 수도 있습니다');
