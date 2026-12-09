@@ -466,6 +466,9 @@ let toastTimer = 0;
 const toastLines: { text: string; until: number }[] = [];
 // 투입 요청을 보내고 서버의 답(투입 중 상태나 오류 안내)을 기다리는 중이다. 그동안 투입 버튼을 막아 두 번 보내지 않는다.
 let deployRequested = false;
+// 자리 양보를 보내고 답(내 자리가 0이 된 스냅샷이나 오류)을 기다리는 중이다. 그동안 버튼을 숨겨 둘째 누름이 나가지 않게 한다.
+// 더블클릭하면 첫 누름으로 양보가 됐는데 둘째 누름이 거절되어 실패 안내가 떴다(PR #53 2차 리뷰 3).
+let yieldRequested = false;
 const keys = new Set<string>();
 let mouse = { x: 0, y: 0, known: false };
 // 다시 눌러야 하는 키(staleKeys)는 누르고 있어도 누르고 있는 것으로 치지 않는다. 같은 슬롯의 다른 입력을
@@ -1041,7 +1044,7 @@ function connect() {
     if (socket !== ws) return;
     const message = JSON.parse(event.data);
     if (message.type === 'pong') { ping = Math.round(performance.now() - message.sent); return; }
-    if (message.type === 'error') { deployRequested = false; toast(message.message); updateUi(); return; }
+    if (message.type === 'error') { deployRequested = false; yieldRequested = false; toast(message.message); updateUi(); return; }
     // 서버가 제보를 이 방의 기록에 남겼다. 방 코드와 틱을 알려 주면 그 순간을 그대로 다시 돌려 볼 수 있다.
     // 내용을 적을 입력란을 연다. 싸우는 중일 수 있으므로 키보드를 빼앗지 않도록 입력란으로 커서를 옮기지는 않는다.
     if (message.type === 'reported') {
@@ -1090,7 +1093,11 @@ function connect() {
     // 다시 붙었다. 서버의 재접속 유예도 다시 처음부터다.
     lostAt = undefined;
     if (me()?.state !== 'waiting') deployRequested = false;
-    if (wasWatching && snapshot.phase !== 'ended' && me()?.seat === 0 && snapshot.players.filter(member => member.seat > 0).length < snapshot.seats) {
+    if (me()?.state !== 'waiting' || me()?.seat === 0) yieldRequested = false;
+    // 서버 안내가 이미 "구경 중인 대원이 투입할 수 있습니다"를 알렸으면(양보, 나간 사람의 자리) 같은 일을 한 줄 더 띄우지 않는다. 알림은 세 줄까지다.
+    // 서버 안내가 덧붙이지 않는 때(재접속 유예가 끝나 몸이 빠짐)에만 화면이 알린다(PR #53 2차 리뷰 4).
+    const toldSeat = snapshot.notices.some(notice => notice.id > lastNotice && notice.text.includes('구경 중인 대원이 투입할 수 있습니다'));
+    if (wasWatching && !toldSeat && snapshot.phase !== 'ended' && me()?.seat === 0 && snapshot.players.filter(member => member.seat > 0).length < snapshot.seats) {
       toast('투입 자리가 났습니다 · 먼저 투입하는 대원이 자리를 갖습니다', false);
     }
     // 서랍을 연 채 쓰러지거나 작전이 끝나면 서랍을 닫는다. 서랍이 투입 버튼이나 다음 작전 버튼을 덮으면 플레이어가 알아채기 어렵다.
@@ -1117,6 +1124,7 @@ function connect() {
   ws.addEventListener('close', event => {
     if (socket !== ws || !guest) return;
     deployRequested = false;
+    yieldRequested = false;
     clearInput();
     // 기다리던 누름은 서버에 닿아 시작했을 수도 있어 소리 없이 버린다(PR #42 리뷰, f6aa71e).
     queuedPresses.length = 0;
@@ -1205,6 +1213,7 @@ function leave() {
   guest = undefined; snapshot = undefined; lastNotice = 0; sequence = 0; pressSequence.fill(-1);
   // 투입 답을 기다리던 표시도 되돌린다. 옛 연결의 처리기는 나간 뒤에는 돌지 않으므로, 여기서 되돌리지 않으면 다음 작전의 투입 버튼이 잠긴다.
   deployRequested = false;
+  yieldRequested = false;
   closeReportNote();
   sessionStorage.removeItem('argus-guest');
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
@@ -1429,7 +1438,7 @@ function updateUi() {
     // 자리 없는 사람(구경하는 사람)이 없으면 받을 사람이 없으므로 버튼을 보이지 않는다. 둘이 하는 작전이나 훈련장에서 캠프 선택 옆에 쓸 일 없는
     // 버튼이 서 있으면 잘못 누르기 쉽다(PR #53 리뷰 nit 1). 서버는 구경하는 사람이 없어도 받는다(서드파티 클라이언트, 곧 들어올 사람).
     const watched = s.players.some(member => member.seat === 0);
-    const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested && watched;
+    const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested && !yieldRequested && watched;
     $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : watching ? 'SPECTATING' : p.hasDeployed && p.seat > 0 ? 'REINFORCEMENT' : 'READY TO DEPLOY';
     $('deploy-title').textContent = preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : watching ? '투입 자리가 모두 찼습니다' : p.hasDeployed && p.seat > 0 ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요';
     $('deploy-description').textContent = preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.'
@@ -1637,7 +1646,10 @@ $('deploy').addEventListener('click', () => {
 });
 // 쓰러져 다시 투입을 기다리는 동안 투입 자리를 내놓는다(이슈 #47). 받을 사람을 고르지 않는다. 구경하던 사람 가운데 먼저 투입하는 사람이 갖고,
 // 아무도 갖지 않았으면 내가 다시 투입해 되찾는다. 판정은 서버가 한다(살아 있거나 투입 중이면 거절하고 error로 답한다).
-$('yield').addEventListener('click', () => { send({ type: 'yield' }); });
+$('yield').addEventListener('click', () => {
+  if (yieldRequested) return;
+  if (send({ type: 'yield' })) { yieldRequested = true; updateUi(); }
+});
 // 작전에서 나간다. 진행 중인 작전이면 나간 대원의 참가 정보를 남겨, 같은 작전에 다시 들어갈 때 그 몸으로 돌아가게 한다(leftGuest).
 // 훈련 방은 남기지 않는다(로비의 훈련 버튼은 늘 새 훈련 방을 만든다). 끝난 작전에는 다시 들어갈 수 없다.
 $('leave').addEventListener('click', () => {
