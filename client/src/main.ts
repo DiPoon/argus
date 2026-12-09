@@ -1319,12 +1319,15 @@ function updateUi() {
     // 자리 없이 구경하는 중이다(자리가 모두 참). 투입 버튼을 막고 까닭을 적는다. 위치는 미리 골라 둘 수 있다(자리가 나면 바로 누르도록).
     const watching = p.seat === 0 && seats.full;
     // 쓰러져 다시 투입을 기다리는 동안 자리를 내놓을 수 있다. 투입 중(5초를 세는 중)이나 투입을 보낸 뒤에는 내놓지 못한다.
-    const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested;
+    // 자리 없는 사람(구경하는 사람)이 없으면 받을 사람이 없으므로 버튼을 보이지 않는다. 둘이 하는 작전이나 훈련장에서 캠프 선택 옆에 쓸 일 없는
+    // 버튼이 서 있으면 잘못 누르기 쉽다(PR #53 리뷰 nit 1). 서버는 구경하는 사람이 없어도 받는다(서드파티 클라이언트, 곧 들어올 사람).
+    const watched = s.players.some(member => member.seat === 0);
+    const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested && watched;
     $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : watching ? 'SPECTATING' : p.hasDeployed && p.seat > 0 ? 'REINFORCEMENT' : 'READY TO DEPLOY';
     $('deploy-title').textContent = preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : watching ? '투입 자리가 모두 찼습니다' : p.hasDeployed && p.seat > 0 ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요';
     $('deploy-description').textContent = preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.'
       : watching ? `분대가 본 것을 함께 봅니다. 자리를 가진 대원이 쓰러져 자리를 양보하거나 작전에서 나가면 먼저 투입하는 사람이 그 자리를 갖습니다.`
-      : canYield && s.players.some(member => member.seat === 0) ? `분대가 본 곳의 빈 지면을 ${pick}. 구경하는 대원에게 자리를 양보할 수도 있습니다.`
+      : canYield ? `분대가 본 곳의 빈 지면을 ${pick}. 구경하는 대원에게 자리를 양보할 수도 있습니다.`
       : `분대가 본 곳의 빈 지면을 ${pick}. 지금 보이지 않는 곳의 안전은 보장되지 않습니다.`;
     $<HTMLButtonElement>('camp').disabled = preparing;
     $('yield').hidden = !canYield;
