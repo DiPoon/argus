@@ -40,9 +40,11 @@ internal static class LifecycleTests
         tests.Add(new TestCase("Two identical notices on the same tick keep distinct ids that keep growing", NoticeIds));
         tests.Add(new TestCase("A slot that never connects is released quickly while a dropped member keeps the long grace", FirstConnectGrace));
         tests.Add(new TestCase("A long session keeps its room for the full retention time after the last disconnect", RoomRetention));
+        tests.Add(new TestCase("Detaching the same connection twice keeps the first disconnect time", DetachOnce));
         tests.Add(new TestCase("A room with nobody left is released soon instead of holding a slot for fifteen minutes", EmptyRoomExpiry));
         tests.Add(new TestCase("One address cannot hold more than a few rooms at once", RoomsPerAddress));
         tests.Add(new TestCase("A full server refuses new rooms before generating their maps", ServerFull));
+        tests.Add(new TestCase("A room limit raised by the setting holds more rooms and still refuses past it", RaisedRoomLimit));
         tests.Add(new TestCase("Rooms whose maps are still being generated count toward the room limits", PendingRooms));
         tests.Add(new TestCase("A room that fails while generating its map gives its reserved slot back", FailedCreation));
         tests.Add(new TestCase("Room creation and joining report why they failed so the HTTP layer can answer accurately", EntryFailures));
@@ -1209,6 +1211,48 @@ internal static class LifecycleTests
         Check(room.Expired(DateTime.UtcNow + TimeSpan.FromMinutes(16)));
     }
 
+    // 클라이언트가 닫으면 서버는 닫기를 마치기 전에 대원을 떼고, 연결을 정리할 때 한 번 더 뗀다(Program.HandleWebSocket, PR #48 리뷰 4).
+    // 두 번째가 끊긴 시각을 늦춰 적으면 재접속 유예가 그만큼 늘고 기록에 연결 해제가 두 줄 남는다. 교체된 옛 연결은 새 연결을 떼지 않는다.
+    private static void DetachOnce()
+    {
+        using RoomHost host = NewHost();
+        Guest guest = host.Create(new EntryRequest("pilot"))!;
+        (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+        host.Detach(room, player, peer);
+        long? first;
+        lock (room.Gate)
+        {
+            first = player.DisconnectedTick;
+        }
+        Check(first.HasValue, "뗀 대원이 끊긴 것으로 적히지 않았습니다");
+        host.StepRoom(room.Match.Code, room, 30, false);
+        host.Detach(room, player, peer);
+        DateTime visited;
+        lock (room.Gate)
+        {
+            Equal(player.DisconnectedTick, first);
+            Check(!player.Connected, "두 번 뗀 대원이 접속한 것으로 남았습니다");
+            visited = room.LastVisit;
+        }
+
+        // 새 탭이 이어받은 뒤 옛 연결을 정리해도 새 연결은 그대로다.
+        (Room again, Player same, Peer fresh) = host.Attach(guest.Room, guest.Token)!.Value;
+        Peer newest = host.Attach(guest.Room, guest.Token)!.Value.Peer;
+        host.Detach(again, same, fresh);
+        lock (room.Gate)
+        {
+            Check(same.Connected, "교체된 옛 연결을 정리하다 새 연결의 대원을 뗐습니다");
+            Check(room.Peers[same.Id] == newest, "교체된 옛 연결을 정리하다 새 연결을 지웠습니다");
+        }
+        host.Detach(again, same, newest);
+        host.Detach(again, same, newest);
+        lock (room.Gate)
+        {
+            Check(!same.Connected, "새 연결을 떼지 못했습니다");
+            Check(room.LastVisit >= visited, "연결 해제 시각이 뒤로 갔습니다");
+        }
+    }
+
     private static void EmptyRoomExpiry()
     {
         // HTTP로 방을 만들고 참가만 한 뒤 한 번도 접속하지 않은 방이다.
@@ -1265,12 +1309,30 @@ internal static class LifecycleTests
         }
     }
 
+    // 브라우저 검사의 서버만 방 수 상한을 올린다(설정 Argus:Limits:MaxRooms). 올린 상한까지 받고, 그 너머는 거절한다.
+    // 검사는 방을 계속 만들고 모두 끊긴 방이 재접속 유예 동안 남아, 운영의 상한(32)으로는 CI의 브라우저 검사가 503을 받았다(PR #48 10차 반영).
+    private static void RaisedRoomLimit()
+    {
+        TestSeeds seeds = new TestSeeds();
+        int limit = RoomHost.DefaultMaxRooms + 4;
+        using RoomHost host = NewHost(null, false, seeds.Next, limit);
+        for (int i = 0; i < limit; i++)
+        {
+            Check(host.Create(new EntryRequest("pilot")) != null, $"올린 상한 안의 {i + 1}번째 방을 만들지 못했습니다");
+        }
+        EntryFailure failure;
+        Check(host.Create(new EntryRequest("late"), null, out failure) == null, "올린 상한보다 많은 방을 만들었습니다");
+        Equal(failure, EntryFailure.ServerFull);
+        Equal(seeds.Issued, limit);
+        Throws<ArgumentOutOfRangeException>(() => NewHost(null, false, null, 0));
+    }
+
     private static void ServerFull()
     {
         TestSeeds seeds = new TestSeeds();
         using RoomHost host = NewHost(null, false, seeds.Next);
         // 주소별 상한에서 뺀 접속(주소 null)으로 서버의 방을 상한까지 채운다.
-        for (int i = 0; i < RoomHost.MaxRooms; i++)
+        for (int i = 0; i < RoomHost.DefaultMaxRooms; i++)
         {
             Check(host.Create(new EntryRequest("pilot")) != null, $"{i + 1}번째 방을 만들지 못했습니다");
         }
@@ -1278,7 +1340,7 @@ internal static class LifecycleTests
         Check(host.Create(new EntryRequest("late"), null, out failure) == null, "서버의 방 상한보다 많은 방을 만들었습니다");
         Equal(failure, EntryFailure.ServerFull);
         // 거절한 요청은 맵을 만들기 전에 걸렀다. 맵을 만들 때 쓰는 시드를 받지 않았다.
-        Equal(seeds.Issued, RoomHost.MaxRooms);
+        Equal(seeds.Issued, RoomHost.DefaultMaxRooms);
     }
 
     // 시드를 내주면서 같은 RoomHost로 방을 한 번 더 만든다. RoomHost는 자리를 예약한 뒤 맵을 만들기 직전에 시드를 받으므로,
@@ -1336,7 +1398,7 @@ internal static class LifecycleTests
         Equal(seeds.Issued, RoomHost.MaxRoomsPerAddress);
 
         // 서버 전체의 상한도 같다. 주소별 상한에서 뺀 접속으로 방을 하나 덜 채운 뒤, 마지막 방을 만드는 동안 하나 더 들어온다.
-        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.MaxRooms - 1; i++)
+        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.DefaultMaxRooms - 1; i++)
         {
             Check(host.Create(new EntryRequest("b")) != null, $"{i + 1}번째 방을 만들지 못했습니다");
         }
@@ -1345,7 +1407,7 @@ internal static class LifecycleTests
         Check(host.Create(new EntryRequest("b")) != null, "서버의 마지막 자리에 방을 만들지 못했습니다");
         Check(seeds.Nested == null, "맵을 만들고 있는 방을 세지 않아 서버의 방이 상한을 넘었습니다");
         Equal(seeds.NestedFailure, EntryFailure.ServerFull);
-        Equal(seeds.Issued, RoomHost.MaxRooms);
+        Equal(seeds.Issued, RoomHost.DefaultMaxRooms);
     }
 
     // 시드를 내줄 때 한 번 예외를 낸다. 맵이나 Match를 만들다 실패한 경우와 같다.
@@ -1390,7 +1452,7 @@ internal static class LifecycleTests
             Check(host.Create(new EntryRequest("a"), address, out made) != null, $"실패한 요청의 예약이 남아 이 주소의 {i + 1}번째 방을 만들지 못했습니다");
         }
         // 서버 전체의 예약도 돌려놓았으므로 남은 자리를 모두 채울 수 있고, 그다음에야 가득 찬다.
-        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.MaxRooms; i++)
+        for (int i = RoomHost.MaxRoomsPerAddress; i < RoomHost.DefaultMaxRooms; i++)
         {
             Check(host.Create(new EntryRequest("b")) != null, $"실패한 요청의 예약이 남아 {i + 1}번째 방을 만들지 못했습니다");
         }
@@ -1455,6 +1517,29 @@ internal static class LifecycleTests
         MissionLayout restored = LayoutRecord.From(quietRoom.Match.Layout).ToLayout();
         Equal(restored.InitialEnemySpots.Count, 0);
         allowing.Detach(quietRoom, quietPlayer, quietPeer);
+
+        // 짧은 방도 서버 설정이 허락할 때만 고를 수 있다. 같은 맵에 적도 시설도 없고 탈출 지점이 캠프라, 캠프에 착지하고 1초면
+        // 작전이 끝난다. 결과 화면과 분대의 다음 작전을 실제 서버로 보는 브라우저 검사가 쓴다(이슈 #46).
+        Check(host.Create(new EntryRequest("pilot", null, EntryRequest.BriefLayout), null, out failure) == null);
+        Equal(failure, EntryFailure.LayoutUnavailable);
+        Guest shortRun = allowing.Create(new EntryRequest("pilot", null, EntryRequest.BriefLayout))!;
+        (Room briefRoom, Player briefPlayer, Peer briefPeer) = allowing.Attach(shortRun.Room, shortRun.Token)!.Value;
+        Equal(briefRoom.Match.Layout.Columns, reference.Columns);
+        Equal(briefRoom.Match.Layout.Facilities.Count, 0);
+        Equal(briefRoom.Match.Layout.Extraction, reference.Camp);
+        Equal(briefRoom.Match.Enemies.Count, 0);
+        Check(briefRoom.Match.Deploy(briefPlayer, reference.Camp.X.ToDouble(), reference.Camp.Y.ToDouble()));
+        // 착지(5초) 전에는 작전이 시작하지도 끝나지도 않는다. 착지하고 확보 1초가 지나면 성공으로 끝난다.
+        Advance(briefRoom.Match, briefRoom.Match.Rules.DeploySeconds - 0.5);
+        Equal(briefRoom.Match.Phase, "staging");
+        Advance(briefRoom.Match, 2);
+        Equal(briefRoom.Match.Phase, "ended");
+        Equal(briefRoom.Match.Result, "success");
+        Equal(briefRoom.Match.Enemies.Count, 0);
+        MissionLayout briefRestored = LayoutRecord.From(briefRoom.Match.Layout).ToLayout();
+        Equal(briefRestored.Facilities.Count, 0);
+        Equal(briefRestored.Extraction, reference.Camp);
+        allowing.Detach(briefRoom, briefPlayer, briefPeer);
     }
 
     private static void EntryFailures()

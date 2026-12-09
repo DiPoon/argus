@@ -96,4 +96,8 @@ export function applyWallChanges(walls: string, changes: readonly number[]): str
   return btoa(binary);
 }
 export interface Guest { room: string; id: string; token: string }
+// 분대 상태의 답(POST /api/squads/status, 이슈 #46)이다. 진행 중인 작전이 없으면 operation이 null이다.
+// players는 방에 든 대원(연결이 끊겨 복구를 기다리는 대원 포함), present는 지금 방에 있는 대원, fighting은 그 가운데 살아 있거나 투입 중인 대원이다.
+export interface SquadOperation { room: string; players: number; present: number; fighting: number; maxPlayers: number; phase: 'staging' | 'active'; elapsed: number }
+export interface SquadStatus { operation: SquadOperation | null }
 export interface Control { x: number; y: number; aim: number }

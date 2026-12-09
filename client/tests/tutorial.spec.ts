@@ -170,7 +170,8 @@ test('skipping the welcome shows the lobby for good, and the lobby can start the
   await page.locator('#leave').click();
   await expect(page.locator('#lobby')).toBeVisible();
   wire.holding = true;
-  const normal = page.waitForRequest(request => request.url().endsWith('/api/rooms') && request.method() === 'POST');
+  // 로비의 새 작전은 분대의 작전이다(이슈 #46). 훈련 방은 분대의 작전이 아니라 분대는 이때 처음 생긴다.
+  const normal = page.waitForRequest(request => request.url().endsWith('/api/squads/enter') && request.method() === 'POST');
   await page.locator('#create').click();
   expect((await normal).postDataJSON().layout).toBeUndefined();
   await expect(page.locator('#operation')).toBeVisible();

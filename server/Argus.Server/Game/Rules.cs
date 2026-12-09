@@ -33,6 +33,7 @@ public sealed class Rules
     public static readonly Fixed PlayerRadius = Fixed.FromInt(13);
     public double DeploySeconds { get; init; } = 5;
     public double ExtractionSeconds { get; init; } = 20;
+    // 클라이언트(main.ts의 leftUsableMilliseconds)가 나왔던 대원으로 돌아갈 수 있는 시간을 이보다 10초 짧게 따라 쓴다. 바꾸면 함께 고친다.
     public double ReconnectSeconds { get; init; } = 120;
     // HTTP 참가 후 첫 접속까지 기다리는 시간이다. 연결이 끊긴 대원의 복구 유예와 별개다.
     public double FirstConnectSeconds { get; init; } = 15;
