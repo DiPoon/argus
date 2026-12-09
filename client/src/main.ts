@@ -233,7 +233,12 @@ function showKeys() {
 keySettings.onChange = showKeys;
 keySettings.onOpen = () => clearInput();
 keySettings.onClose = () => { if (guest && document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
-if (!touchMode) $('key-settings').addEventListener('click', () => keySettings.open());
+if (!touchMode) {
+  $('key-settings').addEventListener('click', () => keySettings.open());
+  // 로비에서 "닫기"를 누른 Enter를 쥐고 있으면, 닫히며 이 버튼으로 돌아온 포커스에 자동 반복이 와서 설정 화면이 다시 열렸다(PR #45 열째 리뷰 1).
+  // Enter만 막는다. 모두 막으면 누르고 있는 Tab이 이 버튼에서 멈춘다(아홉째 리뷰 1과 같다).
+  $('key-settings').addEventListener('keydown', event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); });
+}
 
 // 게임 소리다(이슈 #35). 무엇을 울릴지는 스냅샷으로 정하고(cues.ts, connect의 스냅샷 처리), 내가 누른 기술의 확인음은 서버가 쉬고 있을 때만 누른
 // 순간에 내고 그 밖에는 서버가 알린 그 누름의 결과로 낸다(pressSound·settleQueuedPresses).
