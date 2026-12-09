@@ -88,6 +88,11 @@ test('a fifth person watches a room of four fighters and cannot deploy, and a fi
     await expect.poll(() => sixth.errors).toEqual(['seats']);
     expect(sixth.me()?.state).toBe('waiting');
     expect(sixth.me()?.seat).toBe(0);
+    // 자리가 없는 사람의 양보는 아무 일도 하지 않고 오류도 보내지 않는다(이미 양보한 사람의 둘째 누름과 같다, PR #53 2차 리뷰 3).
+    // 뒤에 보낸 투입의 거절이 오기 전에 양보의 오류가 오지 않았으면 오지 않은 것이다(같은 제어 통로로 차례대로 온다).
+    sixth.send({ type: 'yield' });
+    sixth.send({ type: 'deploy', ...sixth.camp });
+    await expect.poll(() => sixth.errors).toEqual(['seats', 'seats']);
     await expect(watcher.locator('#team-count')).toHaveText('4 / 4 · 구경 2');
   } finally {
     for (const fighter of fighters) fighter.close();
@@ -103,6 +108,16 @@ test('a seat holder waiting to redeploy sees the yield button only while someone
     // 내 상태만 "쓰러져 기다림"으로 바꿔 그 화면을 띄운다. 서버는 여전히 살아 있는 대원으로 알아 내놓기를 까닭과 함께 거절한다.
     // 쓰러진 대원의 내놓기를 서버가 받는 것과 그 뒤의 자리는 SeatTests가 본다.
     const holder = await host.newPage();
+    // 보낸 yield를 센다(더블클릭해도 한 번만 나가는지).
+    await holder.addInitScript(() => {
+      const sent = { yields: 0 };
+      Object.assign(window, { sent });
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        if (typeof data === 'string' && data.includes('"yield"')) sent.yields++;
+        return send.call(this, data);
+      };
+    });
     const wire = await relay(holder);
     const room = await openRoom(holder, 'Holder');
     await holder.getByRole('button', { name: '캠프 선택' }).click();
@@ -123,8 +138,12 @@ test('a seat holder waiting to redeploy sees the yield button only while someone
     await expect(holder.locator('#yield')).toBeVisible();
     // 구경하는 사람(D)이 있으니 양보할 수 있다고 알린다.
     await expect(holder.locator('#deploy-description')).toContainText('구경하는 대원에게 자리를 양보할 수도 있습니다');
-    await holder.locator('#yield').click();
+    // 더블클릭해도 양보는 한 번만 나간다. 답을 기다리는 동안 버튼을 숨긴다(PR #53 2차 리뷰 3). 서버는 아직 살아 있는 대원으로 알아 까닭과 함께 거절한다.
+    await holder.locator('#yield').dblclick();
     await expect(holder.locator('#toast')).toContainText('쓰러져 투입을 기다리는 동안에만 자리를 내놓을 수 있습니다.');
+    expect(await holder.evaluate(() => (window as unknown as { sent: { yields: number } }).sent.yields)).toBe(1);
+    // 거절되면 버튼이 돌아온다.
+    await expect(holder.locator('#yield')).toBeVisible();
     // 투입 중(5초를 세는 중)에는 내놓지 못하므로 양보 버튼을 숨긴다.
     wire.change = data => ({ ...data, players: data.players.map(player => player.id === data.you ? { ...player, state: 'deploying', deploy: 3, actions: [] } : player) });
     await expect(holder.locator('#deploy-kicker')).toHaveText('DEPLOYMENT IN PROGRESS');
@@ -157,6 +176,33 @@ test('a spectator is told when a seat frees, and a second presser for the same s
     await expect(watcher.locator('#toast')).toContainText('투입 자리가 모두 찼습니다. 자리가 나면 투입할 수 있습니다.');
     await expect(watcher.locator('#deploy')).toBeEnabled();
     expect(fighters[0].me()?.seat).toBe(1);
+  } finally {
+    for (const fighter of fighters) fighter.close();
+    await host.close();
+  }
+});
+
+test('a seat freed with the server notice telling spectators to deploy does not add a second notice of the same thing', async ({ browser, request }) => {
+  const host = await browser.newContext();
+  const fighters: Fighter[] = [];
+  try {
+    const watcher = await host.newPage();
+    const wire = await relay(watcher);
+    const room = await openRoom(watcher, 'Watcher');
+    for (const name of ['A', 'B', 'C', 'D']) fighters.push(await Fighter.join(request, room, name));
+    for (const fighter of fighters) await fighter.deploy();
+    await expect(watcher.locator('#deploy-title')).toHaveText('투입 자리가 모두 찼습니다');
+    // 한 자리가 나면서 같은 스냅샷에 서버 안내("○○ 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다")가 온 것처럼 바꾼다.
+    // 화면은 그 안내만 띄우고 "투입 자리가 났습니다"를 한 줄 더 띄우지 않는다(PR #53 2차 리뷰 4).
+    const freed = fighters[0].id;
+    wire.change = data => ({
+      ...data,
+      players: data.players.map(player => player.id === freed ? { ...player, seat: 0, state: 'waiting' } : player),
+      notices: [...data.notices, { id: 100000, at: data.now, text: 'A 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다' }],
+    });
+    await expect(watcher.locator('#toast')).toContainText('A 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다');
+    await expect(watcher.locator('#deploy-kicker')).toHaveText('READY TO DEPLOY');
+    expect(await watcher.locator('#toast').textContent()).not.toContain('투입 자리가 났습니다');
   } finally {
     for (const fighter of fighters) fighter.close();
     await host.close();

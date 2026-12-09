@@ -16,6 +16,8 @@ internal static class SeatTests
         tests.Add(new TestCase("A yielded seat nobody took can be taken back by the one who yielded it", YieldTakenBack));
         tests.Add(new TestCase("A seat holder who leaves frees the seat once the body is waiting but stays to come back as a spectator, and only the first of two spectators gets it", LeftSeat));
         tests.Add(new TestCase("Someone joining a room with free seats deploys at once", FreeSeats));
+        tests.Add(new TestCase("A leave that reaches a member still connected does not take the seat when that member falls", StrayLeave));
+        tests.Add(new TestCase("Leaving an ended operation frees no seat and says nothing about deploying", LeaveEnded));
         tests.Add(new TestCase("The operation fails when the last fighter falls however many people watch", WipeWithSpectators));
         tests.Add(new TestCase("A room takes eight people and refuses the ninth as full, also through the squad address", RoomFull));
         tests.Add(new TestCase("A member who left while fighting and goes back keeps the seat", ReturnKeepsSeat));
@@ -199,8 +201,9 @@ internal static class SeatTests
         Player[] fighters = FourFighters(match);
         Player first = Person(match, "first");
         Player second = Person(match, "second");
-        // 살아서 싸우는 사람이 나가면 몸은 재접속 유예 동안 남고 자리도 그대로다.
+        // 살아서 싸우는 사람이 나가면(나가기를 알리고 연결을 닫음) 몸은 재접속 유예 동안 남고 자리도 그대로다.
         match.Leave(fighters[0]);
+        match.Disconnect(fighters[0]);
         Advance(match, 0.1);
         Check(match.Players.Contains(fighters[0]), "싸우던 몸이 나가자마자 빠졌습니다");
         Equal(fighters[0].Seat, 1);
@@ -233,6 +236,7 @@ internal static class SeatTests
         // 쓰러져 기다리던 사람이 나가면 다음 틱에 자리가 빈다.
         match.Hurt(fighters[1], 1000);
         match.Leave(fighters[1]);
+        match.Disconnect(fighters[1]);
         Advance(match, 0.1);
         Equal(fighters[1].Seat, 0);
         DeployAtCamp(match, second);
@@ -244,6 +248,50 @@ internal static class SeatTests
         match.Return(fighters[1]);
         DeployAtCamp(match, fighters[1]);
         Equal(fighters[1].Seat, 2);
+    }
+
+    // 같은 토큰을 쥔 다른 탭이나 늦게 닿은 HTTP 나가기가 싸우는 대원에게 나간 표시를 남겨도, 그 대원이 접속해 있는 동안은 쓰러져도 자리를 잃지 않는다.
+    // 잃었을 때는 쓰러질 때마다 자리가 빠지고 구경하던 사람이 가져가 싸우던 사람이 구경으로 밀렸다(PR #53 2차 리뷰 1).
+    private static void StrayLeave()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Player watcher = Person(match, "watcher");
+        match.Leave(fighters[0]);
+        match.Hurt(fighters[0], 1000);
+        Advance(match, 0.1);
+        Equal(fighters[0].Seat, 1);
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, watcher, out refusal), "접속해 싸우던 사람의 자리로 구경하던 사람이 투입했습니다");
+        for (int i = 0; i < match.Notices.Count; i++)
+        {
+            Check(!match.Notices[i].Text.StartsWith("f0 작전에서 나감"), "접속해 있는 사람을 나갔다고 알렸습니다");
+        }
+        // 그 사람이 정말 떠나 연결이 끊기면 그때 자리가 빈다.
+        match.Disconnect(fighters[0]);
+        Advance(match, 0.1);
+        Equal(fighters[0].Seat, 0);
+    }
+
+    // 끝난 작전에서는 나가도 자리를 비우지 않고 투입하라고 알리지 않는다. 끝난 작전에는 투입할 수 없다(PR #53 2차 리뷰 2).
+    private static void LeaveEnded()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Person(match, "watcher");
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            match.Hurt(fighters[i], 1000);
+        }
+        Advance(match, 0.1);
+        Equal(match.Phase, "ended");
+        // 안내는 최근 여섯까지만 남으므로 수가 아니라 마지막 안내의 순번으로 본다.
+        int last = match.Notices[match.Notices.Count - 1].Id;
+        match.Leave(fighters[0]);
+        match.Disconnect(fighters[0]);
+        Advance(match, 0.1);
+        Equal(fighters[0].Seat, 1);
+        Equal(match.Notices[match.Notices.Count - 1].Id, last);
     }
 
     private static void FreeSeats()
