@@ -405,8 +405,22 @@ public sealed partial class Match
             return false;
         }
         player.Seat = 0;
-        Note($"{player.Name} 투입 자리 양보 · 구경 중인 대원이 투입할 수 있습니다");
+        Note(SeatFreedNotice($"{player.Name} 투입 자리 양보", player));
         return true;
+    }
+
+    // 자리가 빈 안내다. 그 자리를 비운 사람 말고 자리 없는 사람이 있을 때만 투입할 수 있다고 덧붙인다. 없을 때 덧붙이면 둘이 하는 작전이나
+    // 혼자 하는 훈련장에서 없는 구경꾼을 부르는 안내가 뜬다(PR #53 리뷰 nit 1).
+    private string SeatFreedNotice(string text, Player freed)
+    {
+        for (int i = 0; i < Players.Count; i++)
+        {
+            if (Players[i] != freed && Players[i].Seat == 0)
+            {
+                return text + " · 구경 중인 대원이 투입할 수 있습니다";
+            }
+        }
+        return text;
     }
 
     // 대원이 "작전에서 나가기"로 나왔다. 투입을 기다리는 몸이면 다음 틱에 자리가 빈다(RemoveExpiredObjects). 살아서 싸우는 몸과 투입 중인 몸은
@@ -751,7 +765,7 @@ public sealed partial class Match
             if (player.Left && player.State == "waiting" && player.Seat > 0)
             {
                 player.Seat = 0;
-                Note($"{player.Name} 작전에서 나감 · 구경 중인 대원이 투입할 수 있습니다");
+                Note(SeatFreedNotice($"{player.Name} 작전에서 나감", player));
             }
             if (!player.DisconnectedTick.HasValue)
             {
