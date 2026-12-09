@@ -67,9 +67,9 @@ function snapshot(): Snapshot {
   walls[10 * 40 + 10] = 1;
   walls[10 * 40 + 12] = 2;
   for (let y = 0; y < 30; y++) for (let x = 30; x < 40; x++) walls[y * 40 + x] = 3;
-  const player = (id: string, x: number, y: number, state: 'alive' | 'waiting') => ({
+  const player = (id: string, x: number, y: number, state: 'alive' | 'waiting', seat: number) => ({
     id, name: id, x, y, rawX: x * 4096, rawY: y * 4096, slots: ['strike', 'parry', 'grab', 'strike'] as Snapshot['players'][number]['slots'],
-    state, connected: true, hasDeployed: true, aim: 0, hp: 6, maxHp: 6, mana: 12, maxMana: 24, busy: 0, actions: [], deploy: 0,
+    state, seat, connected: true, hasDeployed: true, aim: 0, hp: 6, maxHp: 6, mana: 12, maxMana: 24, busy: 0, actions: [], deploy: 0,
     kills: 0, deaths: 0, ack: 0, landingX: x, landingY: y,
   });
   const enemy = (id: number, kind: 'grunt' | 'breaker', x: number, y: number, tiers: number[]) => ({
@@ -77,11 +77,11 @@ function snapshot(): Snapshot {
   });
   return {
     type: 'snapshot', version: 6, room: 'ROOM01', you: 'pilot', now: 10, elapsed: 5, phase: 'active', result: null,
-    walls: Buffer.from(walls).toString('base64'), mapRevision: 0,
+    walls: Buffer.from(walls).toString('base64'), mapRevision: 0, seats: 4,
     extraction: { x: 1080, y: 1130, progress: 0, duration: 20, unlocked: false },
     map: { width: 1920, height: 1440, cell: 48, columns: 40, rows: 30, campX: 300, campY: 730 },
     rules: { deploy: 5, speed: 180, playerRadius: 13, guardHalfAngle: Math.PI / 3, maxAuraSeconds: 1, skills: [] },
-    players: [player('pilot', 400, 730, 'alive'), player('mate', 1500, 300, 'alive'), player('waiting', 700, 250, 'waiting')],
+    players: [player('pilot', 400, 730, 'alive', 1), player('mate', 1500, 300, 'alive', 2), player('waiting', 700, 250, 'waiting', 0)],
     enemies: [enemy(901, 'grunt', 1000, 1000, [1, 1, 1]), enemy(902, 'breaker', 600, 1200, [2, 1, 1])],
     facilities: [{ id: 1, x: 900, y: 400, hp: 3, maxHp: 3 }, { id: 2, x: 1200, y: 820, hp: 0, maxHp: 3 }],
     supplies: [
@@ -137,7 +137,7 @@ test.describe('drawing', () => {
     expect(light(watched), `시야 안의 땅 ${watched}`).toBeGreaterThan(light(floor) + 30);
     expect(light(watched)).toBeLessThan(light(breakable));
     expect(alsoSeen, '시야 밖의 본 땅').toEqual(floor);
-    // 대원은 명단 차례의 대원 색이고, 대기 중인 대원은 그리지 않는다(메인 화면과 같다).
+    // 대원은 투입 자리 번호의 대원 색이고(이슈 #47), 대기 중인 대원은 그리지 않는다(메인 화면과 같다).
     const [me, mate, waiting] = await pixels(page, [[400, 730], [1500, 300], [700, 250]]);
     expect(me, '나').toEqual(rgba(team[0]));
     expect(mate, '동료').toEqual(rgba(team[1]));

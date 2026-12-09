@@ -911,7 +911,7 @@ internal static class SquadTests
         lock (bravo.Gate)
         {
             Equal(bravo.Match.Players.Count, Rules.MaxPlayers);
-            Check(!bravo.LeftPlayers.Contains(c.Id), "방 코드로 돌아간 대원을 아직 떠난 대원으로 셉니다");
+            Check(!bravo.Match.FindPlayer(c.Id)!.Left, "방 코드로 돌아간 대원을 아직 떠난 대원으로 셉니다");
         }
         // 그 방의 대원이 아닌 토큰은 보통 참가라 가득 참이다.
         Check(host.Join(c.Room, new EntryRequest("D", null, null, a.Token), out failure) == null, "다른 방의 토큰으로 가득 찬 방에 들어갔습니다");
@@ -1041,7 +1041,7 @@ internal static class SquadTests
         host.MarkLeft(again, aAgain, newPeer);
         lock (again.Gate)
         {
-            Check(again.LeftPlayers.Contains(a.Id), "새 연결의 나가기를 듣지 않았습니다");
+            Check(aAgain.Left, "새 연결의 나가기를 듣지 않았습니다");
         }
         host.Detach(again, aAgain, newPeer);
         host.Detach(room, aPlayer, oldPeer);

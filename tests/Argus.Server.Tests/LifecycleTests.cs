@@ -452,11 +452,12 @@ internal static class LifecycleTests
         Check(player.Connected);
         host.Attach(guest.Room, guest.Token);
         Check(third.Peer.Replaced);
-        for (int i = 0; i < 3; i++)
+        // 방에는 Rules.MaxPlayers(8)까지 든다. 투입 자리(넷)를 넘는 사람도 들어와 구경한다(이슈 #47). 그다음 사람은 들어오지 못한다.
+        for (int i = 1; i < Rules.MaxPlayers; i++)
         {
             Check(host.Join(guest.Room, new EntryRequest("ally")) != null);
         }
-        Check(host.Join(guest.Room, new EntryRequest("fifth")) == null);
+        Check(host.Join(guest.Room, new EntryRequest("ninth")) == null);
     }
 
     private static void Expiry()

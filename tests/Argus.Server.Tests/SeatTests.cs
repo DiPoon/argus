@@ -1,0 +1,441 @@
+using Argus.Server.Game;
+using Argus.Server.Networking;
+using static TestTools;
+
+// 구경과 투입 자리의 장면이다(이슈 #47, 2026-12-02·12-03 사용자 결정). 방에는 Rules.MaxPlayers까지 들고, 투입은 자리 Rules.Seats개를 가진
+// 사람만 한다. 자리는 먼저 투입한 사람이 갖고, 쓰러져 기다리는 동안 스스로 내놓을 때나 방에서 빠질 때만 빈다.
+// 적이 없는 손으로 만든 맵에서 한다. 적이 대원을 쳐 결과가 흔들리지 않게 하려는 것이다.
+internal static class SeatTests
+{
+    public static void Register(List<TestCase> tests)
+    {
+        tests.Add(new TestCase("A fifth person joins a room of four fighters, sees the shared view, and is refused deployment because the seats are full", Spectating));
+        tests.Add(new TestCase("A seat holder who falls keeps the seat and redeploys, and a spectator cannot take it", FallenKeepsSeat));
+        tests.Add(new TestCase("A fallen seat holder yields, a spectator deploys into that seat, and the yielder stays in the room to watch", Yield));
+        tests.Add(new TestCase("Fighters, deploying members, spectators and ended operations cannot yield a seat", CannotYield));
+        tests.Add(new TestCase("A yielded seat nobody took can be taken back by the one who yielded it", YieldTakenBack));
+        tests.Add(new TestCase("A seat holder who leaves frees the seat once the body is waiting but stays to come back as a spectator, and only the first of two spectators gets it", LeftSeat));
+        tests.Add(new TestCase("Someone joining a room with free seats deploys at once", FreeSeats));
+        tests.Add(new TestCase("The operation fails when the last fighter falls however many people watch", WipeWithSpectators));
+        tests.Add(new TestCase("A room takes eight people and refuses the ninth as full, also through the squad address", RoomFull));
+        tests.Add(new TestCase("A member who left while fighting and goes back keeps the seat", ReturnKeepsSeat));
+        tests.Add(new TestCase("Seats and leaving are in the state hash and replay the same from a recording", SeatsRecorded));
+        tests.Add(new TestCase("The squad status tells seat holders apart from the rest", SquadStatusSeats));
+    }
+
+    private const string Alpha = "Alpha1squad2secret3abcd";
+
+    private static Match NewRoom()
+    {
+        return new Match("SEAT01", new Rules { MaxEnemies = 0 }, 73);
+    }
+
+    private static Player Person(Match match, string name)
+    {
+        Player? player = match.Join(name, name);
+        Check(player != null, $"{name}이(가) 방에 들어오지 못했습니다");
+        player!.Connected = true;
+        return player;
+    }
+
+    private static bool DeployAtCamp(Match match, Player player, out DeployRefusal refusal)
+    {
+        return match.Deploy(player, match.Layout.Camp.X.ToDouble(), match.Layout.Camp.Y.ToDouble(), out refusal);
+    }
+
+    private static void DeployAtCamp(Match match, Player player)
+    {
+        DeployRefusal refusal;
+        bool accepted = DeployAtCamp(match, player, out refusal);
+        Check(accepted, $"{player.Name}의 투입을 거절했습니다: {refusal}");
+    }
+
+    private static void Land(Match match)
+    {
+        Advance(match, match.Rules.DeploySeconds + 0.1);
+    }
+
+    // 네 명이 투입해 싸우는 방이다.
+    private static Player[] FourFighters(Match match)
+    {
+        Player[] fighters = new Player[Rules.Seats];
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            fighters[i] = Person(match, "f" + i);
+            DeployAtCamp(match, fighters[i]);
+        }
+        Land(match);
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            Equal(fighters[i].State, "alive");
+            Equal(fighters[i].Seat, i + 1);
+        }
+        return fighters;
+    }
+
+    private static void Spectating()
+    {
+        Match match = NewRoom();
+        FourFighters(match);
+        Player fifth = Person(match, "fifth");
+        Equal(fifth.Seat, 0);
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, fifth, out refusal), "자리가 찬 방에서 다섯째의 투입을 받았습니다");
+        Equal(refusal, DeployRefusal.Seats);
+        Equal(fifth.State, "waiting");
+        Advance(match, 1);
+        Equal(fifth.State, "waiting");
+        // 구경하는 사람이 보는 것은 투입을 기다리는 대원과 같다. 공통 부분은 누가 받든 같고, 구경하는 사람은 새 시야를 주지 않는다.
+        PersonalSnapshot mine = Snapshot.CreatePersonal(match, fifth, -1, true);
+        Equal(mine.You, fifth.Id);
+        SnapshotMessage shared = Snapshot.CreateShared(match);
+        Equal(shared.Seats, Rules.Seats);
+        PlayerSnapshot? entry = null;
+        for (int i = 0; i < shared.Players.Count; i++)
+        {
+            if (shared.Players[i].Id == fifth.Id)
+            {
+                entry = shared.Players[i];
+            }
+        }
+        Check(entry != null, "구경하는 사람이 명단에 없습니다");
+        Equal(entry!.Seat, 0);
+        Match alone = NewRoom();
+        FourFighters(alone);
+        Advance(alone, 1);
+        Equal(Snapshot.CreateShared(alone).Sight.Count, shared.Sight.Count);
+    }
+
+    private static void FallenKeepsSeat()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Player watcher = Person(match, "watcher");
+        match.Hurt(fighters[1], 1000);
+        Equal(fighters[1].State, "waiting");
+        Equal(fighters[1].Seat, 2);
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, watcher, out refusal), "쓰러진 사람의 자리로 구경하던 사람이 투입했습니다");
+        Equal(refusal, DeployRefusal.Seats);
+        DeployAtCamp(match, fighters[1]);
+        Land(match);
+        Equal(fighters[1].State, "alive");
+        Equal(fighters[1].Seat, 2);
+        Equal(watcher.Seat, 0);
+    }
+
+    private static void Yield()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Player friend = Person(match, "friend");
+        match.Hurt(fighters[2], 1000);
+        Check(match.YieldSeat(fighters[2]), "쓰러진 사람이 자리를 내놓지 못했습니다");
+        Equal(fighters[2].Seat, 0);
+        Check(match.Players.Contains(fighters[2]), "자리를 내놓은 사람이 방에서 빠졌습니다");
+        Equal(match.SeatedCount, Rules.Seats - 1);
+        // 부른 친구가 그 자리로 내려온다. 자리 번호(색)는 내놓은 사람의 것을 이어 받는다.
+        DeployAtCamp(match, friend);
+        Equal(friend.Seat, 3);
+        Land(match);
+        Equal(friend.State, "alive");
+        // 내놓은 사람은 이제 구경한다. 자리가 찼으므로 투입하지 못한다.
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, fighters[2], out refusal), "자리를 내놓은 사람이 자리 없이 다시 투입했습니다");
+        Equal(refusal, DeployRefusal.Seats);
+    }
+
+    private static void CannotYield()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Player watcher = Person(match, "watcher");
+        Check(!match.YieldSeat(fighters[0]), "살아서 싸우는 사람이 자리를 내놓았습니다");
+        Equal(fighters[0].Seat, 1);
+        Check(!match.YieldSeat(watcher), "자리 없는 사람이 자리를 내놓았습니다");
+        // 투입 중(5초를 세는 중)에도 내놓지 못한다.
+        match.Hurt(fighters[1], 1000);
+        DeployAtCamp(match, fighters[1]);
+        Equal(fighters[1].State, "deploying");
+        Check(!match.YieldSeat(fighters[1]), "투입 중인 사람이 자리를 내놓았습니다");
+        Equal(fighters[1].Seat, 2);
+        // 끝난 작전에서도 내놓지 못한다. 모두 쓰러뜨려 끝낸다.
+        Land(match);
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            match.Hurt(fighters[i], 1000);
+        }
+        Advance(match, 0.1);
+        Equal(match.Phase, "ended");
+        Check(!match.YieldSeat(fighters[0]), "끝난 작전에서 자리를 내놓았습니다");
+        Equal(fighters[0].Seat, 1);
+    }
+
+    private static void YieldTakenBack()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        match.Hurt(fighters[3], 1000);
+        Check(match.YieldSeat(fighters[3]));
+        DeployAtCamp(match, fighters[3]);
+        Equal(fighters[3].Seat, 4);
+    }
+
+    private static void LeftSeat()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Player first = Person(match, "first");
+        Player second = Person(match, "second");
+        // 살아서 싸우는 사람이 나가면 몸은 재접속 유예 동안 남고 자리도 그대로다.
+        match.Leave(fighters[0]);
+        Advance(match, 0.1);
+        Check(match.Players.Contains(fighters[0]), "싸우던 몸이 나가자마자 빠졌습니다");
+        Equal(fighters[0].Seat, 1);
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, first, out refusal), "나간 사람의 몸이 싸우는 동안 그 자리로 투입했습니다");
+        // 그 몸이 쓰러지면 자리가 빈다. 몸은 재접속 유예 동안 남아, 돌아오면 같은 대원으로 구경한다(PR #48의 돌아가기).
+        match.Hurt(fighters[0], 1000);
+        Advance(match, 0.1);
+        Check(match.Players.Contains(fighters[0]), "나간 사람의 쓰러진 몸이 유예 전에 빠졌습니다");
+        Equal(fighters[0].Seat, 0);
+        Equal(match.SeatedCount, Rules.Seats - 1);
+        // 거의 함께 누른 두 사람 가운데 먼저 닿은 사람만 갖는다. 다른 사람은 자리가 찼다는 까닭을 받는다.
+        DeployAtCamp(match, first);
+        Equal(first.Seat, 1);
+        Check(!DeployAtCamp(match, second, out refusal), "빈 자리 하나에 두 사람이 투입했습니다");
+        Equal(refusal, DeployRefusal.Seats);
+        // 돌아온 사람은 구경한다. 자리가 찼으므로 투입하지 못한다.
+        match.Return(fighters[0]);
+        Check(!DeployAtCamp(match, fighters[0], out refusal), "나갔다 돌아온 사람이 찬 자리로 투입했습니다");
+        Equal(refusal, DeployRefusal.Seats);
+        // 쓰러져 기다리던 사람이 나가면 다음 틱에 자리가 빈다.
+        match.Hurt(fighters[1], 1000);
+        match.Leave(fighters[1]);
+        Advance(match, 0.1);
+        Equal(fighters[1].Seat, 0);
+        DeployAtCamp(match, second);
+        Equal(second.Seat, 2);
+        // 나간 사람이 유예 안에 돌아와 자리가 비어 있으면 다시 투입해 갖는다.
+        Land(match);
+        match.Hurt(second, 1000);
+        Check(match.YieldSeat(second));
+        match.Return(fighters[1]);
+        DeployAtCamp(match, fighters[1]);
+        Equal(fighters[1].Seat, 2);
+    }
+
+    private static void FreeSeats()
+    {
+        Match match = NewRoom();
+        Player a = Person(match, "a");
+        Player b = Person(match, "b");
+        DeployAtCamp(match, a);
+        DeployAtCamp(match, b);
+        Land(match);
+        Player third = Person(match, "third");
+        // 위치가 틀려 거절된 투입은 자리를 갖지 않는다.
+        DeployRefusal refused;
+        Check(!match.Deploy(third, double.NaN, 0, out refused), "틀린 위치의 투입을 받았습니다");
+        Equal(refused, DeployRefusal.Position);
+        Equal(third.Seat, 0);
+        DeployAtCamp(match, third);
+        Equal(third.Seat, 3);
+        // 들어온 차례가 아니라 투입한 차례다. 먼저 들어왔지만 투입하지 않은 사람은 자리를 갖지 않는다.
+        Player early = Person(match, "early");
+        Player late = Person(match, "late");
+        DeployAtCamp(match, late);
+        Equal(late.Seat, 4);
+        Equal(early.Seat, 0);
+        DeployRefusal refusal;
+        Check(!DeployAtCamp(match, early, out refusal));
+        Equal(refusal, DeployRefusal.Seats);
+    }
+
+    private static void WipeWithSpectators()
+    {
+        Match match = NewRoom();
+        Player[] fighters = FourFighters(match);
+        Person(match, "w1");
+        Person(match, "w2");
+        for (int i = 0; i < fighters.Length - 1; i++)
+        {
+            match.Hurt(fighters[i], 1000);
+        }
+        Advance(match, 0.1);
+        Equal(match.Phase, "active");
+        match.Hurt(fighters[3], 1000);
+        Advance(match, 0.1);
+        Equal(match.Phase, "ended");
+        Equal(match.Result, "failure");
+    }
+
+    private static void RoomFull()
+    {
+        Match match = NewRoom();
+        for (int i = 0; i < Rules.MaxPlayers; i++)
+        {
+            Person(match, "p" + i);
+        }
+        Check(match.Join("ninth", "ninth") == null, "아홉째가 방에 들어왔습니다");
+
+        using RoomHost host = NewHost(null, true);
+        Guest[] members = new Guest[Rules.MaxPlayers];
+        for (int i = 0; i < members.Length; i++)
+        {
+            EntryFailure entered;
+            Guest? guest = host.EnterSquad(Alpha, new EntryRequest("p" + i, null, EntryRequest.QuietLayout), null, null, out entered);
+            Check(guest != null, $"{i + 1}째가 분대의 작전에 들어가지 못했습니다: {entered}");
+            members[i] = guest!;
+        }
+        EntryFailure failure;
+        Check(host.EnterSquad(Alpha, new EntryRequest("ninth", null, EntryRequest.QuietLayout), null, null, out failure) == null);
+        Equal(failure, EntryFailure.SquadFull);
+        Check(host.Join(members[0].Room, new EntryRequest("ninth", null, EntryRequest.QuietLayout), out failure) == null);
+        Equal(failure, EntryFailure.Unavailable);
+    }
+
+    private static void ReturnKeepsSeat()
+    {
+        using RoomHost host = NewHost(null, true);
+        EntryFailure failure;
+        Guest guest = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, null, out failure)!;
+        (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+        lock (room.Gate)
+        {
+            Check(room.Match.Deploy(player, room.Match.Layout.Camp.X.ToDouble(), room.Match.Layout.Camp.Y.ToDouble()));
+        }
+        host.StepRoom(room.Match.Code, room, (int)Rules.ToTicks(room.Match.Rules.DeploySeconds) + 2, false);
+        host.MarkLeft(room, player, peer);
+        host.Detach(room, player, peer);
+        lock (room.Gate)
+        {
+            Check(player.Left, "나가기를 Match에 적지 않았습니다");
+        }
+        Guest? back = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, guest.Token, null, out failure);
+        Check(back != null, $"싸우다 나온 사람이 돌아가지 못했습니다: {failure}");
+        Equal(back!.Id, player.Id);
+        lock (room.Gate)
+        {
+            Check(!player.Left, "돌아간 사람을 아직 나간 사람으로 둡니다");
+            // 돌아간 뒤에 쓰러져도 빠지지 않고 자리를 그대로 가진다.
+            room.Match.Hurt(player, 1000);
+        }
+        host.StepRoom(room.Match.Code, room, 2, false);
+        lock (room.Gate)
+        {
+            Check(room.Match.Players.Contains(player), "돌아간 사람이 쓰러지자 빠졌습니다");
+            Equal(player.Seat, 1);
+        }
+    }
+
+    private sealed class MemoryRecorder : IMatchRecorder
+    {
+        public List<MatchRecord> Records { get; } = new List<MatchRecord>();
+
+        public void Write(MatchRecord record)
+        {
+            Records.Add(record);
+        }
+    }
+
+    private static void SeatsRecorded()
+    {
+        // 자리 번호 하나나 나간 표시 하나만 다른 두 방은 요약이 다르다.
+        Match a = NewRoom();
+        Match b = NewRoom();
+        Player pa = Person(a, "x");
+        Player pb = Person(b, "x");
+        Equal(a.StateHash(), b.StateHash());
+        pb.Seat = 1;
+        Check(a.StateHash() != b.StateHash(), "자리 번호가 요약에 들지 않습니다");
+        pb.Seat = 0;
+        pb.Left = true;
+        Check(a.StateHash() != b.StateHash(), "나간 표시가 요약에 들지 않습니다");
+        pa.Left = true;
+        Equal(a.StateHash(), b.StateHash());
+
+        // 자리 내놓기, 나가기, 돌아가기를 기록하고 다시 돌린다.
+        Rules rules = new Rules { MaxEnemies = 0, ReconnectSeconds = 1 };
+        byte[] seed = SeededRandom.SeedFromNumber(73);
+        Match match = new Match("SEAT02", rules, seed);
+        MemoryRecorder recorder = new MemoryRecorder();
+        match.Recorder = recorder;
+        Player[] fighters = new Player[Rules.Seats];
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            fighters[i] = match.Join("f" + i, "f" + i)!;
+            match.Connect(fighters[i]);
+            match.Deploy(fighters[i], match.Layout.Camp.X.ToDouble(), match.Layout.Camp.Y.ToDouble());
+        }
+        Player watcher = match.Join("w", "w")!;
+        match.Connect(watcher);
+        Land(match);
+        // 피해는 바깥 요청이 아니라 기록되지 않으므로 쓰러뜨리지 않는다. 자리를 가진 사람이 나갔다 돌아오고, 구경하던 사람이 찬 자리에 투입을 눌러
+        // 거절되고, 살아 있는 사람의 내놓기가 거절되고, 자리를 가진 사람이 끊긴 채 유예가 지나 빠지면 구경하던 사람이 그 자리로 투입한다.
+        match.Leave(fighters[0]);
+        match.Return(fighters[0]);
+        match.Deploy(watcher, match.Layout.Camp.X.ToDouble(), match.Layout.Camp.Y.ToDouble());
+        match.YieldSeat(fighters[1]);
+        Advance(match, 1);
+        match.Leave(fighters[2]);
+        match.Leave(watcher);
+        match.Return(watcher);
+        // 끊긴 대원이 유예가 지나 빠지면 그 자리가 빈다(진행 안의 일). 구경하던 사람이 다시 누르면 그 자리로 투입한다.
+        match.Disconnect(fighters[3]);
+        Advance(match, rules.ReconnectSeconds + 0.2);
+        Check(!match.Players.Contains(fighters[3]), "유예가 지난 대원이 남았습니다");
+        Check(match.Deploy(watcher, match.Layout.Camp.X.ToDouble(), match.Layout.Camp.Y.ToDouble()), "빈 자리로 투입하지 못했습니다");
+        Equal(watcher.Seat, 4);
+
+        RecordingHeader header = new RecordingHeader();
+        header.Version = "test";
+        header.Room = "SEAT02";
+        header.Seed = Convert.ToHexString(seed);
+        header.Rules = rules;
+        header.Layout = LayoutRecord.From(match.Layout);
+        ReplayResult result = MatchReplay.Run(header, recorder.Records);
+        Check(!result.DivergedAt.HasValue, $"자리 기록이 {result.DivergedAt}틱에서 갈라졌습니다");
+        Check(result.Problems.Count == 0, $"재생이 모르는 줄이 있습니다: {string.Join(", ", result.Problems)}");
+        Equal(result.Match.StateHash(), match.StateHash());
+        bool sawYield = false;
+        bool sawLeave = false;
+        bool sawReturn = false;
+        for (int i = 0; i < recorder.Records.Count; i++)
+        {
+            string type = recorder.Records[i].Type;
+            if (type == "yield")
+            {
+                sawYield = true;
+            }
+            else if (type == "leave")
+            {
+                sawLeave = true;
+            }
+            else if (type == "return")
+            {
+                sawReturn = true;
+            }
+        }
+        Check(sawYield && sawLeave && sawReturn, "자리 내놓기·나가기·돌아가기를 기록에 적지 않았습니다");
+    }
+
+    private static void SquadStatusSeats()
+    {
+        using RoomHost host = NewHost(null, true);
+        EntryFailure failure;
+        Guest first = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, null, out failure)!;
+        host.EnterSquad(Alpha, new EntryRequest("b", null, EntryRequest.QuietLayout), null, null, out failure);
+        (Room room, Player player, Peer peer) = host.Attach(first.Room, first.Token)!.Value;
+        lock (room.Gate)
+        {
+            Check(room.Match.Deploy(player, room.Match.Layout.Camp.X.ToDouble(), room.Match.Layout.Camp.Y.ToDouble()));
+        }
+        SquadOperation operation = host.DescribeSquad(Alpha)!.Operation!;
+        Equal(operation.Players, 2);
+        Equal(operation.Seated, 1);
+        Equal(operation.Seats, Rules.Seats);
+        Equal(operation.MaxPlayers, Rules.MaxPlayers);
+        host.Detach(room, player, peer);
+    }
+}

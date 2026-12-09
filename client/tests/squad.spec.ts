@@ -234,20 +234,21 @@ test('a full squad operation tells the member it is full and does not start a se
     await alpha.goto(quietRoom);
     const room = await enterSquad(alpha, 'Alpha');
     const secret = (await secretOf(alpha))!;
-    // 방 코드로 셋이 더 들어와 네 자리가 찬다(참가만 하고 접속하지 않은 자리도 15초 동안은 그 사람의 자리다).
-    for (const name of ['B', 'C', 'D']) {
+    // 방 코드로 일곱이 더 들어와 방이 찬다(참가만 하고 접속하지 않은 자리도 15초 동안은 그 사람의 자리다). 투입 자리(넷)를 넘는 사람도
+    // 들어와 구경할 수 있으므로(이슈 #47) 가득 참은 방의 인원 상한(8)에서 난다.
+    for (const name of ['B', 'C', 'D', 'E', 'F', 'G', 'H']) {
       const response = await request.post(`/api/rooms/${room}/join`, { data: { name, slots: ['strike', 'parry', 'grab', 'strike'] } });
       expect(response.status(), name).toBe(200);
     }
     const late = await second.newPage();
     await late.goto(linkOf(baseURL, secret));
-    await expect(late.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 4/4명 · 가득 참');
+    await expect(late.locator('#squad-text')).toHaveText('분대 작전 투입 준비 · 4/4명 · 구경 4 · 가득 참');
     await late.locator('#create').click();
     await expect(late.locator('#lobby-error')).toHaveText('분대의 작전이 가득 찼습니다. 자리가 나면 다시 참가하세요.');
     await expect(late.locator('#lobby')).toBeVisible();
     // 둘째 작전을 만들지 않았다. 분대의 작전은 그대로다.
     expect((await statusOf(late, secret)).operation?.room).toBe(room);
-    await expect(alpha.locator('#team-count')).toHaveText('4 / 4');
+    await expect(alpha.locator('#team-count')).toHaveText('4 / 4 · 구경 4');
   } finally { await first.close(); await second.close(); }
 });
 
@@ -542,7 +543,7 @@ for (const [name, welcome] of [['the lobby opens', false], ['the welcome is skip
       // 분대의 작전은 모두 나가기로 떠난 작전이고, 느린 망이라 상태의 첫 답이 늦다.
       let answer!: () => void;
       const held = new Promise<void>(resolve => { answer = resolve; });
-      const operation = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 12 };
+      const operation = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 8, seated: 1, seats: 4, phase: 'active', elapsed: 12 };
       await page.route('**/api/squads/status', async route => { await held; await route.fulfill({ json: { operation } }); });
       await page.route('**/api/squads/enter', route => route.fulfill({ status: 409, json: { error: '시험' } }));
       await page.goto('/');
@@ -582,12 +583,13 @@ test('a tab that reloads before the answer of going back to its own member still
 });
 
 test('an operation everyone left that is still full of their members says it is full and hides joining it', async ({ page, baseURL }) => {
-  // 넷이 모두 나가기로 떠났고, 떠난 몸 넷이 재접속 유예 동안 자리를 차지한다. 서버의 답을 이렇게 바꿔 화면만 본다.
-  const operation = { room: 'ABCDEF', players: 4, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 83.4 };
+  // 여덟이 모두 나가기로 떠났고, 떠난 몸 여덟이 재접속 유예 동안 방의 인원 상한을 차지한다(이슈 #47부터 가득 참은 방의 인원 상한 8에서 난다).
+  // 서버의 답을 이렇게 바꿔 화면만 본다.
+  const operation = { room: 'ABCDEF', players: 8, present: 0, fighting: 0, maxPlayers: 8, seated: 4, seats: 4, phase: 'active', elapsed: 83.4 };
   await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
   await page.goto(linkOf(baseURL, newSquadSecret()));
   // 그 작전에 자기 몸이 없는 사람에게는 남은 작전에 참가를 보이지 않는다. 누르면 늘 가득 참(409)이었다(PR #48 3차 리뷰 3).
-  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 4/4명 · 가득 참');
+  await expect(page.locator('#squad-text')).toHaveText('분대 작전 01:23 · 4/4명 · 구경 4 · 가득 참');
   await expect(page.locator('#squad-rejoin')).toBeHidden();
   await expect(page.locator('#create')).toHaveText('새 작전 시작 ↗');
   // 그 작전에서 나왔던 탭은 가득 차 있어도 그 몸으로 돌아가므로 보인다.
@@ -1172,7 +1174,7 @@ test('a first visit by a squad link shows the lobby instead of the welcome, and 
 });
 
 test('on a PC the squad line, the note that the squad changed and a wrong squad link are on the first screen of the lobby', async ({ page, baseURL }) => {
-  const operation = { room: 'ABCDEF', players: 2, present: 1, fighting: 1, maxPlayers: 4, phase: 'active', elapsed: 754 };
+  const operation = { room: 'ABCDEF', players: 2, present: 1, fighting: 1, maxPlayers: 8, seated: 1, seats: 4, phase: 'active', elapsed: 754 };
   await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
   await page.goto(linkOf(baseURL, newSquadSecret()));
   // 작전 버튼 위에 두었을 때는 장비 선택지에 밀려 1080p 이하의 첫 화면에 없었다. 분대 링크를 열어도 분대에 관한 것이 하나도 보이지 않았고, 분대가
@@ -1213,7 +1215,7 @@ test('on a PC a squad link puts the cursor on the callsign, and Enter there pres
   // 초대 링크 복사가 분대 주소가 되면서, 받은 사람이 이름을 적고 Enter로 들어가던 길이 없어졌었다(PR #48 15차 리뷰 2). 상태의 첫 답은 붙잡아 둔다.
   let answer!: () => void;
   const held = new Promise<void>(resolve => { answer = resolve; });
-  const operation = { room: 'ABCDEF', players: 2, present: 2, fighting: 1, maxPlayers: 4, phase: 'active', elapsed: 754 };
+  const operation = { room: 'ABCDEF', players: 2, present: 2, fighting: 1, maxPlayers: 8, seated: 1, seats: 4, phase: 'active', elapsed: 754 };
   await page.route('**/api/squads/status', async route => { await held; await route.fulfill({ json: { operation } }); });
   const entered: string[] = [];
   await page.route('**/api/squads/enter', async route => {
@@ -1359,7 +1361,7 @@ test('on a phone the button that joins the operation everyone left is tall enoug
   try {
     const page = await context.newPage();
     await page.addInitScript(secret => localStorage.setItem('argus-squad', secret), newSquadSecret());
-    const deserted = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 754 };
+    const deserted = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 8, seated: 1, seats: 4, phase: 'active', elapsed: 754 };
     let operation: typeof deserted | null = deserted;
     await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
     // 분대 상태를 다시 묻게 한다.
