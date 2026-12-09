@@ -16,7 +16,9 @@ internal static class Program
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         builder.Services.AddSingleton<RecordingStore>(CreateRecordingStore);
-        builder.Services.AddSingleton<RoomHost>(CreateRoomHost);
+        // 방 수 상한은 시작할 때 한 번 읽는다. 잘못 적었으면 서버를 띄우지 않는다(참가 한도와 같다).
+        int maxRooms = ReadLimit(builder.Configuration, "Argus:Limits:MaxRooms", RoomHost.DefaultMaxRooms);
+        builder.Services.AddSingleton<RoomHost>(services => CreateRoomHost(services, maxRooms));
         builder.Services.AddHostedService(GetRoomHost);
         int entriesPerMinute = ReadEntriesPerMinute(builder.Configuration);
         builder.Services.AddRateLimiter(options => ConfigureRateLimiter(options, entriesPerMinute));
@@ -34,6 +36,11 @@ internal static class Program
         app.MapGet("/health", Health);
         app.MapPost("/api/rooms", CreateRoom).RequireRateLimiting("entry");
         app.MapPost("/api/rooms/{code}/join", JoinRoom).RequireRateLimiting("entry");
+        // 연결 없이 나가기를 알린다. 방을 만들거나 자리를 차지하지 않으므로 참가 제한을 먹지 않는다. 분대 상태 조회와도 따로 센다(정책 leave).
+        app.MapPost("/api/rooms/{code}/leave", LeaveRoom).RequireRateLimiting("leave");
+        // 분대 주소(이슈 #46). 들어가기는 방 만들기·참가와 같은 제한을 받고, 로비가 되풀이해 묻는 상태는 따로 센다.
+        app.MapPost("/api/squads/status", GetSquadStatus).RequireRateLimiting("squad");
+        app.MapPost("/api/squads/enter", EnterSquad).RequireRateLimiting("entry");
         app.Map("/ws", HandleWebSocket);
         app.Run();
     }
@@ -61,13 +68,14 @@ internal static class Program
 
     // 방을 진행하는 곳이다. 설정 Argus:Missions:AllowHandmade가 켜져 있으면 방을 만들 때 손으로 만든 맵을 고를 수 있다.
     // 정해진 맵이 필요한 검사(브라우저 검사의 임무 봇)만 쓴다. 운영에서는 끈다(기본값).
-    private static RoomHost CreateRoomHost(IServiceProvider services)
+    // 서버 전체의 방 수 상한은 설정 Argus:Limits:MaxRooms(기본 32, RoomHost.DefaultMaxRooms)다. 브라우저 검사의 서버만 올린다.
+    private static RoomHost CreateRoomHost(IServiceProvider services, int maxRooms)
     {
         IConfiguration configuration = services.GetRequiredService<IConfiguration>();
         ILogger<RoomHost> logger = services.GetRequiredService<ILogger<RoomHost>>();
         RecordingStore recordings = services.GetRequiredService<RecordingStore>();
         bool allowHandmade = configuration.GetValue("Argus:Missions:AllowHandmade", false);
-        return new RoomHost(logger, recordings, allowHandmade);
+        return new RoomHost(logger, recordings, allowHandmade, null, maxRooms);
     }
 
     private static void ConfigureKestrel(KestrelServerOptions options)
@@ -79,6 +87,11 @@ internal static class Program
     {
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy("entry", context => GetEntryPartition(context, entriesPerMinute));
+        options.AddPolicy("squad", context => GetSquadPartition(context, SquadLimits.ChecksPerMinute(entriesPerMinute)));
+        // 나가기는 분대 상태 조회와 같은 수를 받지만 따로 센다. 같이 세면 한 공인 주소 뒤에 로비가 열 개쯤 열려 있을 때(통신사 CGNAT 뒤의 휴대폰,
+        // 한 집의 여러 탭) 5초마다의 상태 조회가 한도를 채워, 그동안 누른 나가기가 429로 버려졌다(PR #48 6차 리뷰 2). 클라이언트는 그 실패를 모르고,
+        // 그 작전은 재접속 유예 동안 있는 대원 하나로 남는다. 나가기는 토큰이 맞아야만 효과가 있어 남용할 여지가 작다.
+        options.AddPolicy("leave", context => GetSquadPartition(context, SquadLimits.ChecksPerMinute(entriesPerMinute)));
     }
 
     // 방 만들기와 참가를 합쳐 한 주소에서 1분에 받는 횟수다. 같은 기계(127.0.0.1)와 사설망도 센다. 같은 기계의 역방향 프록시
@@ -92,15 +105,21 @@ internal static class Program
     // 제한기는 처음 값으로 남아 실행 중에 바꿔도 일부 주소에만 들었다(2번). 그래서 실행 중에 바꾸는 것은 지원하지 않는다.
     private static int ReadEntriesPerMinute(IConfiguration configuration)
     {
-        string? text = configuration["Argus:Limits:EntriesPerMinute"];
+        return ReadLimit(configuration, "Argus:Limits:EntriesPerMinute", DefaultEntriesPerMinute);
+    }
+
+    // 설정의 한도 값 하나를 읽는다. 없으면 기본값이고, 1 이상의 정수가 아니면 서버를 띄우지 않는다(까닭은 위 ReadEntriesPerMinute).
+    private static int ReadLimit(IConfiguration configuration, string key, int fallback)
+    {
+        string? text = configuration[key];
         if (string.IsNullOrWhiteSpace(text))
         {
-            return DefaultEntriesPerMinute;
+            return fallback;
         }
         int limit;
         if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out limit) || limit < 1)
         {
-            throw new InvalidOperationException($"설정 Argus:Limits:EntriesPerMinute는 1 이상의 정수여야 합니다(지금 값: {text}).");
+            throw new InvalidOperationException($"설정 {key}는 1 이상의 정수여야 합니다(지금 값: {text}).");
         }
         return limit;
     }
@@ -110,6 +129,13 @@ internal static class Program
         // 역방향 프록시 뒤에서는 전달 헤더를 처리하도록 설정해야 사용자마다 따로 센다(CLAUDE.md).
         return RateLimitPartition.GetFixedWindowLimiter(AddressKeys.ForRateLimit(context.Connection.RemoteIpAddress),
             address => CreateEntryLimiterOptions(entriesPerMinute));
+    }
+
+    // 참가 제한과 같은 주소 단위로 따로 센다.
+    private static RateLimitPartition<string> GetSquadPartition(HttpContext context, int checksPerMinute)
+    {
+        return RateLimitPartition.GetFixedWindowLimiter(AddressKeys.ForRateLimit(context.Connection.RemoteIpAddress),
+            address => CreateEntryLimiterOptions(checksPerMinute));
     }
 
     private static FixedWindowRateLimiterOptions CreateEntryLimiterOptions(int limit)
@@ -153,12 +179,57 @@ internal static class Program
         return EntryError(failure);
     }
 
+    // 연결 없이 작전에서 나간다고 알린다. 클라이언트는 나갈 때 leave 메시지와 함께 늘 보낸다(끊긴 연결이 한동안 열려 보일 수 있다).
+    // 답은 늘 204다. 토큰이 맞는지는 알려 주지 않는다.
+    private static IResult LeaveRoom(string code, LeaveRequest request, RoomHost host)
+    {
+        host.MarkLeft(code, request.Token);
+        return Results.NoContent();
+    }
+
+    // 분대 주소로 분대의 지금 작전을 묻는다. 비밀은 답에 담지 않는다. 진행 중인 작전이 없으면 {"operation":null}이다.
+    private static IResult GetSquadStatus(SquadQuery query, RoomHost host)
+    {
+        SquadStatus? status = host.DescribeSquad(query.Squad);
+        if (status == null)
+        {
+            return Results.Json(new { error = "분대 주소가 올바르지 않습니다." }, statusCode: 400);
+        }
+        return Results.Json(status);
+    }
+
+    // 분대 주소로 분대의 작전에 들어간다. 있으면 참가하고 없으면 새로 시작한다. 답은 방 만들기·참가와 같다(방 코드, 대원 id, 복구 토큰).
+    private static IResult EnterSquad(SquadEntry entry, RoomHost host, HttpContext context)
+    {
+        EntryRequest request = new EntryRequest(entry.Name, entry.Slots, entry.Layout);
+        EntryFailure failure;
+        Guest? guest = host.EnterSquad(entry.Squad, request, entry.Replace, entry.Token,
+            AddressKeys.ForRoomLimit(context.Connection.RemoteIpAddress), out failure);
+        if (guest != null)
+        {
+            return Results.Json(guest);
+        }
+        if (failure == EntryFailure.Unavailable)
+        {
+            return Results.Json(new { error = "작전을 만들지 못했습니다. 잠시 뒤 다시 시도하세요." }, statusCode: 500);
+        }
+        return EntryError(failure);
+    }
+
     // 방 만들기와 참가가 실패한 이유를 HTTP 응답으로 바꾼다. 장비 검증은 RoomHost가 한 곳에서 한다.
     private static IResult EntryError(EntryFailure failure)
     {
         if (failure == EntryFailure.InvalidRequest)
         {
             return Results.Json(new { error = "선택할 수 없는 장비입니다." }, statusCode: 400);
+        }
+        if (failure == EntryFailure.InvalidSquad)
+        {
+            return Results.Json(new { error = "분대 주소가 올바르지 않습니다." }, statusCode: 400);
+        }
+        if (failure == EntryFailure.SquadFull)
+        {
+            return Results.Json(new { error = "분대의 작전이 가득 찼습니다. 자리가 나면 다시 참가하세요." }, statusCode: 409);
         }
         if (failure == EntryFailure.AddressFull)
         {
@@ -247,6 +318,9 @@ internal static class Program
                 {
                     // 수신이 먼저 끝났다. 클라이언트가 먼저 닫았거나(CloseReceived), 소켓이 열린 채 끝났다(교체된 뒤 다음 메시지를
                     // 받음, 잘못된 메시지). 어느 쪽이든 아래 finally에서 송신을 취소하기 전에 닫기를 마친다.
+                    // 대원은 닫기를 마치기 전에 뗀다. 이 연결로는 더 받을 입력이 없다. 닫기는 남은 송신을 마치느라 느린 망에서 1초까지 걸리는데,
+                    // 그동안 대원이 접속한 것으로 보이면 방에서 막 나온 로비가 분대 상태를 물을 때 자기가 아직 그 작전에 있는 것으로 보인다(PR #48 리뷰 4).
+                    host.Detach(room, player, peer);
                     WebSocketCloseStatus status = WebSocketCloseStatus.NormalClosure;
                     string reason = "연결 종료";
                     if (peer.Replaced)
@@ -374,7 +448,7 @@ internal static class Program
         using CancellationTokenSource closeTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         closeTimeout.CancelAfter(TimeSpan.FromSeconds(1));
         // 통로를 닫으면 송신 작업은 이미 들어온 오류 안내와 pong까지 보낸 뒤 끝난다(Peer.Send). 방송이 이 연결에 더 넣는
-        // 스냅샷은 버려진다. Detach가 같은 통로를 다시 닫아도 아무 일이 없다.
+        // 스냅샷은 버려진다. 대원은 이 함수 앞에서 이미 뗐으므로(Detach가 같은 통로를 닫았다) 여기서 다시 닫아도 아무 일이 없다.
         peer.Outgoing.Writer.TryComplete();
         try
         {
@@ -545,6 +619,12 @@ internal static class Program
                 else if (type == "loadout")
                 {
                     SetLoadoutFromMessage(root, room, player);
+                }
+                else if (type == "leave")
+                {
+                    // 이 대원이 "작전에서 나가기"로 나온다(곧 연결을 닫는다). 분대의 작전에 지금 있는 대원에서 뺀다. 연결이 끊긴 것만으로는 빼지 않는다.
+                    // 망이 바뀌어 잠깐 끊긴 대원을 떠난 것으로 치면 다른 분대원이 그 작전을 새 작전으로 바꿔 분대가 갈라졌다(PR #48 3차 리뷰 2).
+                    host.MarkLeft(room, player, peer);
                 }
                 else if (type == "report")
                 {

@@ -25,7 +25,7 @@ Argus는 1–4인 협동 PvE 브라우저 게임이다. C# 서버(.NET 10, ASP.N
 | `recording.md` | 기록 형식과 쓰기, 재생, 버그 제보, CI의 재생 | `Recording/**`, `MatchRecord.cs`, `MatchReplay.cs`, `tools/**`, `ci.yml` |
 | `mission.md` | 배치 검증, 손으로 만든 맵과 조용한 방, 튜토리얼 훈련장, 맵 생성 순서, 처음 적 | `MissionLayout.cs`, `MissionGenerator.cs` |
 | `prediction.md` | 서버와 같은 계산(대조 자료), 서버 재조정, 예측의 한계 | `fixed.ts`, `movement.ts`, `world.ts` |
-| `client-main.md` | 키·마우스·터치의 누름 보내기, HUD, 방을 나갈 때 비우기, 초대 링크, 튜토리얼 화면, 게임 소리, 터치 화면과 CSS 주의점 | `main.ts`, `invite.ts`, `sound.ts`, `cues.ts`, `style.css`, `index.html` |
+| `client-main.md` | 키·마우스·터치의 누름 보내기, HUD, 방을 나갈 때 비우기, 초대 링크, 분대 주소, 튜토리얼 화면, 게임 소리, 터치 화면과 CSS 주의점 | `main.ts`, `invite.ts`, `squad.ts`, `sound.ts`, `cues.ts`, `style.css`, `index.html` |
 | `client-render.md` | 기운·장판 그리기, 원호, 벽 구역, 상성 색, 손 그림 | `world.ts`, `palette.ts`, `rps.ts`, `loadout.ts` |
 | `client-minimap.md` | 미니맵의 크기와 자리, 알림이 비켜 가는 자리 | `minimap.ts`, `style.css` |
 | `server-tests.md` | 하네스, 하나만 실행하기, 파일마다 다루는 것, 도우미 | `tests/Argus.Server.Tests/**` |
@@ -41,19 +41,19 @@ npm --prefix client run typecheck                              # tsc --noEmit
 npm --prefix client run build                                  # 타입 검사 + vite build → server/Argus.Server/wwwroot
 dotnet build server/Argus.Server/Argus.Server.csproj           # 경고 하나로 실패한다
 dotnet run --project server/Argus.Server --urls http://127.0.0.1:5077
-dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (227개, 빌드 포함 약 20초)
+dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (257개, 빌드 포함 약 20초)
 dotnet run --project tests/Argus.Server.Tests -- determinism   # 결정론 묶음만 (CI의 Windows·macOS가 쓴다)
 dotnet run --project tests/Argus.Server.Tests -- vectors       # client/tests/fixed-vectors.json을 지금 서버 계산으로 다시 쓰기
 dotnet run --project tools/Argus.Replay -- <기록.jsonl.gz> [--until <틱> [--snapshot <대원 id>]]   # 기록 하나 재생. 그 틱에서 멈춰 상태와 그 대원의 화면 보기
 dotnet run --project tools/Argus.Replay -- <기록 폴더> [--strict]   # 폴더 전체 확인. --strict는 폴더에만 듣는다(파일에 주면 말없이 무시한다)
 cd client && npx playwright install --with-deps chromium       # 브라우저 설치(처음 한 번. root 권한이 없으면 browser-tests.md)
-cd client && npm run test:e2e                                  # 브라우저 검사 전체 (154개, 서버가 5077에 떠 있어야 한다)
+cd client && npm run test:e2e                                  # 브라우저 검사 전체 (187개, 서버가 5077에 떠 있어야 한다)
 cd client && npx playwright test tests/world.spec.ts -g "이름 일부"
 ```
 
 - 린터와 포매터, 솔루션 파일(.sln)은 없다. 정적 검사는 C# 세 프로젝트의 `TreatWarningsAsErrors`·`Nullable`과 TypeScript `strict`(`tsc --noEmit`)가 전부다. 외부 NuGet 패키지는 없고, npm 런타임 의존성은 `pixi.js` 하나다.
 - `wwwroot`는 git에서 제외된다. **클라이언트를 빌드해야 서버가 화면을 제공한다.** 새로 클론했으면 클라이언트 빌드가 먼저다.
-- 브라우저 검사용 서버는 `Argus__Missions__AllowHandmade=true`와 `Argus__Limits__EntriesPerMinute=1000`으로 띄운다. 앞의 것이 없으면 손으로 만든 맵과 조용한 방(`?layout=quiet`)의 방 만들기가 HTTP 403이고, 뒤의 것이 없으면 검사가 빨리 돌 때 참가 제한(주소당 1분에 30번)의 429를 받는다. `world.spec.ts`와 `fixed.spec.ts`는 게임 서버 없이 돈다.
+- 브라우저 검사용 서버는 `Argus__Missions__AllowHandmade=true`, `Argus__Limits__EntriesPerMinute=1000`, `Argus__Limits__MaxRooms=64`로 띄운다. 첫째가 없으면 손으로 만든 맵과 조용한 방(`?layout=quiet`)의 방 만들기가 HTTP 403이고, 둘째가 없으면 검사가 빨리 돌 때 참가 제한(주소당 1분에 30번)의 429를, 셋째가 없으면 전체 실행에서 서버의 방 수 상한(32)의 503을 받는다. `world.spec.ts`와 `fixed.spec.ts`는 게임 서버 없이 돈다.
 - UI 작업 중에는 서버를 5077로 켜 두고 `npm --prefix client run dev`로 <http://localhost:5173>을 연다. Vite가 `/api`·`/health`·`/ws`를 5077로 전달한다.
 - 서버 검사에는 이름으로 고르는 필터가 없다(`server-tests.md`). 서버는 SIGTERM으로 끈다. 그래야 기록이 끝 줄과 함께 닫힌다. 기록은 남긴 서버와 같은 커밋에서 재생한다(`recording.md`).
 - CI(`.github/workflows/ci.yml`): `server`(빌드와 서버 검사)·`client`(빌드)·`browser` 작업이 서로 기다리지 않고 함께 돈다. `browser`는 클라이언트를 스스로 빌드해 브라우저 검사를 돌리고 남은 기록을 `--strict`로 재생한다. `cross-os`만 `browser`를 기다렸다가 Windows·macOS에서 결정론 묶음과 같은 기록의 재생을 돌린다. PR과 master 푸시에서 돈다.
@@ -62,11 +62,11 @@ cd client && npx playwright test tests/world.spec.ts -g "이름 일부"
 
 ```text
 server/Argus.Server/
-  Program.cs                시작점. /health, POST /api/rooms, POST /api/rooms/{code}/join, /ws.
-                            WebSocket 메시지(input·deploy·loadout·ping·report·reportNote) 해석, 참가 제한, 닫는 절차
+  Program.cs                시작점. /health, POST /api/rooms, POST /api/rooms/{code}/join·leave, POST /api/squads/status·enter, /ws.
+                            WebSocket 메시지(input·deploy·loadout·leave·ping·report·reportNote) 해석, 참가 제한, 닫는 절차
   Networking/RoomHost.cs    방 목록과 33ms 틱 루프(BackgroundService). Room·Peer·TickClock·PublishSchedule·EntryFailure.
-                            방 만들기(Create)·참가(Join)·접속(Attach/Detach)·진행(StepRoom)·방송(PublishSnapshots)·제보(Report)
-  Networking/AddressKeys.cs 주소별 제한의 키(IPv6 /64, 사설망은 방 수 상한에서 제외)
+                            방 만들기(Create)·참가(Join)·분대(EnterSquad)·접속(Attach/Detach)·진행(StepRoom)·방송(PublishSnapshots)·제보(Report)
+  Networking/Squads.cs      분대 주소의 비밀 모양과 분대 값(SquadSecret), 요청·응답 모양. AddressKeys.cs는 주소별 제한의 키(IPv6 /64, 사설망 제외)
   Game/                     결정론 시뮬레이션. Networking과 Recording을 참조하지 않는다
     Match.cs                한 방의 상태. 바깥 요청(Join·SetLoadout·Deploy·Input·Disconnect·AwaitConnection·Connect),
                             Step/RunTick, 대원의 한 틱(UpdatePlayer), 보급·증원·임무 종료, 본 칸(Explore)·Visible·PublicTiles
@@ -85,10 +85,10 @@ server/Argus.Server/
     SnapshotMessage.cs      전송 자료구조(SnapshotMessage, PersonalSnapshot, …)
     MatchRecord.cs MatchReplay.cs LayoutRecord.cs StateHasher.cs   기록 한 줄·헤더·IMatchRecorder, 재생, 배치의 기록 형식, 요약 계산
   Recording/                RecordingStore(폴더와 보관 수) → RecordingFile(쓰기), RecordingReader, RecordingCheck(폴더 판정), RecordingFormat
-tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 14개
+tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 15개
 tools/Argus.Replay/         기록 재생 명령(Program.cs 하나)
 client/src/
-  main.ts invite.ts         로비, 접속, 입력(키·마우스·터치), HUD, 재접속. invite.ts는 초대 링크(?room=방 코드)의 주소 계산
+  main.ts invite.ts squad.ts 로비, 접속, 입력(키·마우스·터치), HUD, 재접속. invite.ts는 초대 링크(?room=), squad.ts는 분대 주소(#squad=)
   world.ts                  PixiJS 그리기, 스냅샷 보간, 이동 예측과 서버 재조정(World)
   minimap.ts                미니맵(Minimap)
   sound.ts cues.ts          게임 소리. cues.ts가 두 스냅샷에서 울릴 사건을 고르고 sound.ts가 Web Audio로 합성한다
@@ -96,7 +96,7 @@ client/src/
   types.ts                  통신 형식의 TypeScript 쪽
   palette.ts rps.ts loadout.ts   색과 그리는 규칙, 손 그림 SVG, 로비의 장비 표
   style.css                 모든 화면의 CSS
-client/tests/               Playwright 스펙 10개, 도우미 rooms.ts·wire.ts, 서버가 만든 fixed-vectors.json
+client/tests/               Playwright 스펙 11개, 도우미 rooms.ts·wire.ts, 서버가 만든 fixed-vectors.json
 docs/                       requirements·combat·protocol·verification (아래 "문서")
 ```
 
@@ -112,7 +112,7 @@ docs/                       requirements·combat·protocol·verification (아래
 - `RoomHost`의 타이머 하나가 33ms마다 깨어 `TickClock`이 정한 틱 수(한 번에 8틱까지)만큼 방마다 `Match.Step()`을 부른다. 스냅샷은 0.1초마다 보낸다. 방이 둘 이상이면 방마다 동시에 진행한다.
 - `Match.Step()`은 정확히 한 틱(1/30초)이다: `Tick++` → `RunTick` → `Explore` → 30틱마다 기록에 요약값.
 - `RunTick`의 차례: 끝난 효과와 유예가 지난 대원 치우기 → 전멸 확인 → 착지 → 대원마다 `UpdatePlayer`(입력 끊김 처리 → 끝난 기술 치우기 → 기운 잇기 → 기다리는 누름으로 시작 → 이동 → 보급) → 증원 → 흐름장(0.5초마다) → `UpdateEnemies` → `ResolveCombat` → 쓰러진 적 치우기 → 전멸 확인 → 탈출 진행.
-- 방의 종류: 운영 방은 생성 맵에 `Rules.ForGeneratedMission()`(엘리트 켬, 선딜 1배)이다. 기본 규칙 `new Rules()`는 검사가 쓰는 튜토리얼 수준(병사만, 선딜 2배)이다. 손으로 만든 40×30 맵(`layout: "handmade"`)과 적이 없는 조용한 방(`"quiet"`)은 검사용이고 `Argus:Missions:AllowHandmade`가 켜져 있어야 만들 수 있다. 튜토리얼 훈련장(`"tutorial"`, 기본 규칙에 증원 끔·캠프 상자 20번)은 처음 온 사람이 쓰는 운영 방이라 설정 없이 만든다(`mission.md`, 화면은 `client-main.md`).
+- 방의 종류: 운영 방은 생성 맵에 `Rules.ForGeneratedMission()`(엘리트 켬, 선딜 1배)이다. 기본 규칙 `new Rules()`는 검사가 쓰는 튜토리얼 수준(병사만, 선딜 2배)이다. 손으로 만든 40×30 맵(`layout: "handmade"`), 적이 없는 조용한 방(`"quiet"`), 착지하면 곧 끝나는 짧은 방(`"brief"`)은 검사용이고 `Argus:Missions:AllowHandmade`가 켜져 있어야 만들 수 있다. 튜토리얼 훈련장(`"tutorial"`, 기본 규칙에 증원 끔·캠프 상자 20번)은 처음 온 사람이 쓰는 운영 방이라 설정 없이 만든다(`mission.md`, 화면은 `client-main.md`).
 - 메모리 기반 단일 인스턴스다. DB가 없고 재시작하면 방과 토큰이 사라진다. 디스크에 남는 것은 재현용 기록(`recordings/`, git 제외)뿐이다. 역방향 프록시 뒤에서는 `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`를 켜야 주소 기준 제한이 사용자마다 따로 센다. 이 설정은 앞단을 모두 믿으므로 프록시가 X-Forwarded-For를 덮어쓰거나 뒤에 덧붙이는 구성에서만 켜고, 서버를 직접 노출할 때는 켜지 않는다(켜면 클라이언트가 헤더로 주소를 바꿔 제한을 피한다). 공개 배포 전에는 서버가 보는 접속 주소부터 확인한다(`server-runtime.md`).
 
 ## 깨면 안 되는 규칙

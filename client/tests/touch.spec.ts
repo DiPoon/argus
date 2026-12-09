@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type CDPSession, type Page } from '@playwright/test';
 import type { Snapshot } from '../src/types';
-import { copiedNotices, linkReach } from '../src/invite';
+import { copiedNotices, linkReach, squadCopiedNotices } from '../src/invite';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
 
@@ -348,9 +348,11 @@ test('the top row, notices and deploy buttons stay on screen and apart on short 
       const width = probe.getBoundingClientRect().width;
       probe.remove();
       return width;
-    }), [copiedNotices.device, copiedNotices.network, copiedNotices.anywhere]);
+    }), [copiedNotices.device, copiedNotices.network, copiedNotices.anywhere, squadCopiedNotices.anywhere]);
     expect(widths[1], `${name}: 같은 망 알림의 폭`).toBeLessThanOrEqual(widths[0]);
     expect(widths[2], `${name}: 어디서나 알림의 폭`).toBeLessThanOrEqual(widths[0]);
+    // 분대의 작전에서 복사한 분대 링크의 알림이다(이슈 #46). 이 기기·같은 망 문구는 위와 같다.
+    expect(widths[3], `${name}: 분대 링크 알림의 폭`).toBeLessThanOrEqual(widths[0]);
     const gap = () => page.evaluate(() => document.querySelector('.sidebar')!.getBoundingClientRect().top - document.querySelector('.top-stack')!.getBoundingClientRect().bottom);
     await expect.poll(gap, name).toBeGreaterThanOrEqual(0);
     await menu.tap();
@@ -429,10 +431,15 @@ test('the end-of-mission card fits a short phone screen below the menu buttons',
     await page.getByRole('button', { name: '☰ 메뉴' }).tap();
     await expect(page.locator('body')).toHaveClass(/\bmenu-open\b/);
     ending = true;
-    const again = page.getByRole('button', { name: '다음 작전 준비' });
+    // 분대 주소로 시작한 작전이라 다음 작전 버튼이 곧바로 분대의 다음 작전에 들어가고(이슈 #46), 그 아래 글 버튼이 로비로 간다.
+    const again = page.getByRole('button', { name: '다음 작전 시작' });
+    const lobby = page.getByRole('button', { name: '로비에서 장비 바꾸기' });
     await expect(again).toBeVisible();
+    await expect(lobby).toBeVisible();
     // 서랍을 연 채 작전이 끝나도 서랍이 다음 작전 버튼을 덮지 않는다.
     await expect(page.locator('body')).not.toHaveClass(/\bmenu-open\b/);
+    // 카드가 막 떴을 때는 버튼이 누름을 받지 않는다(0.8초).
+    await expect(page.locator('#result')).not.toHaveClass(/\bheld\b/);
     // 높이 320px 휴대폰 가로 화면에서도 카드 전체가 화면 안에 있다. 위쪽 메뉴 버튼 줄은 카드를 덮지 않고,
     // 다음 작전 버튼의 가운데를 누르면 그 버튼이 받는다.
     for (const size of [phone.viewport, { width: 740, height: 320 }, { width: 568, height: 320 }]) {
@@ -442,13 +449,15 @@ test('the end-of-mission card fits a short phone screen below the menu buttons',
       const layout = await page.evaluate(() => {
         const card = document.querySelector('.result-card')!.getBoundingClientRect();
         const menu = document.querySelector('.touch-top')!.getBoundingClientRect();
-        const button = document.getElementById('again')!;
-        const area = button.getBoundingClientRect();
-        const hit = document.elementFromPoint(area.left + area.width / 2, area.top + area.height / 2);
+        const onTop = (button: HTMLElement) => {
+          const area = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(area.left + area.width / 2, area.top + area.height / 2);
+          return hit !== null && button.contains(hit);
+        };
         const menuOverCard = menu.right > card.left && menu.left < card.right && menu.bottom > card.top && menu.top < card.bottom;
-        return { menuOverCard, buttonOnTop: hit !== null && button.contains(hit) };
+        return { menuOverCard, buttonOnTop: onTop(document.getElementById('again')!), lobbyOnTop: onTop(document.getElementById('result-lobby')!) };
       });
-      expect(layout, name).toEqual({ menuOverCard: false, buttonOnTop: true });
+      expect(layout, name).toEqual({ menuOverCard: false, buttonOnTop: true, lobbyOnTop: true });
       // 작전 종료 카드에 작전 시간과 보급품 회수가 있으므로 임무 진행은 숨긴다.
       await expect(page.locator('#touch-mission'), name).toBeHidden();
       await expect(page.locator('#touch-extract'), name).toBeHidden();
@@ -457,8 +466,10 @@ test('the end-of-mission card fits a short phone screen below the menu buttons',
       await expect(page.locator('#toast'), name).toBeHidden();
     }
     await page.screenshot({ path: 'test-results/argus-touch-result.png' });
-    await again.tap();
-    await expect(page.getByRole('button', { name: '새 작전 시작' })).toBeInViewport();
+    // 이 검사는 스냅샷만 바꿔 작전을 끝낸 것처럼 보였다. 서버의 작전은 그대로라 다음 작전 버튼 대신 로비로 간다.
+    await lobby.tap();
+    await expect(page.locator('#lobby')).toBeVisible();
+    await expect(page.locator('#create')).toBeInViewport();
   } finally { await context.close(); }
 });
 
@@ -1095,7 +1106,8 @@ test('a PC screen shows the mission progress on the map only when its window is 
   await expect(page.locator('#mission-mini')).toBeHidden();
   // 종료 카드를 숨기며 나가면 그 상태 클래스도 뗀다. 클래스는 카드가 보이는 동안과 늘 같아야 한다.
   await expect(page.locator('body')).toHaveClass(/\bended\b/);
-  await page.locator('#again').click();
+  // 서버의 작전은 끝나지 않았으므로(스냅샷만 바꿨다) 분대의 다음 작전으로 가는 #again 대신 로비로 가는 버튼으로 나간다.
+  await page.locator('#result-lobby').click();
   await expect(page.locator('#lobby')).toBeVisible();
   await expect(page.locator('body')).not.toHaveClass(/\bended\b/);
 });

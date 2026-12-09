@@ -275,14 +275,23 @@ public sealed class MissionLayout
             new EnemySpot(FixedVector.FromInt(970, 640), EnemyDefinition.Breaker),
             new EnemySpot(FixedVector.FromInt(1260, 770), EnemyDefinition.Warden)
         };
-        return Handmade(initialEnemySpots);
+        return Handmade(initialEnemySpots, false);
     }
 
     // 손으로 만든 맵에서 처음 적만 뺀 조용한 맵이다. 적이 없어야 하는 브라우저 검사가 쓴다. 조작과 화면을 보는 검사는
     // 적이 다가와 대원을 치면 결과가 흔들린다. 증원도 오지 않게 하려면 규칙의 적 상한을 0으로 함께 둔다(RoomHost).
     public static MissionLayout CreateQuiet()
     {
-        return Handmade(new EnemySpot[0]);
+        return Handmade(new EnemySpot[0], false);
+    }
+
+    // 손으로 만든 맵에서 처음 적과 시설을 빼고 탈출 지점을 캠프에 둔 짧은 맵이다(2026-12-03, 이슈 #46). 시설이 없어 탈출은
+    // 처음부터 열려 있으므로(Match.ObjectivesComplete) 캠프에 착지하면 곧바로 탈출이 차고 작전이 끝난다. 결과 화면과 분대의
+    // 다음 작전을 실제 서버로 보는 브라우저 검사가 쓴다. 생성 작전은 대원이 모두 쓰러지기까지 수십 초가 걸리고 언제일지 정해져 있지 않다.
+    // 확보 시간은 규칙으로 줄이고 적 상한은 0으로 둔다(RoomHost).
+    public static MissionLayout CreateBrief()
+    {
+        return Handmade(new EnemySpot[0], true);
     }
 
     // 튜토리얼 훈련장이다(2026-11-24, 이슈 #36. 처음 온 사람이 게임을 모른다는 사용자 말). 32×14칸에 왼쪽 캠프와 캠프 보급,
@@ -324,7 +333,8 @@ public sealed class MissionLayout
     public const int TutorialDrillHealth = 3;
 
     // 손으로 만든 맵의 지형과 임무 배치에 처음 적 자리 initialEnemySpots를 넣어 만든다.
-    private static MissionLayout Handmade(EnemySpot[] initialEnemySpots)
+    // brief면 시설을 두지 않고 탈출 지점을 캠프에 둔다(CreateBrief). 벽과 보급은 같다.
+    private static MissionLayout Handmade(EnemySpot[] initialEnemySpots, bool brief)
     {
         int columns = 40;
         int rows = 30;
@@ -394,6 +404,10 @@ public sealed class MissionLayout
         };
         // 맵 가운데(1080, 710)를 둘러싼 타원(가로 650, 세로 540)이다.
         SpawnRing reinforcements = new SpawnRing(FixedVector.FromInt(1080, 710), 650, 540);
+        if (brief)
+        {
+            return new MissionLayout(columns, rows, tiles, camp, camp, new FixedVector[0], supplies, initialEnemySpots, reinforcements);
+        }
         return new MissionLayout(columns, rows, tiles, camp, FixedVector.FromInt(1080, 1130), facilities, supplies,
             initialEnemySpots, reinforcements);
     }
