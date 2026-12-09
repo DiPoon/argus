@@ -1067,6 +1067,21 @@ test('the settings screen swaps keys, refuses browser keys, clears with Delete o
   await page.keyboard.up('Enter');
   await expect(page.locator('#key-dialog')).toBeVisible();
   await expect(page.locator('.key-cell.capturing')).toHaveCount(0);
+  // "닫기"를 누른 Enter를 쥐고 있어도 다시 열리지 않는다. 로비에서는 닫히며 포커스가 여는 버튼으로 돌아와, 그 버튼이 자동 반복에 눌렸다(PR #45 열째 리뷰 1).
+  await page.locator('#key-close').focus();
+  await page.keyboard.down('Enter');
+  await expect(page.locator('#key-dialog')).toBeHidden();
+  await expect(page.locator('#key-settings')).toBeFocused();
+  for (let i = 0; i < 2; i++) await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(page.locator('#key-dialog')).toBeHidden();
+  // 누르고 있는 Tab은 여는 버튼도 지나간다.
+  await page.locator('#sound-volume-top').focus();
+  await page.keyboard.down('Tab');
+  await expect(page.locator('#key-settings')).toBeFocused();
+  await page.keyboard.down('Tab');
+  await expect(page.locator('#key-settings')).not.toBeFocused();
+  await page.keyboard.up('Tab');
 });
 
 test('a Firefox player who puts Shift and the right button together is told that Firefox shows its menu on Shift+right click', async ({ browser }) => {
