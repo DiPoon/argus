@@ -294,6 +294,15 @@ test('leaving a running squad operation and joining it again returns to the same
     await expect(alpha.locator('#toast div').filter({ hasText: '나갔던 대원' })).toHaveText('나갔던 대원으로 돌아왔습니다');
     await expect(bravo.locator('#team-count')).toHaveText('2 / 4');
 
+    // 나와서 훈련에 잠깐 들렀다 와도 같다. 훈련에 들어가며 나온 기록을 지웠을 때는 새 대원이 되어 세 자리를 차지했다(PR #48 16차 리뷰 2).
+    await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
+    await alpha.locator('#lobby-tutorial').click();
+    await expect(alpha.locator('body')).toHaveClass(/\btutorial\b/);
+    await alpha.locator('#leave').click();
+    await alpha.locator('#create').click();
+    await expect(alpha.locator('#room-code')).toHaveText(room);
+    await expect(alpha.locator('#team-count')).toHaveText('2 / 4');
+
     // 나온 지 오래되어(재접속 유예가 거의 끝남) 몸이 곧 빠질 때는 그 토큰을 쓰지 않고 새로 참가한다. 옛 몸은 유예가 끝날 때까지 남는다.
     await alpha.getByRole('button', { name: /작전에서 나가기/ }).click();
     await alpha.evaluate(() => {
@@ -794,7 +803,7 @@ async function fakeEndWithNext(page: Page) {
 // 곳이면 card). 검사가 밖에서 재면 느린 실행기에서 막는 시간이 지난 뒤일 수 있어 페이지 안에서 잰다.
 async function watchResult(page: Page, text: string, mash = false) {
   await page.evaluate(([text, mash]) => {
-    const mashed: { press: number, hit: string }[] = [];
+    const mashed: { press: number, at: number, hit: string }[] = [];
     Object.assign(window, { mashed });
     const result = document.getElementById('result')!, again = document.getElementById('again')!;
     const seen: string[] = [];
@@ -802,24 +811,25 @@ async function watchResult(page: Page, text: string, mash = false) {
       for (const id of ['again', 'result-lobby']) {
         const button = document.getElementById(id)!, area = button.getBoundingClientRect();
         const hit = document.elementFromPoint(area.left + area.width / 2, area.top + area.height / 2);
-        seen.push(button.contains(hit) ? id : result.contains(hit) ? 'card' : 'outside');
+        // 화면 밖이면(null) 누를 수 없다. 휴대폰의 카드는 위쪽 줄 높이(ResizeObserver)를 받기 전의 한순간 버튼이 화면 밖에 있다.
+        seen.push(button.contains(hit) ? id : hit === null || result.contains(hit) ? 'card' : 'outside');
       }
     };
     Object.assign(window, { seen, look });
     new MutationObserver((_, observer) => {
       if (result.hidden || !again.textContent!.startsWith(text)) return;
       observer.disconnect();
-      // 한 번 그려진 뒤에 잰다. 휴대폰의 카드는 위쪽 줄 높이(ResizeObserver)를 받아 첫 화면에서 자리를 잡는다.
-      requestAnimationFrame(() => requestAnimationFrame(look));
+      const shown = performance.now();
+      look();
       window.setTimeout(look, 500);
       // 싸우던 손이 0.15초마다 2.4초까지 다음 작전 버튼 자리를 누른다. 간격을 막음이 늘어나는 0.4초보다 넉넉히 짧게 두어 느린 실행기에서도 이어진다.
       if (mash) for (let press = 300; press <= 2400; press += 150) {
         window.setTimeout(() => {
           const area = again.getBoundingClientRect();
-          const at = { clientX: area.left + area.width / 2, clientY: area.top + area.height / 2, bubbles: true };
-          const hit = document.elementFromPoint(at.clientX, at.clientY)!;
-          mashed.push({ press, hit: again.contains(hit) ? 'again' : 'card' });
-          hit.dispatchEvent(new PointerEvent('pointerdown', at));
+          const where = { clientX: area.left + area.width / 2, clientY: area.top + area.height / 2, bubbles: true };
+          const hit = document.elementFromPoint(where.clientX, where.clientY) ?? result;
+          mashed.push({ press, at: performance.now() - shown, hit: again.contains(hit) ? 'again' : 'card' });
+          hit.dispatchEvent(new PointerEvent('pointerdown', where));
         }, press);
       }
     }).observe(result, { attributes: true, childList: true, subtree: true });
@@ -843,10 +853,14 @@ for (const [name, phone] of [['a PC', false], ['a phone', true]] as const) {
       // (PR #48 15차 리뷰 1). 뒤의 지도로 새지도 않는다.
       await expect.poll(() => seenResult(page)).toEqual(['card', 'card', 'card', 'card']);
       // 누름이 이어지는 동안에는 더 막는다(0.8초로 못 박았을 때는 조금 더 연타한 사람이 그대로 걸렸다). 다만 2초까지다.
-      const mashed = () => page.evaluate(() => (window as unknown as { mashed: { press: number, hit: string }[] }).mashed);
+      const mashed = () => page.evaluate(() => (window as unknown as { mashed: { press: number, at: number, hit: string }[] }).mashed);
       await expect.poll(async () => (await mashed()).length).toBe(15);
-      for (const { press, hit } of await mashed()) {
-        if (press <= 1800) expect(hit, `${press}ms`).toBe('card');
+      // 느린 기계에서는 누르기로 한 시각(press)보다 늦게 누른다(at). 실제로 누른 시각이 2초 안이고 그때까지 누름 사이가 벌어지지 않았을 때만 막혔어야
+      // 한다. 벌어졌으면 막음이 풀린 것이 맞다. 2초 상한 뒤에 누르기로 한 것은 막음을 푸는 타이머보다 뒤에 돌므로 언제 눌렀든 받아야 한다.
+      let last = 400;
+      for (const { press, at, hit } of await mashed()) {
+        if (at - last < 350 && at < 1900) { expect(hit, `${Math.round(at)}ms`).toBe('card'); last = Math.max(last, at); }
+        else last = -Infinity;
         if (press >= 2250) expect(hit, `${press}ms`).toBe('again');
       }
       await expect(page.locator('#result')).not.toHaveClass(/\bheld\b/);
@@ -899,6 +913,20 @@ test('after another tab switched squads, going to the lobby from the result scre
     await expect(page.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
     // 결과 카드의 다음 작전 줄도 처음 값으로 비웠다(방마다 바뀌는 글, 8차 리뷰 4).
     expect(await page.locator('#result-next').textContent()).toBe('');
+    // 이 로비에 분대 링크를 붙여 넣으면 남은 초대를 치우고 그 분대의 작전을 앞세운다. 남겼을 때는 분대를 바꿨다고 알리면서 주된 버튼과 Enter가
+    // 초대의 방으로 들어갔다(16차 리뷰 1).
+    const pasted = newSquadSecret();
+    await page.evaluate(secret => { location.hash = `squad=${secret}`; }, pasted);
+    await expect(page.locator('#squad-text')).toHaveText('받은 링크의 분대로 바꿨습니다');
+    await expect(page.locator('#lobby')).not.toHaveClass(/\binvited\b/);
+    await expect(page.locator('#create')).toHaveClass(/\bprimary\b/);
+    await expect(page.locator('#create')).toBeEnabled();
+    await page.route('**/api/**', route => route.fulfill({ status: 409, json: { error: '시험' } }));
+    const sent = page.waitForRequest(request => request.url().endsWith('/enter') || request.url().endsWith('/join'));
+    await expect(page.getByLabel('호출명')).toBeFocused();
+    await page.keyboard.press('Enter');
+    expect(new URL((await sent).url()).pathname).toBe('/api/squads/enter');
+    expect((JSON.parse((await sent).postData()!) as { squad: string }).squad).toBe(pasted);
   } finally { await context.close(); }
 });
 
@@ -941,6 +969,8 @@ test('a member by room code whose connection expires on the result screen keeps 
     // 그 장면을 만든다. 방 코드로 들어온 사람은 받은 다음 작전의 참가가 로비에 남는다. 남지 않았을 때는 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
     state.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
     await expect(charlie.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.');
+    // 왜 로비에 왔는지는 작전 버튼 아래에 있다. 첫 화면 밖이므로 보이게 스크롤한다(PR #48 16차 리뷰 7).
+    await expect(charlie.locator('#lobby-error')).toBeInViewport({ ratio: 1 });
     await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
     await expect(charlie.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
     // 분대 주소로 들어온 사람은 로비의 주된 버튼이 분대의 작전으로 가므로 받은 코드를 앞세우지 않는다.
@@ -1268,6 +1298,21 @@ test('a press on the arrow of the main button still counts when the squad status
   await expect(page.locator('#lobby-error')).toHaveText('시험');
 });
 
+test('an entry the server never answers is given up with a note, and the lobby takes presses again', async ({ page }) => {
+  await page.goto(quietRoom);
+  // 망이 반쯤 끊겨 들어가기의 답이 오지 않는다. 기다리는 동안 로비는 누름을 받지 않는다. 시간 제한이 없었을 때는 새로 고칠 때까지 그대로였다
+  // (PR #48 16차 리뷰 3).
+  await page.route('**/api/squads/enter', () => { });
+  await page.locator('#create').click();
+  await expect(page.locator('#lobby')).toHaveClass(/\bheld\b/);
+  await expect(page.locator('#lobby-error')).toHaveText('서버가 답하지 않습니다. 다시 눌러 주세요.', { timeout: 20000 });
+  await expect(page.locator('#lobby-error')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#lobby')).not.toHaveClass(/\bheld\b/);
+  // 망이 돌아와 다시 누르면 들어간다.
+  await page.unroute('**/api/squads/enter');
+  await enterSquad(page, 'Alpha');
+});
+
 for (const [id, name] of [['again', 'the next operation'], ['result-lobby', 'the lobby']] as const) {
   test(`a second press right after leaving the result screen for ${name} does not change the loadout behind it`, async ({ page }) => {
     const state = await fakeEndWithNext(page);
@@ -1314,13 +1359,23 @@ test('on a phone the button that joins the operation everyone left is tall enoug
   try {
     const page = await context.newPage();
     await page.addInitScript(secret => localStorage.setItem('argus-squad', secret), newSquadSecret());
-    const operation = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 754 };
+    const deserted = { room: 'ABCDEF', players: 1, present: 0, fighting: 0, maxPlayers: 4, phase: 'active', elapsed: 754 };
+    let operation: typeof deserted | null = deserted;
     await page.route('**/api/squads/status', route => route.fulfill({ json: { operation } }));
+    // 분대 상태를 다시 묻게 한다.
+    const ask = async (next: typeof operation, text: string) => {
+      operation = next;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(page.locator('#squad-text')).toHaveText(text);
+    };
+    // 호출명, 주된 버튼, 방 코드 참가의 자리다.
+    const places = () => page.evaluate(() => ['callsign', 'create', 'join'].map(id => document.getElementById(id)!.getBoundingClientRect().top));
     await page.goto('/');
-    await expect(page.locator('#squad-rejoin')).toBeVisible();
     for (const size of [{ width: 844, height: 390 }, { width: 740, height: 320 }, { width: 568, height: 320 }, { width: 533, height: 320 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
       const name = `${size.width}x${size.height}`;
       await page.setViewportSize(size);
+      await ask(deserted, '분대 작전 12:34 · 접속한 대원 없음');
+      await expect(page.locator('#squad-rejoin'), name).toBeVisible();
       // 글은 머리글 크기(12px)라 그것만으로는 누르기 어렵다. 가운데에서 위아래로 이 버튼이 받는 높이를 잰다(PR #48 11차 리뷰).
       const measured = await page.evaluate(() => {
         const button = document.getElementById('squad-rejoin')!, area = button.getBoundingClientRect(), panel = document.querySelector('.loadout-panel')!;
@@ -1333,6 +1388,26 @@ test('on a phone the button that joins the operation everyone left is tall enoug
       });
       expect(measured.height, name).toBeGreaterThanOrEqual(40);
       expect(measured.overflows, name).toBe(false);
+      // 이 버튼이 생기고 사라져도 아래의 버튼들은 그 자리다. 움직였을 때는 마침 그 순간의 누름이 다른 것에 떨어졌다(PR #48 16차 리뷰 5).
+      const before = await places();
+      await ask({ ...deserted, players: 2, present: 2, fighting: 1 }, '분대 작전 12:34 · 2/4명 · 전투 1');
+      await expect(page.locator('#squad-rejoin'), name).toBeHidden();
+      expect(await places(), name).toEqual(before);
+      await ask(null, '내 분대 · 진행 중인 작전 없음');
+      expect(await places(), name).toEqual(before);
+      // 새 분대를 한 번 눌러 확인을 물을 때 옆 버튼의 글이 꺾이지 않는다. 긴 확인 문구가 옆 버튼까지 줄였다(16차 리뷰 4).
+      const tools = () => page.evaluate(() => [...document.querySelectorAll('.touch-entry-tools button')].map(button => Math.round(button.getBoundingClientRect().height)));
+      const calm = await tools();
+      await page.locator('#new-squad').tap();
+      await expect(page.locator('#new-squad'), name).toHaveText('확인?');
+      expect(await tools(), name).toEqual(calm);
+      // 확인을 마저 누르면 두 줄을 쓰는 긴 안내가 뜬다. 그래도 그 자리다. 첫 누름에서 0.7초 안의 누름은 확인으로 치지 않는다.
+      await page.waitForTimeout(800);
+      await page.locator('#new-squad').tap();
+      await expect(page.locator('#squad-text'), name).toHaveText('새 분대를 만들었습니다 · 작전을 시작하고 링크를 나누세요');
+      expect(await places(), name).toEqual(before);
+      await page.goto('about:blank');
+      await page.goto('/');
     }
   } finally { await context.close(); }
 });

@@ -273,6 +273,8 @@ test('a malformed invite is dropped with a note, and a lower-case code still cou
   await page.goto('/?room=abc');
   await expectOrdinary(page);
   await expect(page.locator('#lobby-error')).toContainText('초대 링크의 방 코드가 올바르지 않습니다');
+  // 안내는 작전 버튼 아래라 첫 화면에 없다. 보이게 스크롤한다(PR #48 16차 리뷰 7).
+  await expect(page.locator('#lobby-error')).toBeInViewport({ ratio: 1 });
   expect(new URL(page.url()).search).toBe('');
   await page.goto('/?room=abc234');
   await expectInvited(page, 'ABC234');
