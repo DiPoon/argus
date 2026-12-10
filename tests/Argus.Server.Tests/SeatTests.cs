@@ -334,6 +334,9 @@ internal static class SeatTests
         lock (room.Gate)
         {
             Check(!room.Peers.ContainsKey(playerA.Id), "떼어 낸 연결이 방에 남았습니다");
+            // 닫히기를 기다리는 그 연결로 온 입력·투입·양보는 받지 않는다(Program의 수신 루프가 이것으로 거른다).
+            Check(!RoomHost.Hears(room, playerA, peerA), "떼어 낸 연결의 메시지를 받습니다");
+            Check(RoomHost.Hears(room, playerC, peerC), "붙어 있는 연결의 메시지를 받지 않습니다");
         }
         // A가 닫히기를 기다리는 그 1초 안에 다른 망에서 돌아간다. 떼어 낸 옛 연결로 늦게 닿은 leave는 돌아간 A를 다시 떠난 것으로 적지 않는다(자체 리뷰 1).
         Guest? back = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, a.Token, null, out failure);

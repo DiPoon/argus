@@ -1116,13 +1116,21 @@ public sealed class RoomHost : BackgroundService
         return null;
     }
 
+    // 그 연결로 온 메시지(입력·투입·장비·양보·나가기·제보)를 받을지다. 교체된 연결(다른 연결 번호)과 떼어 낸 연결(HTTP 나가기가 뗌,
+    // 방에 붙어 있지 않음)의 메시지는 받지 않는다. 떼어 낸 연결은 서버가 닫기를 마치기까지(1초까지) 남는데, 그동안 받으면 끊긴 몸이 다시
+    // 걷거나 투입해 자리를 가지고, 다른 망에서 돌아간 대원을 늦게 닿은 leave가 다시 떠난 것으로 적었다(PR #53 자체 리뷰). 방 잠금 안에서 부른다.
+    public static bool Hears(Room room, Player player, Peer peer)
+    {
+        return player.Connection == peer.Connection && room.Holds(player, peer);
+    }
+
     // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림과,
     // 그 대원이 이 연결 밖에서 돌아간 뒤(Peer.Retired) 늦게 닿은 알림은 버린다.
     public void MarkLeft(Room room, Player player, Peer peer)
     {
         lock (room.Gate)
         {
-            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired || !room.Holds(player, peer) || !room.Match.Players.Contains(player))
+            if (!IsRegistered(room) || !Hears(room, player, peer) || peer.Retired || !room.Match.Players.Contains(player))
             {
                 return;
             }
