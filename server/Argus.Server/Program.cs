@@ -577,7 +577,8 @@ internal static class Program
             JsonElement root = document.RootElement;
             lock (room.Gate)
             {
-                if (player.Connection != peer.Connection)
+                // 교체된 연결과, HTTP 나가기가 떼어 내 닫히기를 기다리는 연결의 메시지는 받지 않는다(Room.Holds).
+                if (player.Connection != peer.Connection || !room.Holds(player, peer))
                 {
                     return;
                 }

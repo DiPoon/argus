@@ -205,6 +205,19 @@ public sealed class Room
     public Match Match { get; }
     public Dictionary<string, Player> Tokens { get; } = new Dictionary<string, Player>();
     public Dictionary<string, Peer> Peers { get; } = new Dictionary<string, Peer>();
+
+    // 그 연결이 지금 그 대원에게 붙어 있는 연결인지다. 떼어 낸 연결(HTTP 나가기가 뗌, PR #53 3차 리뷰 1)은 닫히기까지 1초쯤 남아 있는데,
+    // 그동안 그 연결로 온 입력·투입·나가기는 받지 않는다. 받으면 끊긴 몸이 다시 걷거나, 그 사이 다른 망에서 돌아간 대원을 늦게 닿은 leave가
+    // 다시 떠난 것으로 적었다(자체 리뷰 1). 방 잠금 안에서 부른다.
+    public bool Holds(Player player, Peer peer)
+    {
+        Peer? current;
+        if (!Peers.TryGetValue(player.Id, out current))
+        {
+            return false;
+        }
+        return current == peer;
+    }
     public DateTime LastVisit { get; set; } = DateTime.UtcNow;
     // 방을 만든 접속 주소다. 한 주소가 동시에 가질 수 있는 방 수를 셀 때 쓴다. 상한에서 뺀 주소면 null이다.
     public string? Address { get; }
@@ -1080,7 +1093,9 @@ public sealed class RoomHost : BackgroundService
             // 그 대원에게 붙어 있는 연결을 떼고 닫는다(PR #53 3차 리뷰 1). 사람이 이 토큰으로 나가겠다고 누른 것이라 그 연결을 더 믿지 않는다.
             // 휴대폰 망이 바뀌면 서버는 반쯤 열린 옛 연결을 TCP가 포기할 때(리눅스 기본 15분가량)까지 접속한 것으로 알아, 쓰러져 기다리던
             // 사람의 자리가 그동안 비지 않았다(Match는 접속해 있는 대원의 자리를 나간 표시로 비우지 않는다). 정말 살아 있던 다른 탭이었다면
-            // 닫힌(1000) 뒤 다시 붙으면서 Connect가 나간 표시를 지우므로, 싸우는 대원은 자리를 지킨다.
+            // 닫힌(1000) 뒤 다시 붙으면서 Connect가 나간 표시를 지우므로, 싸우는 대원은 자리를 지킨다. 그 대원이 이미 쓰러져 기다리던 중이거나
+            // 다시 붙기 전(1.5초쯤)에 쓰러지면 자리가 빈다. 서버는 반쯤 열린 연결과 살아 있는 연결을 가리지 못한다(자체 리뷰 2, 남는 한계).
+            // 공식 클라이언트에서 같은 토큰의 살아 있는 탭에 나가기가 닿는 길은 좁고, 손해는 그 토큰의 주인만 본다.
             if (room.Peers.TryGetValue(player.Id, out Peer? peer))
             {
                 Detach(room, player, peer);
@@ -1107,7 +1122,7 @@ public sealed class RoomHost : BackgroundService
     {
         lock (room.Gate)
         {
-            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired || !room.Match.Players.Contains(player))
+            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired || !room.Holds(player, peer) || !room.Match.Players.Contains(player))
             {
                 return;
             }
