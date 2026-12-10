@@ -469,6 +469,9 @@ let deployRequested = false;
 // 자리 양보를 보내고 답(내 자리가 0이 된 스냅샷이나 오류)을 기다리는 중이다. 그동안 버튼을 숨겨 둘째 누름이 나가지 않게 한다.
 // 더블클릭하면 첫 누름으로 양보가 됐는데 둘째 누름이 거절되어 실패 안내가 떴다(PR #53 2차 리뷰 3).
 let yieldRequested = false;
+// 자리가 났다는 서버 안내가 덧붙이는 글자다(서버 Match.SeatFreedSuffix). 이 글자가 든 안내가 왔으면 같은 일의 화면 알림을 띄우지 않는다.
+// 서버의 글자를 바꾸면 함께 고친다. spectate.spec이 두 파일의 글자가 같은지 본다(PR #53 3차 리뷰 2).
+const seatNoticeText = '구경 중인 대원이 투입할 수 있습니다';
 const keys = new Set<string>();
 let mouse = { x: 0, y: 0, known: false };
 // 다시 눌러야 하는 키(staleKeys)는 누르고 있어도 누르고 있는 것으로 치지 않는다. 같은 슬롯의 다른 입력을
@@ -1096,7 +1099,7 @@ function connect() {
     if (me()?.state !== 'waiting' || me()?.seat === 0) yieldRequested = false;
     // 서버 안내가 이미 "구경 중인 대원이 투입할 수 있습니다"를 알렸으면(양보, 나간 사람의 자리) 같은 일을 한 줄 더 띄우지 않는다. 알림은 세 줄까지다.
     // 서버 안내가 덧붙이지 않는 때(재접속 유예가 끝나 몸이 빠짐)에만 화면이 알린다(PR #53 2차 리뷰 4).
-    const toldSeat = snapshot.notices.some(notice => notice.id > lastNotice && notice.text.includes('구경 중인 대원이 투입할 수 있습니다'));
+    const toldSeat = snapshot.notices.some(notice => notice.id > lastNotice && notice.text.includes(seatNoticeText));
     if (wasWatching && !toldSeat && snapshot.phase !== 'ended' && me()?.seat === 0 && snapshot.players.filter(member => member.seat > 0).length < snapshot.seats) {
       toast('투입 자리가 났습니다 · 먼저 투입하는 대원이 자리를 갖습니다', false);
     }
