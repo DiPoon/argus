@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
@@ -180,6 +181,17 @@ test('a spectator is told when a seat frees, and a second presser for the same s
     for (const fighter of fighters) fighter.close();
     await host.close();
   }
+});
+
+// 화면은 서버 안내의 덧붙임 글자(Match.SeatFreedSuffix)를 찾아 같은 일의 알림을 한 줄 더 띄우지 않는다. 두 글자가 어긋나면 아래 검사의 가짜 안내로는
+// 드러나지 않고 실제 화면에서 알림 두 줄이 돌아오므로, 두 파일의 글자가 같은지 본다(PR #53 3차 리뷰 2).
+test('the client looks for the same seat notice words the server adds', () => {
+  const server = readFileSync(new URL('../../server/Argus.Server/Game/Match.cs', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  const serverWords = server.match(/SeatFreedSuffix = "([^"]+)"/)?.[1];
+  const clientWords = client.match(/const seatNoticeText = '([^']+)'/)?.[1];
+  expect(serverWords).toBeTruthy();
+  expect(clientWords).toBe(serverWords);
 });
 
 test('a seat freed with the server notice telling spectators to deploy does not add a second notice of the same thing', async ({ browser, request }) => {

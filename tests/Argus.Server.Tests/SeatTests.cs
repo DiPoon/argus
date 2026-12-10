@@ -18,6 +18,7 @@ internal static class SeatTests
         tests.Add(new TestCase("Someone joining a room with free seats deploys at once", FreeSeats));
         tests.Add(new TestCase("A leave that reaches a member still connected does not take the seat when that member falls", StrayLeave));
         tests.Add(new TestCase("Leaving an ended operation frees no seat and says nothing about deploying", LeaveEnded));
+        tests.Add(new TestCase("A leave over HTTP drops the half-open connection still attached, so a fallen member's seat frees at once, and a live tab that reconnects keeps its seat", HttpLeaveDropsHalfOpen));
         tests.Add(new TestCase("The operation fails when the last fighter falls however many people watch", WipeWithSpectators));
         tests.Add(new TestCase("A room takes eight people and refuses the ninth as full, also through the squad address", RoomFull));
         tests.Add(new TestCase("A member who left while fighting and goes back keeps the seat", ReturnKeepsSeat));
@@ -292,6 +293,63 @@ internal static class SeatTests
         Advance(match, 0.1);
         Equal(fighters[0].Seat, 1);
         Equal(match.Notices[match.Notices.Count - 1].Id, last);
+    }
+
+    // 휴대폰 망이 바뀐 뒤 쓰러져 "작전에서 나가기"를 누르면, leave 메시지는 죽은 연결로 사라지고 HTTP 나가기만 닿는다. 서버는 반쯤 열린 옛 연결을
+    // 아직 접속한 것으로 알아, 자리가 TCP가 포기할 때(15분가량)까지 비지 않았다(PR #53 3차 리뷰 1). HTTP 나가기는 붙어 있던 연결을 떼고 닫는다.
+    // 정말 살아 있던 다른 탭이었다면 다시 붙으면서 나간 표시가 지워져, 그 뒤에 쓰러져도 자리를 지킨다.
+    private static void HttpLeaveDropsHalfOpen()
+    {
+        using RoomHost host = NewHost(null, true);
+        EntryFailure failure;
+        Guest a = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, null, out failure)!;
+        Guest c = host.EnterSquad(Alpha, new EntryRequest("c", null, EntryRequest.QuietLayout), null, null, out failure)!;
+        (Room room, Player playerA, Peer peerA) = host.Attach(a.Room, a.Token)!.Value;
+        (Room sameRoom, Player playerC, Peer peerC) = host.Attach(c.Room, c.Token)!.Value;
+        lock (room.Gate)
+        {
+            Check(room.Match.Deploy(playerA, room.Match.Layout.Camp.X.ToDouble(), room.Match.Layout.Camp.Y.ToDouble()));
+            Check(room.Match.Deploy(playerC, room.Match.Layout.Camp.X.ToDouble(), room.Match.Layout.Camp.Y.ToDouble()));
+        }
+        host.StepRoom(room.Match.Code, room, (int)Rules.ToTicks(room.Match.Rules.DeploySeconds) + 2, false);
+        lock (room.Gate)
+        {
+            Equal(playerA.Seat, 1);
+            Equal(playerC.Seat, 2);
+            room.Match.Hurt(playerA, 1000);
+            Equal(playerA.State, "waiting");
+        }
+        // A의 연결은 반쯤 열린 채 붙어 있다(서버는 끊긴 줄 모른다). HTTP 나가기만 닿는다.
+        host.MarkLeft(a.Room, a.Token);
+        host.StepRoom(room.Match.Code, room, 1, false);
+        lock (room.Gate)
+        {
+            Check(!playerA.Connected, "HTTP 나가기가 붙어 있던 연결을 떼지 않았습니다");
+            Equal(playerA.Seat, 0);
+            Check(room.Match.Players.Contains(playerA), "나간 사람의 몸이 유예 전에 빠졌습니다");
+        }
+        // 송신 통로를 닫으면 소켓 처리가 서버 쪽에서 연결을 닫는다(1000). 남은 메시지가 있을 수 있어 더 쓸 수 없는지로 본다.
+        Check(!peerA.Outgoing.Writer.TryWrite(new OutgoingMessage(new byte[0], -1, false)), "떼어 낸 연결의 송신을 닫지 않았습니다");
+        lock (room.Gate)
+        {
+            Check(!room.Peers.ContainsKey(playerA.Id), "떼어 낸 연결이 방에 남았습니다");
+        }
+        // C는 살아 있는데 같은 토큰의 다른 탭에서 HTTP 나가기가 닿았다. 연결이 닫히고 C의 탭이 곧 다시 붙는다. 그 뒤에 쓰러져도 자리는 그대로다.
+        host.MarkLeft(c.Room, c.Token);
+        Check(!peerC.Outgoing.Writer.TryWrite(new OutgoingMessage(new byte[0], -1, false)), "살아 있던 탭의 연결도 닫혀야 다시 붙습니다");
+        (Room again, Player playerAgain, Peer peerAgain) = host.Attach(c.Room, c.Token)!.Value;
+        lock (again.Gate)
+        {
+            Check(!playerAgain.Left, "다시 붙었는데 나간 표시가 남았습니다");
+            again.Match.Hurt(playerAgain, 1000);
+        }
+        host.StepRoom(again.Match.Code, again, 2, false);
+        lock (again.Gate)
+        {
+            Equal(playerAgain.Seat, 2);
+        }
+        host.Detach(again, playerAgain, peerAgain);
+        Check(sameRoom == room, "두 대원이 다른 방에 들었습니다");
     }
 
     private static void FreeSeats()
