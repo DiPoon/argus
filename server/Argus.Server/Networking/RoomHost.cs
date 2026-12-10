@@ -1077,6 +1077,14 @@ public sealed class RoomHost : BackgroundService
                 return;
             }
             room.Match.Leave(player);
+            // 그 대원에게 붙어 있는 연결을 떼고 닫는다(PR #53 3차 리뷰 1). 사람이 이 토큰으로 나가겠다고 누른 것이라 그 연결을 더 믿지 않는다.
+            // 휴대폰 망이 바뀌면 서버는 반쯤 열린 옛 연결을 TCP가 포기할 때(리눅스 기본 15분가량)까지 접속한 것으로 알아, 쓰러져 기다리던
+            // 사람의 자리가 그동안 비지 않았다(Match는 접속해 있는 대원의 자리를 나간 표시로 비우지 않는다). 정말 살아 있던 다른 탭이었다면
+            // 닫힌(1000) 뒤 다시 붙으면서 Connect가 나간 표시를 지우므로, 싸우는 대원은 자리를 지킨다.
+            if (room.Peers.TryGetValue(player.Id, out Peer? peer))
+            {
+                Detach(room, player, peer);
+            }
         }
     }
 

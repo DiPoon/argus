@@ -411,13 +411,16 @@ public sealed partial class Match
 
     // 자리가 빈 안내다. 그 자리를 비운 사람 말고 자리 없는 사람이 있을 때만 투입할 수 있다고 덧붙인다. 없을 때 덧붙이면 둘이 하는 작전이나
     // 혼자 하는 훈련장에서 없는 구경꾼을 부르는 안내가 뜬다(PR #53 리뷰 nit 1).
+    // 공식 클라이언트(main.ts의 seatNoticeText·toldSeat)가 이 덧붙임 글자(SeatFreedSuffix)를 찾아, 같은 일의 화면 알림을 한 줄 더 띄우지 않는다.
+    // 글자를 바꾸면 main.ts도 함께 고친다. spectate.spec이 두 글자가 같은지 본다(PR #53 3차 리뷰 2).
+    public const string SeatFreedSuffix = "구경 중인 대원이 투입할 수 있습니다";
     private string SeatFreedNotice(string text, Player freed)
     {
         for (int i = 0; i < Players.Count; i++)
         {
             if (Players[i] != freed && Players[i].Seat == 0)
             {
-                return text + " · 구경 중인 대원이 투입할 수 있습니다";
+                return text + " · " + SeatFreedSuffix;
             }
         }
         return text;
@@ -763,7 +766,8 @@ public sealed partial class Match
             Player player = Players[i];
             // 나가기로 나온 대원은 투입을 기다리는 몸이 되면 자리를 잃는다(Leave). 몸은 재접속 유예 동안 남아, 돌아오면 같은 대원으로 구경한다.
             // 접속해 있는 대원은 빼지 않는다. 같은 토큰을 쥔 다른 탭이나 늦게 닿은 HTTP 나가기가 싸우는 대원에게 나간 표시를 남기면, 쓰러질 때마다
-            // 자리를 잃고 구경으로 밀렸다(PR #53 2차 리뷰 1). 공식 클라이언트는 나가기를 보낸 뒤 곧 연결을 닫으므로 그때 빈다.
+            // 자리를 잃고 구경으로 밀렸다(PR #53 2차 리뷰 1). 공식 클라이언트는 나가기를 보낸 뒤 곧 연결을 닫고, HTTP 나가기는 붙어 있던 연결을
+            // 떼므로(RoomHost.MarkLeft, 3차 리뷰 1. 망이 바뀌어 반쯤 열린 연결) 그 다음 틱에 빈다.
             // 끝난 작전에서는 빼지 않는다. 투입할 수 없는데 결과 화면에 "투입할 수 있습니다"가 떴다(2차 리뷰 2).
             if (player.Left && !player.Connected && player.State == "waiting" && player.Seat > 0 && Phase != "ended")
             {
