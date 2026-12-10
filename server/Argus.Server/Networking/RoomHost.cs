@@ -206,9 +206,7 @@ public sealed class Room
     public Dictionary<string, Player> Tokens { get; } = new Dictionary<string, Player>();
     public Dictionary<string, Peer> Peers { get; } = new Dictionary<string, Peer>();
 
-    // 그 연결이 지금 그 대원에게 붙어 있는 연결인지다. 떼어 낸 연결(HTTP 나가기가 뗌, PR #53 3차 리뷰 1)은 닫히기까지 1초쯤 남아 있는데,
-    // 그동안 그 연결로 온 입력·투입·나가기는 받지 않는다. 받으면 끊긴 몸이 다시 걷거나, 그 사이 다른 망에서 돌아간 대원을 늦게 닿은 leave가
-    // 다시 떠난 것으로 적었다(자체 리뷰 1). 방 잠금 안에서 부른다.
+    // 그 연결이 지금 그 대원에게 붙어 있는 연결인지만 본다. 그 연결의 메시지를 받을지는 RoomHost.Hears가 정한다. 방 잠금 안에서 부른다.
     public bool Holds(Player player, Peer peer)
     {
         Peer? current;
