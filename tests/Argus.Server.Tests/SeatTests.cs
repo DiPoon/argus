@@ -18,7 +18,7 @@ internal static class SeatTests
         tests.Add(new TestCase("Someone joining a room with free seats deploys at once", FreeSeats));
         tests.Add(new TestCase("A leave that reaches a member still connected does not take the seat when that member falls", StrayLeave));
         tests.Add(new TestCase("Leaving an ended operation frees no seat and says nothing about deploying", LeaveEnded));
-        tests.Add(new TestCase("A leave over HTTP drops the half-open connection still attached, so a fallen member's seat frees at once, and a live tab that reconnects keeps its seat", HttpLeaveDropsHalfOpen));
+        tests.Add(new TestCase("A leave over HTTP drops the half-open connection still attached, so a fallen member's seat frees at once, the dropped connection is not heard, and a live fighting tab that reconnects keeps its seat", HttpLeaveDropsHalfOpen));
         tests.Add(new TestCase("The operation fails when the last fighter falls however many people watch", WipeWithSpectators));
         tests.Add(new TestCase("A room takes eight people and refuses the ninth as full, also through the squad address", RoomFull));
         tests.Add(new TestCase("A member who left while fighting and goes back keeps the seat", ReturnKeepsSeat));
@@ -297,7 +297,8 @@ internal static class SeatTests
 
     // 휴대폰 망이 바뀐 뒤 쓰러져 "작전에서 나가기"를 누르면, leave 메시지는 죽은 연결로 사라지고 HTTP 나가기만 닿는다. 서버는 반쯤 열린 옛 연결을
     // 아직 접속한 것으로 알아, 자리가 TCP가 포기할 때(15분가량)까지 비지 않았다(PR #53 3차 리뷰 1). HTTP 나가기는 붙어 있던 연결을 떼고 닫는다.
-    // 정말 살아 있던 다른 탭이었다면 다시 붙으면서 나간 표시가 지워져, 그 뒤에 쓰러져도 자리를 지킨다.
+    // 정말 살아 있던 다른 탭이었다면 다시 붙으면서 나간 표시가 지워져, 그 뒤에 쓰러져도 자리를 지킨다. 다만 그 탭의 대원이 이미 쓰러져 기다리는
+    // 중이었거나 다시 붙기 전(1.5초쯤)에 쓰러지면 자리가 빈다. 서버는 반쯤 열린 연결과 살아 있는 연결을 가리지 못한다(자체 리뷰 2, 남는 한계).
     private static void HttpLeaveDropsHalfOpen()
     {
         using RoomHost host = NewHost(null, true);
@@ -333,6 +334,14 @@ internal static class SeatTests
         lock (room.Gate)
         {
             Check(!room.Peers.ContainsKey(playerA.Id), "떼어 낸 연결이 방에 남았습니다");
+        }
+        // A가 닫히기를 기다리는 그 1초 안에 다른 망에서 돌아간다. 떼어 낸 옛 연결로 늦게 닿은 leave는 돌아간 A를 다시 떠난 것으로 적지 않는다(자체 리뷰 1).
+        Guest? back = host.EnterSquad(Alpha, new EntryRequest("a", null, EntryRequest.QuietLayout), null, a.Token, null, out failure);
+        Check(back != null && back.Id == a.Id, $"나갔던 A가 돌아가지 못했습니다: {failure}");
+        host.MarkLeft(room, playerA, peerA);
+        lock (room.Gate)
+        {
+            Check(!playerA.Left, "떼어 낸 연결의 늦은 leave가 돌아간 대원을 다시 떠난 것으로 적었습니다");
         }
         // C는 살아 있는데 같은 토큰의 다른 탭에서 HTTP 나가기가 닿았다. 연결이 닫히고 C의 탭이 곧 다시 붙는다. 그 뒤에 쓰러져도 자리는 그대로다.
         host.MarkLeft(c.Room, c.Token);
