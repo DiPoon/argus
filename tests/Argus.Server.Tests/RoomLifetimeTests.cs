@@ -243,22 +243,36 @@ internal static class RoomLifetimeTests
             using RoomHost host = NewHost(store, true);
             string address = "203.0.113.20";
             List<string> rooms = new List<string>();
+            Room? reported = null;
             string? previous = null;
             for (int round = 0; round < 5; round++)
             {
                 Guest guest = Enter(host, Alpha, "solo", previous, address);
                 Check(guest.Room != previous, $"{round + 1}번째에 모두 떠난 작전을 바꾸지 않았습니다");
                 (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
-                Check(host.RoomCount <= 2, $"{round + 1}번째에 이 주소의 방이 {host.RoomCount}개입니다");
+                if (round == 0)
+                {
+                    // 첫 작전에서는 버그 제보를 보냈다. 제보가 든 둔 방은 다음 바꾸기가 곧바로 지우지 않고 30초를 채운다.
+                    // 곧바로 지우면 제보하고 나가 바꾸기를 되풀이해 제보된 기록의 보관분을 몇 분 만에 밀어낼 수 있다.
+                    lock (room.Gate)
+                    {
+                        string why;
+                        Check(host.Report(room, player, "", out why).HasValue, why);
+                    }
+                    reported = room;
+                }
+                Check(host.RoomCount <= 3, $"{round + 1}번째에 이 주소의 방이 {host.RoomCount}개입니다");
                 LeaveOperation(host, room, player, peer);
                 rooms.Add(guest.Room);
                 previous = guest.Room;
             }
-            // 남은 방은 마지막 작전과 바로 앞에 둔 방이다.
-            Equal(host.RoomCount, 2);
+            // 남은 방은 마지막 작전과 바로 앞에 둔 방, 그리고 제보가 든 첫 방이다. 첫 방도 30초가 지나면 지운다.
+            Equal(host.RoomCount, 3);
+            Check(reported!.Expired(DateTime.UtcNow + Room.ReplacedRoomGrace + TimeSpan.FromSeconds(1)), "제보가 든 둔 방이 유예가 지나도 남습니다");
             host.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
-            // 앞서 둔 방은 다음 바꾸기가 지웠고 기록은 그 까닭과 함께 닫혔다. 마지막 작전은 서버를 끌 때 닫혔다.
-            for (int i = 0; i < rooms.Count - 2; i++)
+            // 사이에 둔 방은 다음 바꾸기가 지웠고 기록은 그 까닭과 함께 닫혔다. 남은 방은 서버를 끌 때 닫혔다.
+            ExpectClosedRecording(folder, rooms[0], "shutdown");
+            for (int i = 1; i < rooms.Count - 2; i++)
             {
                 ExpectClosedRecording(folder, rooms[i], "replaced");
             }
@@ -320,6 +334,17 @@ internal static class RoomLifetimeTests
         Equal(back.Id, second.Id);
         (Room again, Player dAgain, Peer dAgainPeer) = host.Attach(back.Room, back.Token)!.Value;
         Check(!again.Expired(DateTime.UtcNow + TimeSpan.FromDays(1)), "돌아와 이어 하는 작전이 닫힐 차례입니다");
+        // D가 싸우는 동안 분대의 E가 장비를 바꾸러 나갔다 한 번 더 새 작전을 시작한다. 앞서 둔 방이라도 D가 있는 방은 지우지 않는다.
+        (Room thirdRoom, Player e, Peer ePeer) = host.Attach(third.Room, third.Token)!.Value;
+        LeaveOperation(host, thirdRoom, e, ePeer);
+        Guest fourth = Enter(host, Bravo, "E", third.Room, address);
+        Check(fourth.Room != third.Room, "모두 떠난 작전을 바꾸지 않았습니다");
+        host.StepRoom(second.Room, again, 1, false);
+        Check(!Closed(dAgainPeer), "다음 바꾸기가 돌아와 싸우는 사람의 방을 닫았습니다");
+        // D가 새로 고쳐 다시 붙어도 그 방이다. 그 뒤로는 새 연결로 이어 간다.
+        (Room Room, Player Player, Peer Peer)? still = host.Attach(second.Room, back.Token);
+        Check(still.HasValue, "다음 바꾸기가 돌아와 싸우는 사람의 방을 지웠습니다");
+        (again, dAgain, dAgainPeer) = still!.Value;
         // 둔 지 10분 동안 이어 하다 다시 나간다.
         lock (again.Gate)
         {
