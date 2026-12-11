@@ -1426,7 +1426,7 @@ test('in a browser not known to send keyups while Cmd is held, keys let go while
   await page.keyboard.down('KeyW');
   await expect.poll(moveY).toBe(-1);
   for (const modifier of ['Shift', 'Alt', 'Control']) await page.keyboard.press(modifier);
-  // 리눅스 xkb 기본 배치에서는 Shift를 쥔 채 누른 Alt가 key Meta(code AltLeft)로 올 수 있다. Cmd는 code로만 가리므로 이것도 잊지 않는다
+  // 리눅스 xkb 기본 배치에서는 Shift를 쥔 채 누른 Alt가 key Meta(code AltLeft)로 올 수 있다. Cmd는 code로 가리고 code가 빈 key Meta만 key로 보므로 이것은 잊지 않는다
   // (Playwright는 그 짝으로 보내지 못해 keyup만 직접 보낸다).
   await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft', key: 'Meta', shiftKey: true })));
   await keepsWalking();
