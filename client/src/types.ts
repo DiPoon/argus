@@ -41,6 +41,8 @@ export interface Player extends Position {
   rawX: number; rawY: number;
   id: string; name: string; slots: Skill[]; state: 'waiting' | 'deploying' | 'alive';
   connected: boolean; hasDeployed: boolean; aim: number; hp: number; maxHp: number;
+  // 가진 투입 자리의 번호(1~seats)다. 0이면 자리 없이 구경한다(이슈 #47). 화면의 대원 색도 이 번호로 고른다.
+  seat: number;
   mana: number; maxMana: number; busy: number; actions: CombatAction[];
   deploy: number; kills: number; deaths: number; ack: number; landingX: number; landingY: number;
 }
@@ -55,6 +57,8 @@ export interface Snapshot {
   // 벽 배열(base64)이다. 칸마다 0 빈 땅, 1 부술 수 있는 벽, 2 부술 수 없는 벽, 3 분대가 아직 보지 못한 칸이다(protocol v5).
   // 판 번호는 벽이 부서지거나 분대가 새 칸을 볼 때 바뀐다.
   walls: string; mapRevision: number;
+  // 투입 자리의 수다(이슈 #47). 방에는 이보다 많은 사람이 들고, 자리 없는 사람은 구경한다.
+  seats: number;
   // 탈출 지점은 분대가 그 칸을 보기 전까지 null이다. 시설과 보급도 본 칸에 있는 것만 온다(protocol v5).
   extraction: (Position & { progress: number; duration: number; unlocked: boolean }) | null;
   map: { width: number; height: number; cell: number; columns: number; rows: number; campX: number; campY: number };
@@ -98,6 +102,7 @@ export function applyWallChanges(walls: string, changes: readonly number[]): str
 export interface Guest { room: string; id: string; token: string }
 // 분대 상태의 답(POST /api/squads/status, 이슈 #46)이다. 진행 중인 작전이 없으면 operation이 null이다.
 // players는 방에 든 대원(연결이 끊겨 복구를 기다리는 대원 포함), present는 지금 방에 있는 대원, fighting은 그 가운데 살아 있거나 투입 중인 대원이다.
-export interface SquadOperation { room: string; players: number; present: number; fighting: number; maxPlayers: number; phase: 'staging' | 'active'; elapsed: number }
+// maxPlayers는 방에 들 수 있는 사람 수(넘으면 가득 참), seated는 투입 자리를 가진 대원, seats는 투입 자리의 수다(이슈 #47).
+export interface SquadOperation { room: string; players: number; present: number; fighting: number; maxPlayers: number; seated: number; seats: number; phase: 'staging' | 'active'; elapsed: number }
 export interface SquadStatus { operation: SquadOperation | null }
 export interface Control { x: number; y: number; aim: number }

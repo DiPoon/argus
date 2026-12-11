@@ -190,7 +190,7 @@ ${welcome}
         <div class="map-top"><span class="map-title"><i></i><span id="view-label">전술 지도 / 투입 위치 선택</span></span><div class="timers"><span id="mission-mini" class="mission-mini"></span><span>경과 <b id="elapsed">00:00</b></span></div><span id="touch-extract" class="mission-mini touch-extract"></span></div>
         <canvas id="minimap" class="minimap" hidden aria-hidden="true"></canvas><div id="tutorial-guide" class="tutorial-guide" hidden></div>
       </div><div id="toast" class="toast" role="status" hidden></div></div><p id="tutorial-live" class="screen-reader" aria-live="polite"></p>
-      <div id="deploy-panel" class="deploy-panel"><div><span class="eyebrow" id="deploy-kicker">READY TO DEPLOY</span><h3 id="deploy-title">투입할 위치를 선택하세요</h3><p id="deploy-description">분대가 본 곳의 빈 지면을 ${pick}. 선택 전에는 계속 대기합니다.</p></div><div class="deploy-actions"><button id="camp" class="secondary">캠프 선택</button><button id="deploy" class="primary" disabled>위치 선택 필요</button></div></div>
+      <div id="deploy-panel" class="deploy-panel"><div><span class="eyebrow" id="deploy-kicker">READY TO DEPLOY</span><h3 id="deploy-title">투입할 위치를 선택하세요</h3><p id="deploy-description">분대가 본 곳의 빈 지면을 ${pick}. 선택 전에는 계속 대기합니다.</p></div><div class="deploy-actions"><button id="yield" class="secondary" hidden>자리 양보</button><button id="camp" class="secondary">캠프 선택</button><button id="deploy" class="primary" disabled>위치 선택 필요</button></div></div>
       <div id="touch-controls" class="touch-controls" hidden>
         <div id="touch-move" class="touch-move" aria-label="이동"><i id="touch-base" class="touch-base" hidden><b id="touch-knob" class="touch-knob"></b></i></div>
         ${[1, 2, 3, 4].map(slot => `<button type="button" class="touch-skill" data-slot="${slot}"><span class="hand"></span><b></b><small></small></button>`).join('')}
@@ -466,6 +466,12 @@ let toastTimer = 0;
 const toastLines: { text: string; until: number }[] = [];
 // 투입 요청을 보내고 서버의 답(투입 중 상태나 오류 안내)을 기다리는 중이다. 그동안 투입 버튼을 막아 두 번 보내지 않는다.
 let deployRequested = false;
+// 자리 양보를 보내고 답(내 자리가 0이 된 스냅샷이나 오류)을 기다리는 중이다. 그동안 버튼을 숨겨 둘째 누름이 나가지 않게 한다.
+// 더블클릭하면 첫 누름으로 양보가 됐는데 둘째 누름이 거절되어 실패 안내가 떴다(PR #53 2차 리뷰 3).
+let yieldRequested = false;
+// 자리가 났다는 서버 안내가 덧붙이는 글자다(서버 Match.SeatFreedSuffix). 이 글자가 든 안내가 왔으면 같은 일의 화면 알림을 띄우지 않는다.
+// 서버의 글자를 바꾸면 함께 고친다. spectate.spec이 두 파일의 글자가 같은지 본다(PR #53 3차 리뷰 2).
+const seatNoticeText = '구경 중인 대원이 투입할 수 있습니다';
 const keys = new Set<string>();
 let mouse = { x: 0, y: 0, known: false };
 // 다시 눌러야 하는 키(staleKeys)는 누르고 있어도 누르고 있는 것으로 치지 않는다. 같은 슬롯의 다른 입력을
@@ -689,6 +695,12 @@ function pressButton(button: number) {
 }
 
 function me(): Player | undefined { return snapshot?.players.find(p => p.id === snapshot?.you); }
+// 명단 머리(SQUAD n / 4 · 구경 m)와 로비의 분대 줄이 같은 셈을 쓴다(이슈 #47). 자리 수를 넘는 사람이 구경하는 사람이다. 자리가 남은 동안은
+// 자리 없는 사람 누구든 먼저 투입하면 자리를 가지므로 누가 구경할지는 아직 정해지지 않았다. 그래서 수만 센다. 넷 이하의 방은 예전과 같은 글이다.
+// full은 자리가 모두 찼는지다. 그때 자리 없는 사람은 투입할 수 없다(명단에서 흐리게, 투입 버튼을 막음).
+function seatCount(players: number, seated: number, seats: number) {
+  return { seated, squad: Math.min(players, seats), watching: Math.max(0, players - seats), full: seated >= seats };
+}
 function send(value: object) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(value));
@@ -882,15 +894,18 @@ function renderSquad() {
   // 모두 떠난 작전도 떠난 몸이 재접속 유예 동안 자리를 차지하므로 가득 찰 수 있다. 그때는 남은 작전에 참가를 숨기고 가득 참으로 적는다.
   // 보이면 그 작전에 자기 몸이 없는 사람이 누를 때마다 409였다(PR #48 3차 리뷰 3). 주된 버튼은 그대로 새 작전 시작이다.
   const full = op ? op.players >= op.maxPlayers && ownGuest(op.room) === undefined : false;
+  // 투입 자리가 모두 찬 작전에도 들어가 구경할 수 있다(이슈 #47). 명단 머리와 같은 셈으로 적는다.
+  const seated = op ? seatCount(op.players, op.seated, op.seats) : undefined;
+  const people = op && seated ? `${seated.squad}/${op.seats}명${seated.watching > 0 ? ` · 구경 ${seated.watching}` : ''}` : '';
   let text = '';
   if (secret === undefined) text = touchMode ? 'ARGUS · 협동 전투' : '';
   else if (op === undefined) text = '내 분대 · 작전 확인 중';
   else if (op === null) text = squadAskFailed ? '내 분대 · 작전을 확인하지 못함' : '내 분대 · 진행 중인 작전 없음';
   // 작전 시간은 첫 착지부터라, 아무도 투입하지 않은 작전은 00:00 대신 투입 준비로 적는다(막 시작한 작전처럼 읽히지 않게).
-  else if (deserted && full) text = `분대 작전 ${op.phase === 'staging' ? '투입 준비' : time(op.elapsed)} · ${op.players}/${op.maxPlayers}명 · 가득 참`;
+  else if (deserted && full) text = `분대 작전 ${op.phase === 'staging' ? '투입 준비' : time(op.elapsed)} · ${people} · 가득 참`;
   else if (deserted) text = `분대 작전 ${op.phase === 'staging' ? '투입 준비' : time(op.elapsed)} · 접속한 대원 없음`;
-  else if (op.phase === 'staging') text = `분대 작전 투입 준비 · ${op.players}/${op.maxPlayers}명${full ? ' · 가득 참' : ''}`;
-  else text = `분대 작전 ${time(op.elapsed)} · ${op.players}/${op.maxPlayers}명 · ${full ? '가득 참' : `전투 ${op.fighting}`}`;
+  else if (op.phase === 'staging') text = `분대 작전 투입 준비 · ${people}${full ? ' · 가득 참' : ''}`;
+  else text = `분대 작전 ${time(op.elapsed)} · ${people} · ${full ? '가득 참' : `전투 ${op.fighting}`}`;
   if (squadNote && performance.now() > squadNoteUntil) squadNote = '';
   $('squad-text').textContent = squadNote || text;
   $('squad-status').hidden = !touchMode && !squadNote && text === '';
@@ -1032,7 +1047,7 @@ function connect() {
     if (socket !== ws) return;
     const message = JSON.parse(event.data);
     if (message.type === 'pong') { ping = Math.round(performance.now() - message.sent); return; }
-    if (message.type === 'error') { deployRequested = false; toast(message.message); updateUi(); return; }
+    if (message.type === 'error') { deployRequested = false; yieldRequested = false; toast(message.message); updateUi(); return; }
     // 서버가 제보를 이 방의 기록에 남겼다. 방 코드와 틱을 알려 주면 그 순간을 그대로 다시 돌려 볼 수 있다.
     // 내용을 적을 입력란을 연다. 싸우는 중일 수 있으므로 키보드를 빼앗지 않도록 입력란으로 커서를 옮기지는 않는다.
     if (message.type === 'reported') {
@@ -1064,6 +1079,8 @@ function connect() {
     if (walls === undefined || rules === undefined || map === undefined) return;
     const wasAlive = me()?.state === 'alive';
     const wasEnded = previous?.phase === 'ended';
+    // 자리가 모두 차서 구경하던 사람에게 자리가 났다고 알린다(이슈 #47). 먼저 투입하는 사람이 가지므로 바로 알 수 있어야 한다.
+    const wasWatching = previous !== undefined && me()?.seat === 0 && previous.players.filter(member => member.seat > 0).length >= previous.seats;
     snapshot = { ...wire, walls, rules, map };
     // 방에 들어간 것이 확인됐다(그 방의 첫 스냅샷). 초대는 여기 한 곳에서 다 쓴 것으로 치운다. 초대받은 방이든, 초대를 두고 새로 만든 방이든,
     // 같은 방의 링크로 돌아간 방이든 같다. 그 전에 치우면, 복구 정보가 만료되어(1008) 들어가지 못했거나 그래픽 초기화에 실패해 로비로
@@ -1079,6 +1096,13 @@ function connect() {
     // 다시 붙었다. 서버의 재접속 유예도 다시 처음부터다.
     lostAt = undefined;
     if (me()?.state !== 'waiting') deployRequested = false;
+    if (me()?.state !== 'waiting' || me()?.seat === 0) yieldRequested = false;
+    // 서버 안내가 이미 "구경 중인 대원이 투입할 수 있습니다"를 알렸으면(양보, 나간 사람의 자리) 같은 일을 한 줄 더 띄우지 않는다. 알림은 세 줄까지다.
+    // 서버 안내가 덧붙이지 않는 때(재접속 유예가 끝나 몸이 빠짐)에만 화면이 알린다(PR #53 2차 리뷰 4).
+    const toldSeat = snapshot.notices.some(notice => notice.id > lastNotice && notice.text.includes(seatNoticeText));
+    if (wasWatching && !toldSeat && snapshot.phase !== 'ended' && me()?.seat === 0 && snapshot.players.filter(member => member.seat > 0).length < snapshot.seats) {
+      toast('투입 자리가 났습니다 · 먼저 투입하는 대원이 자리를 갖습니다', false);
+    }
     // 서랍을 연 채 쓰러지거나 작전이 끝나면 서랍을 닫는다. 서랍이 투입 버튼이나 다음 작전 버튼을 덮으면 플레이어가 알아채기 어렵다.
     if (wasAlive && me()?.state !== 'alive') { releaseSkills(); closeMenu(); }
     // 작전이 끝나는 순간 한 번만 입력을 비운다. 끝난 뒤의 스냅샷마다 비울 필요는 없다.
@@ -1103,6 +1127,7 @@ function connect() {
   ws.addEventListener('close', event => {
     if (socket !== ws || !guest) return;
     deployRequested = false;
+    yieldRequested = false;
     clearInput();
     // 기다리던 누름은 서버에 닿아 시작했을 수도 있어 소리 없이 버린다(PR #42 리뷰, f6aa71e).
     queuedPresses.length = 0;
@@ -1191,6 +1216,7 @@ function leave() {
   guest = undefined; snapshot = undefined; lastNotice = 0; sequence = 0; pressSequence.fill(-1);
   // 투입 답을 기다리던 표시도 되돌린다. 옛 연결의 처리기는 나간 뒤에는 돌지 않으므로, 여기서 되돌리지 않으면 다음 작전의 투입 버튼이 잠긴다.
   deployRequested = false;
+  yieldRequested = false;
   closeReportNote();
   sessionStorage.removeItem('argus-guest');
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
@@ -1389,8 +1415,18 @@ function updateUi() {
   $('extract-note').textContent = !ext ? '탈출 지점 미발견 · 지도를 탐색하세요'
     : ext.unlocked ? `구역 안에서 ${ext.duration}초 확보 · ${extractSeconds(ext.progress)}초` : '주목표 완료 후 활성화';
   $('extract-progress').style.width = ext ? `${Math.min(100, 100 * ext.progress / ext.duration)}%` : '0%';
-  $('team-count').textContent = `${s.players.length} / 4`;
-  $('roster').innerHTML = s.players.map((member, index) => `<div class="member ${member.id === s.you ? 'self' : ''}"><span class="member-number color-${index}">0${index + 1}</span><div><b>${escape(member.name)}${member.id === s.you ? ' <small>나</small>' : ''}</b><span>${!member.connected ? '연결 끊김' : member.state === 'alive' ? `${Math.ceil(member.hp)} HP` : member.state === 'deploying' ? `투입까지 ${member.deploy.toFixed(1)}초` : member.hasDeployed ? '증원 대기' : '투입 대기'}</span><span class="roster-loadout">마나 ${member.mana}/${member.maxMana} · ${loadoutText(member.slots)}</span></div><i class="${member.state === 'alive' ? 'alive-dot' : ''}"></i></div>`).join('');
+  // 자리를 가진 대원을 자리 번호 차례로 먼저 적고(번호와 색이 자리를 따른다), 자리 없는 사람을 뒤에 적는다. 자리가 모두 찼으면 자리 없는
+  // 사람은 구경하는 사람이라 흐리게 묶는다(이슈 #47). 자리가 남아 있으면 지금처럼 투입 대기다.
+  const seats = seatCount(s.players.length, s.players.filter(member => member.seat > 0).length, s.seats);
+  $('team-count').textContent = `${seats.squad} / ${s.seats}${seats.watching > 0 ? ` · 구경 ${seats.watching}` : ''}`;
+  const seatedFirst = [...s.players.filter(member => member.seat > 0).sort((a, b) => a.seat - b.seat), ...s.players.filter(member => member.seat === 0)];
+  $('roster').innerHTML = seatedFirst.map(member => {
+    const watching = member.seat === 0 && seats.full;
+    const number = member.seat > 0 ? `<span class="member-number color-${(member.seat - 1) % 4}">0${member.seat}</span>` : '<span class="member-number">—</span>';
+    const state = !member.connected ? '연결 끊김' : member.state === 'alive' ? `${Math.ceil(member.hp)} HP` : member.state === 'deploying' ? `투입까지 ${member.deploy.toFixed(1)}초`
+      : watching ? '구경 · 자리가 나면 투입' : member.seat > 0 && member.hasDeployed ? '증원 대기' : '투입 대기';
+    return `<div class="member ${member.id === s.you ? 'self' : ''}${watching ? ' watching' : ''}">${number}<div><b>${escape(member.name)}${member.id === s.you ? ' <small>나</small>' : ''}</b><span>${state}</span><span class="roster-loadout">마나 ${member.mana}/${member.maxMana} · ${loadoutText(member.slots)}</span></div><i class="${member.state === 'alive' ? 'alive-dot' : ''}"></i></div>`;
+  }).join('');
   $('deploy-panel').hidden = alive || ended;
   $('combat-hud').hidden = !alive || ended;
   $('view-label').textContent = alive ? '분대 공유 시야 / SECTOR 07' : '전술 지도 / 투입 위치 선택';
@@ -1399,12 +1435,23 @@ function updateUi() {
     : '클릭 위치 선택 · 캠프는 권장 투입 지점';
   if (!alive && !ended) {
     const preparing = p.state === 'deploying';
-    $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : p.hasDeployed ? 'REINFORCEMENT' : 'READY TO DEPLOY';
-    $('deploy-title').textContent = preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : p.hasDeployed ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요';
-    $('deploy-description').textContent = preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.' : `분대가 본 곳의 빈 지면을 ${pick}. 지금 보이지 않는 곳의 안전은 보장되지 않습니다.`;
+    // 자리 없이 구경하는 중이다(자리가 모두 참). 투입 버튼을 막고 까닭을 적는다. 위치는 미리 골라 둘 수 있다(자리가 나면 바로 누르도록).
+    const watching = p.seat === 0 && seats.full;
+    // 쓰러져 다시 투입을 기다리는 동안 자리를 내놓을 수 있다. 투입 중(5초를 세는 중)이나 투입을 보낸 뒤에는 내놓지 못한다.
+    // 자리 없는 사람(구경하는 사람)이 없으면 받을 사람이 없으므로 버튼을 보이지 않는다. 둘이 하는 작전이나 훈련장에서 캠프 선택 옆에 쓸 일 없는
+    // 버튼이 서 있으면 잘못 누르기 쉽다(PR #53 리뷰 nit 1). 서버는 구경하는 사람이 없어도 받는다(서드파티 클라이언트, 곧 들어올 사람).
+    const watched = s.players.some(member => member.seat === 0);
+    const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested && !yieldRequested && watched;
+    $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : watching ? 'SPECTATING' : p.hasDeployed && p.seat > 0 ? 'REINFORCEMENT' : 'READY TO DEPLOY';
+    $('deploy-title').textContent = preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : watching ? '투입 자리가 모두 찼습니다' : p.hasDeployed && p.seat > 0 ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요';
+    $('deploy-description').textContent = preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.'
+      : watching ? `분대가 본 것을 함께 봅니다. 자리를 가진 대원이 쓰러져 자리를 양보하거나 작전에서 나가면 먼저 투입하는 사람이 그 자리를 갖습니다.`
+      : canYield ? `분대가 본 곳의 빈 지면을 ${pick}. 구경하는 대원에게 자리를 양보할 수도 있습니다.`
+      : `분대가 본 곳의 빈 지면을 ${pick}. 지금 보이지 않는 곳의 안전은 보장되지 않습니다.`;
     $<HTMLButtonElement>('camp').disabled = preparing;
-    $<HTMLButtonElement>('deploy').disabled = preparing || deployRequested || !world?.landing;
-    $('deploy').textContent = preparing || deployRequested ? '투입 준비 중…' : world?.landing ? '5초 후 투입 ↗' : '위치 선택 필요';
+    $('yield').hidden = !canYield;
+    $<HTMLButtonElement>('deploy').disabled = preparing || deployRequested || watching || !world?.landing;
+    $('deploy').textContent = preparing || deployRequested ? '투입 준비 중…' : watching ? '자리 없음' : world?.landing ? '5초 후 투입 ↗' : '위치 선택 필요';
   }
   if (alive) {
     $('my-name').textContent = p.name;
@@ -1599,6 +1646,12 @@ $('camp').addEventListener('click', () => {
 $('deploy').addEventListener('click', () => {
   if (!world?.landing || deployRequested) return;
   if (send({ type: 'deploy', ...world.landing })) { deployRequested = true; updateUi(); }
+});
+// 쓰러져 다시 투입을 기다리는 동안 투입 자리를 내놓는다(이슈 #47). 받을 사람을 고르지 않는다. 구경하던 사람 가운데 먼저 투입하는 사람이 갖고,
+// 아무도 갖지 않았으면 내가 다시 투입해 되찾는다. 판정은 서버가 한다(살아 있거나 투입 중이면 거절하고 error로 답한다).
+$('yield').addEventListener('click', () => {
+  if (yieldRequested) return;
+  if (send({ type: 'yield' })) { yieldRequested = true; updateUi(); }
 });
 // 작전에서 나간다. 진행 중인 작전이면 나간 대원의 참가 정보를 남겨, 같은 작전에 다시 들어갈 때 그 몸으로 돌아가게 한다(leftGuest).
 // 훈련 방은 남기지 않는다(로비의 훈련 버튼은 늘 새 훈련 방을 만든다). 끝난 작전에는 다시 들어갈 수 없다.

@@ -24,6 +24,13 @@ public sealed class Player
     private Angle _aim;
     public string State { get; set; } = "waiting";
     public bool HasDeployed;
+    // 가진 투입 자리의 번호(1~Rules.Seats)다. 0이면 자리가 없어 구경한다(이슈 #47). 투입을 받아들일 때 빈 자리 가운데 가장 작은 번호를 받고,
+    // 쓰러져도 그대로 가진다. 쓰러져 기다리는 동안 내놓거나(Match.YieldSeat) 방에서 빠지면 빈다. 화면은 이 번호로 대원의 색을 고른다.
+    public int Seat;
+    // "작전에서 나가기"로 나온 대원이다(Match.Leave). 다시 들어오거나 접속하면 지운다(Match.Return·Connect). 나온 대원이 투입을 기다리는
+    // 몸(쓰러짐)이면 그 틱에 자리를 잃는다. 살아서 싸우는 몸은 자리를 지닌 채 싸우다 쓰러지는 틱에 잃는다. 몸은 어느 쪽이든 지금처럼 재접속 유예
+    // 동안 남아, 돌아오면 같은 대원이다(PR #48). 분대 상태의 있는 대원(present)도 이 표시로 센다.
+    public bool Left;
     // 투입이 끝나는 틱이다.
     public long DeployTick;
     public FixedVector Landing;
@@ -73,6 +80,16 @@ public sealed class Player
         Id = id;
         Name = name;
     }
+}
+
+// 투입을 거절한 까닭이다(Match.Deploy). 화면이 고를 안내를 정한다.
+public enum DeployRefusal
+{
+    None,
+    // 고른 위치에 설 수 없거나, 지금 투입할 수 있는 상태가 아니다.
+    Position,
+    // 투입 자리가 모두 찼다(이슈 #47). 자리를 가진 대원의 수와 상태는 명단에 공개된 사실이다.
+    Seats
 }
 
 // 눌렀지만 아직 기술을 시작하지 못한 누름 하나다.

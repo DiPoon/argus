@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace Argus.Server;
 
-internal static class Program
+public static class Program
 {
     public static void Main(string[] args)
     {
@@ -574,122 +574,157 @@ internal static class Program
                 throw new JsonException("Input rate exceeded");
             }
 
-            JsonElement root = document.RootElement;
-            lock (room.Gate)
+            if (!Handle(document.RootElement, room, player, peer, host))
             {
-                if (player.Connection != peer.Connection)
-                {
-                    return;
-                }
+                return;
+            }
+        }
+    }
 
-                string type = Text(root, "type");
-                if (type == "input")
+    // 연결로 온 메시지 하나를 처리한다. 그 연결의 메시지를 더 받지 않을 때(교체되거나 떼어 낸 연결, RoomHost.Hears) false를 돌려주고
+    // 수신 루프가 끝난다. 검사가 수신 루프의 거름까지 지키도록 소켓 없이 부를 수 있게 떼어 두었다(PR #53 자체 리뷰 3차).
+    public static bool Handle(JsonElement root, Room room, Player player, Peer peer, RoomHost host)
+    {
+        lock (room.Gate)
+        {
+            // 교체된 연결과, HTTP 나가기가 떼어 내 닫히기를 기다리는 연결의 메시지는 받지 않는다(RoomHost.Hears).
+            if (!RoomHost.Hears(room, player, peer))
+            {
+                return false;
+            }
+
+            string type = Text(root, "type");
+            if (type == "input")
+            {
+                // 숫자가 아닌 값에 TryGetInt64를 부르면 예외가 나므로 종류부터 확인한다.
+                if (root.TryGetProperty("seq", out JsonElement sequence) && sequence.ValueKind == JsonValueKind.Number &&
+                    sequence.TryGetInt64(out long seq))
                 {
-                    // 숫자가 아닌 값에 TryGetInt64를 부르면 예외가 나므로 종류부터 확인한다.
-                    if (root.TryGetProperty("seq", out JsonElement sequence) && sequence.ValueKind == JsonValueKind.Number &&
-                        sequence.TryGetInt64(out long seq))
+                    // held는 지금 누르고 있는 슬롯 전부, pressed는 지난 입력 뒤에 누른 슬롯을 누른 차례대로 적은 배열이다.
+                    // 둘 다 없어도 되고 없으면 빈 것이다. 기술은 pressed로만 시작하고, held는 기운을 잇고 기다리는 누름을 남기는 데 쓰인다.
+                    // 배열이 아니거나 정수가 아닌 값이 들어 있거나 너무 길면 그 입력을 무시한다. 슬롯의 범위와 겹침은 Match.Input이 본다.
+                    int[]? held = SlotList(root, "held");
+                    int[]? pressed = SlotList(root, "pressed");
+                    if (held == null || pressed == null)
                     {
-                        // held는 지금 누르고 있는 슬롯 전부, pressed는 지난 입력 뒤에 누른 슬롯을 누른 차례대로 적은 배열이다.
-                        // 둘 다 없어도 되고 없으면 빈 것이다. 기술은 pressed로만 시작하고, held는 기운을 잇고 기다리는 누름을 남기는 데 쓰인다.
-                        // 배열이 아니거나 정수가 아닌 값이 들어 있거나 너무 길면 그 입력을 무시한다. 슬롯의 범위와 겹침은 Match.Input이 본다.
-                        int[]? held = SlotList(root, "held");
-                        int[]? pressed = SlotList(root, "pressed");
-                        if (held == null || pressed == null)
-                        {
-                            continue;
-                        }
-                        room.Match.Input(player, seq, Number(root, "moveX"), Number(root, "moveY"),
-                            Number(root, "aim"), held, pressed);
+                        return true;
                     }
+                    room.Match.Input(player, seq, Number(root, "moveX"), Number(root, "moveY"),
+                        Number(root, "aim"), held, pressed);
                 }
-                else if (type == "deploy")
+            }
+            else if (type == "deploy")
+            {
+                double x = Number(root, "x", double.NaN);
+                double y = Number(root, "y", double.NaN);
+                if (!room.Match.Deploy(player, x, y, out DeployRefusal refusal))
                 {
-                    double x = Number(root, "x", double.NaN);
-                    double y = Number(root, "y", double.NaN);
-                    if (!room.Match.Deploy(player, x, y))
+                    // 자리가 찬 것은 명단에 공개된 사실이라 따로 알린다(이슈 #47). reason으로 화면이 안내를 고른다.
+                    string reason = "position";
+                    string text = "해당 위치에는 투입할 수 없습니다. 빈 지면을 선택하세요.";
+                    if (refusal == DeployRefusal.Seats)
                     {
-                        byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
-                        {
-                            type = "error",
-                            message = "해당 위치에는 투입할 수 없습니다. 빈 지면을 선택하세요."
-                        }, RoomHost.Json);
-                        peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                        reason = "seats";
+                        text = "투입 자리가 모두 찼습니다. 자리가 나면 투입할 수 있습니다.";
                     }
-                }
-                else if (type == "loadout")
-                {
-                    SetLoadoutFromMessage(root, room, player);
-                }
-                else if (type == "leave")
-                {
-                    // 이 대원이 "작전에서 나가기"로 나온다(곧 연결을 닫는다). 분대의 작전에 지금 있는 대원에서 뺀다. 연결이 끊긴 것만으로는 빼지 않는다.
-                    // 망이 바뀌어 잠깐 끊긴 대원을 떠난 것으로 치면 다른 분대원이 그 작전을 새 작전으로 바꿔 분대가 갈라졌다(PR #48 3차 리뷰 2).
-                    host.MarkLeft(room, player, peer);
-                }
-                else if (type == "report")
-                {
-                    // 버그 제보는 그 방의 기록에 지금 틱과 함께 표시만 남긴다. 답은 제보한 대원에게만 간다.
-                    long? tick = host.Report(room, player, Text(root, "text"), out string failure);
-                    byte[] message;
-                    if (tick.HasValue)
-                    {
-                        message = JsonSerializer.SerializeToUtf8Bytes(new
-                        {
-                            type = "reported",
-                            tick = tick.Value
-                        }, RoomHost.Json);
-                    }
-                    else
-                    {
-                        message = JsonSerializer.SerializeToUtf8Bytes(new
-                        {
-                            type = "error",
-                            message = failure
-                        }, RoomHost.Json);
-                    }
-                    peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
-                }
-                else if (type == "reportNote")
-                {
-                    // 제보 뒤에 적은 내용을 그 제보(틱)에 덧붙인다. 숫자가 아닌 틱은 받지 않는다.
-                    string failure = "덧붙일 제보의 틱이 없습니다.";
-                    bool noted = false;
-                    long tick = -1;
-                    if (root.TryGetProperty("tick", out JsonElement about) && about.ValueKind == JsonValueKind.Number &&
-                        about.TryGetInt64(out tick))
-                    {
-                        noted = host.ReportNote(room, player, tick, Text(root, "text"), out failure);
-                    }
-                    byte[] message;
-                    if (noted)
-                    {
-                        message = JsonSerializer.SerializeToUtf8Bytes(new
-                        {
-                            type = "reportNoted",
-                            tick = tick
-                        }, RoomHost.Json);
-                    }
-                    else
-                    {
-                        message = JsonSerializer.SerializeToUtf8Bytes(new
-                        {
-                            type = "error",
-                            message = failure
-                        }, RoomHost.Json);
-                    }
-                    peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
-                }
-                else if (type == "ping")
-                {
                     byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        type = "pong",
-                        sent = Number(root, "sent")
+                        type = "error",
+                        reason = reason,
+                        message = text
                     }, RoomHost.Json);
                     peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
                 }
             }
+            else if (type == "yield")
+            {
+                // 쓰러져 다시 투입을 기다리는 대원이 투입 자리를 내놓는다(이슈 #47). 살아 있거나 투입 중이면 거절한다.
+                // 이미 자리가 없으면 알리지 않는다. 더블클릭한 둘째 누름이 첫 누름으로 된 양보를 실패처럼 알렸다(PR #53 2차 리뷰 3).
+                if (!room.Match.YieldSeat(player) && player.Seat > 0)
+                {
+                    byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "error",
+                        reason = "yield",
+                        message = "쓰러져 투입을 기다리는 동안에만 자리를 내놓을 수 있습니다."
+                    }, RoomHost.Json);
+                    peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+                }
+            }
+            else if (type == "loadout")
+            {
+                SetLoadoutFromMessage(root, room, player);
+            }
+            else if (type == "leave")
+            {
+                // 이 대원이 "작전에서 나가기"로 나온다(곧 연결을 닫는다). 분대의 작전에 지금 있는 대원에서 뺀다. 연결이 끊긴 것만으로는 빼지 않는다.
+                // 망이 바뀌어 잠깐 끊긴 대원을 떠난 것으로 치면 다른 분대원이 그 작전을 새 작전으로 바꿔 분대가 갈라졌다(PR #48 3차 리뷰 2).
+                host.MarkLeft(room, player, peer);
+            }
+            else if (type == "report")
+            {
+                // 버그 제보는 그 방의 기록에 지금 틱과 함께 표시만 남긴다. 답은 제보한 대원에게만 간다.
+                long? tick = host.Report(room, player, Text(root, "text"), out string failure);
+                byte[] message;
+                if (tick.HasValue)
+                {
+                    message = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "reported",
+                        tick = tick.Value
+                    }, RoomHost.Json);
+                }
+                else
+                {
+                    message = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "error",
+                        message = failure
+                    }, RoomHost.Json);
+                }
+                peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+            }
+            else if (type == "reportNote")
+            {
+                // 제보 뒤에 적은 내용을 그 제보(틱)에 덧붙인다. 숫자가 아닌 틱은 받지 않는다.
+                string failure = "덧붙일 제보의 틱이 없습니다.";
+                bool noted = false;
+                long tick = -1;
+                if (root.TryGetProperty("tick", out JsonElement about) && about.ValueKind == JsonValueKind.Number &&
+                    about.TryGetInt64(out tick))
+                {
+                    noted = host.ReportNote(room, player, tick, Text(root, "text"), out failure);
+                }
+                byte[] message;
+                if (noted)
+                {
+                    message = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "reportNoted",
+                        tick = tick
+                    }, RoomHost.Json);
+                }
+                else
+                {
+                    message = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "error",
+                        message = failure
+                    }, RoomHost.Json);
+                }
+                peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+            }
+            else if (type == "ping")
+            {
+                byte[] message = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    type = "pong",
+                    sent = Number(root, "sent")
+                }, RoomHost.Json);
+                peer.Control.Writer.TryWrite(new OutgoingMessage(message, -1, false));
+            }
         }
+        return true;
     }
 
     private static void SetLoadoutFromMessage(JsonElement root, Room room, Player player)

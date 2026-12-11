@@ -1003,9 +1003,10 @@ test('wire protocol rejects forged state, invalid slots, replay and stolen ident
     await expect.poll(() => self()?.ack).toBe(2);
     expect(self()!.x).toBe(camp.x); expect(self()!.slots[3]).toBe('strike'); expect(self()!.mana).toBe(0);
     expect(self()!.actions).toHaveLength(0);
+    // 방에는 여덟까지 든다(투입 자리 넷을 넘는 사람은 구경한다, 이슈 #47). 아홉째는 409다.
     const joins = [];
-    for (let i = 0; i < 4; i++) joins.push(await request.post(`/api/rooms/${guest.room}/join`, { data: { name: 'guest' } }));
-    expect(joins.map(r => r.status())).toEqual([200, 200, 200, 409]);
+    for (let i = 0; i < 8; i++) joins.push(await request.post(`/api/rooms/${guest.room}/join`, { data: { name: 'guest' } }));
+    expect(joins.map(r => r.status())).toEqual([200, 200, 200, 200, 200, 200, 200, 409]);
     const late = await joins[0].json();
     newcomer = new WebSocket(url);
     newcomer.addEventListener('open', () => newcomer!.send(JSON.stringify({ type: 'hello', room: late.room, token: late.token })));

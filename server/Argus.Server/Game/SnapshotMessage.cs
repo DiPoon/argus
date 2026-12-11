@@ -17,6 +17,8 @@ public sealed class SnapshotMessage
     // 분대가 탈출 지점의 칸을 보기 전에는 null이다.
     public ExtractionSnapshot? Extraction { get; set; }
     public int MapRevision { get; set; }
+    // 투입 자리의 수다(Rules.Seats, 이슈 #47). 대원마다 가진 자리의 번호는 players의 seat다.
+    public int Seats { get; set; } = Rules.Seats;
     public List<PlayerSnapshot> Players { get; set; } = new List<PlayerSnapshot>();
     public List<EnemySnapshot> Enemies { get; set; } = new List<EnemySnapshot>();
     public List<EffectSnapshot> Effects { get; set; } = new List<EffectSnapshot>();
@@ -87,6 +89,8 @@ public sealed class PlayerSnapshot
     public string State { get; set; } = "";
     public bool Connected { get; set; }
     public bool HasDeployed { get; set; }
+    // 가진 투입 자리의 번호(1~seats)다. 0이면 자리 없이 구경한다(Player.Seat, 이슈 #47).
+    public int Seat { get; set; }
     // 그리기용 좌표(소수 둘째 자리로 반올림)다.
     public double X { get; set; }
     public double Y { get; set; }

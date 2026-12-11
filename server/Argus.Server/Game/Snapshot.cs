@@ -321,6 +321,7 @@ public static class Snapshot
         entry.State = player.State;
         entry.Connected = player.Connected;
         entry.HasDeployed = player.HasDeployed;
+        entry.Seat = player.Seat;
         entry.X = Round(player.Position.X);
         entry.Y = Round(player.Position.Y);
         entry.RawX = player.Position.X.Raw;

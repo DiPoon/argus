@@ -205,6 +205,17 @@ public sealed class Room
     public Match Match { get; }
     public Dictionary<string, Player> Tokens { get; } = new Dictionary<string, Player>();
     public Dictionary<string, Peer> Peers { get; } = new Dictionary<string, Peer>();
+
+    // 그 연결이 지금 그 대원에게 붙어 있는 연결인지만 본다. 그 연결의 메시지를 받을지는 RoomHost.Hears가 정한다. 방 잠금 안에서 부른다.
+    public bool Holds(Player player, Peer peer)
+    {
+        Peer? current;
+        if (!Peers.TryGetValue(player.Id, out current))
+        {
+            return false;
+        }
+        return current == peer;
+    }
     public DateTime LastVisit { get; set; } = DateTime.UtcNow;
     // 방을 만든 접속 주소다. 한 주소가 동시에 가질 수 있는 방 수를 셀 때 쓴다. 상한에서 뺀 주소면 null이다.
     public string? Address { get; }
@@ -229,11 +240,6 @@ public sealed class Room
     // 작전이 끝난 것을 진행 루프가 처음 본 시각이다(StepRoom). 끝난 방의 유예(EndedRoomGrace)를 이때와 마지막 연결 해제 가운데
     // 늦은 때부터 센다. 방 잠금 안에서 읽고 쓴다.
     public DateTime? EndedAt { get; set; }
-    // "작전에서 나가기"로 나온 대원의 id다(클라이언트의 leave 메시지, RoomHost.MarkLeft). 분대의 작전에 지금 있는 대원을 셀 때 뺀다(RoomHost.CountPresent).
-    // 연결이 끊긴 것만으로는 넣지 않는다. 망이 바뀌어 잠깐 끊긴 대원은 곧 돌아오므로 그 작전은 아직 모두 떠난 작전이 아니다(PR #48 3차 리뷰 2).
-    // 그 대원이 다시 접속하거나(Attach) 그 대원으로 돌아가면(Rejoin) 뺀다. 들어 있는지만 보고 순회하지 않는다. 게임 진행에 쓰지 않아 기록하지 않는다.
-    // 방 잠금 안에서 읽고 쓴다.
-    public HashSet<string> LeftPlayers { get; } = new HashSet<string>();
     // 돌아갈 때(RoomHost.Rejoin) 바꾼 옛 복구 토큰 → 그 대원이다. 같은 옛 토큰으로 다시 오면 다시 바꾸지 않고 그 대원의 지금 토큰을 돌려준다.
     // 옛 토큰으로 접속(Attach)하면 그 토큰을 다시 지금 토큰으로 삼는다(9차 리뷰 1, 답을 받기 전에 새로 고친 탭).
     // 돌아가기의 답(새 토큰)이 망에서 사라지거나 답을 받기 전에 새로 고치면, 클라이언트에는 옛 토큰만 남는다. 표가 없을 때는 다시 누르면 새 대원으로
@@ -1007,7 +1013,7 @@ public sealed class RoomHost : BackgroundService
             }
             double elapsed = Snapshot.Seconds(room.Match.ElapsedTicks);
             SquadOperation operation = new SquadOperation(room.Match.Code, room.Match.Players.Count, present, fighting,
-                Rules.MaxPlayers, room.Match.Phase, elapsed);
+                Rules.MaxPlayers, room.Match.SeatedCount, Rules.Seats, room.Match.Phase, elapsed);
             return new SquadStatus(operation);
         }
     }
@@ -1054,7 +1060,7 @@ public sealed class RoomHost : BackgroundService
         int present = 0;
         for (int i = 0; i < room.Match.Players.Count; i++)
         {
-            if (!room.LeftPlayers.Contains(room.Match.Players[i].Id))
+            if (!room.Match.Players[i].Left)
             {
                 present++;
             }
@@ -1081,7 +1087,17 @@ public sealed class RoomHost : BackgroundService
             {
                 return;
             }
-            room.LeftPlayers.Add(player.Id);
+            room.Match.Leave(player);
+            // 그 대원에게 붙어 있는 연결을 떼고 닫는다(PR #53 3차 리뷰 1). 사람이 이 토큰으로 나가겠다고 누른 것이라 그 연결을 더 믿지 않는다.
+            // 휴대폰 망이 바뀌면 서버는 반쯤 열린 옛 연결을 TCP가 포기할 때(리눅스 기본 15분가량)까지 접속한 것으로 알아, 쓰러져 기다리던
+            // 사람의 자리가 그동안 비지 않았다(Match는 접속해 있는 대원의 자리를 나간 표시로 비우지 않는다). 정말 살아 있던 다른 탭이었다면
+            // 닫힌(1000) 뒤 다시 붙으면서 Connect가 나간 표시를 지우므로, 싸우는 대원은 자리를 지킨다. 그 대원이 이미 쓰러져 기다리던 중이거나
+            // 다시 붙기 전(1.5초쯤)에 쓰러지면 자리가 빈다. 서버는 반쯤 열린 연결과 살아 있는 연결을 가리지 못한다(자체 리뷰 2, 남는 한계).
+            // 공식 클라이언트에서 같은 토큰의 살아 있는 탭에 나가기가 닿는 길은 좁고, 손해는 그 토큰의 주인만 본다.
+            if (room.Peers.TryGetValue(player.Id, out Peer? peer))
+            {
+                Detach(room, player, peer);
+            }
         }
     }
 
@@ -1098,17 +1114,25 @@ public sealed class RoomHost : BackgroundService
         return null;
     }
 
+    // 그 연결로 온 메시지를 받을지다(종류를 보지 않는다. 핑에도 답하지 않는다). 교체된 연결(다른 연결 번호)과 떼어 낸 연결(HTTP 나가기가 뗌,
+    // 방에 붙어 있지 않음)의 메시지는 받지 않는다. 떼어 낸 연결은 서버가 닫기를 마치기까지(1초까지) 남는데, 그동안 받으면 끊긴 몸이 다시
+    // 걷거나 투입해 자리를 가지고, 다른 망에서 돌아간 대원을 늦게 닿은 leave가 다시 떠난 것으로 적었다(PR #53 자체 리뷰). 방 잠금 안에서 부른다.
+    public static bool Hears(Room room, Player player, Peer peer)
+    {
+        return player.Connection == peer.Connection && room.Holds(player, peer);
+    }
+
     // 대원이 "작전에서 나가기"로 나왔다는 알림(leave 메시지)을 적는다. 그 연결이 아직 그 대원의 연결일 때만 적는다. 교체된 옛 탭의 알림과,
     // 그 대원이 이 연결 밖에서 돌아간 뒤(Peer.Retired) 늦게 닿은 알림은 버린다.
     public void MarkLeft(Room room, Player player, Peer peer)
     {
         lock (room.Gate)
         {
-            if (!IsRegistered(room) || player.Connection != peer.Connection || peer.Retired)
+            if (!IsRegistered(room) || !Hears(room, player, peer) || peer.Retired || !room.Match.Players.Contains(player))
             {
                 return;
             }
-            room.LeftPlayers.Add(player.Id);
+            room.Match.Leave(player);
         }
     }
 
@@ -1157,7 +1181,12 @@ public sealed class RoomHost : BackgroundService
             {
                 return null;
             }
-            room.LeftPlayers.Remove(player.Id);
+            // 나가기로 나와 재접속 유예 동안 남은 몸이다. 살아서 싸우던 몸이면 자리도 그대로다. 쓰러져 기다리던 몸이면 나간 다음 틱에 자리를 잃었으므로
+            // 구경하는 대원으로 돌아온다(자리가 비어 있으면 다시 투입해 갖는다).
+            if (player.Left)
+            {
+                room.Match.Return(player);
+            }
             // 되풀이로 온 돌아가기도 같다. 답을 받지 못한 사람이 장비를 더 고친 뒤 다시 눌렀을 수 있다.
             if (slots != null)
             {
@@ -1321,9 +1350,8 @@ public sealed class RoomHost : BackgroundService
             Peer peer = new Peer(Interlocked.Increment(ref _connection));
             room.Peers[player.Id] = peer;
             player.Connection = peer.Connection;
+            // 나가기로 나왔던 대원이 다시 접속했으면 Connect가 나간 표시도 지운다. 다시 있는 대원이다.
             room.Match.Connect(player);
-            // 나가기로 나왔던 대원이 다시 접속했다. 다시 있는 대원이다.
-            room.LeftPlayers.Remove(player.Id);
             room.LastVisit = DateTime.UtcNow;
             byte[] snapshot = Snapshot.Create(room.Match, player, Json);
             peer.Outgoing.Writer.TryWrite(new OutgoingMessage(snapshot, room.Match.WallsRevision, true));
