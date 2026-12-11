@@ -1,5 +1,18 @@
 # 검증 기록
 
+## 이슈 #49: Cmd를 쥔 채 뗀 키가 눌린 채 남지 않음 — 2026-12-11
+
+- 고친 것: Cmd(MetaLeft·MetaRight, 예전 Firefox의 OSLeft·OSRight) keyup에서 조합 키(Shift·Ctrl·Alt·Cmd)가 아닌 키를 `keys`·`staleKeys`에서 지운다(`main.ts`의 `forgetKeysAfterMeta`). 창을 다녀온 뒤와 같다. 쥔 이동 키는 자동 반복이 오면 다시 걷고, 쥔 기술 키는 다시 눌러야 한다. 마우스·손가락·Shift는 그대로다. 운영체제는 가리지 않는다. 다만 Cmd를 쥔 동안의 keyup을 보내는 것으로 잰 Chromium(`navigator.userAgentData.brands`에 "Chromium")에서는 잊지 않는다(총괄 지시문 보탬, 아래 잰 것을 보고 바꿈). 그 값이 없으면(Safari, Firefox, iOS의 Chrome, 안전하지 않은 주소) 잊는다.
+- **macOS에서 잰 것**: GitHub의 macOS 실행기(macOS 26.7.2)에서 운영체제 수준 입력(CGEvent를 HID 탭에 넣음, `keys.swift`)으로 세 브라우저의 페이지가 받은 keydown·keyup을 적었다. 차례는 (가) W 누름 → Cmd 누름 → W 뗌 → Cmd 뗌, (나) Cmd 누름 → E 누름·뗌 → Cmd 뗌, Cmd를 쥔 채 Shift 누름·뗌, Shift를 쥔 채 Cmd 누름·뗌, 대조로 Cmd 없이 W 누름·뗌이고 두 번 되풀이했다.
+  - Safari 27.2: (가)·(나)의 W·E keyup이 두 번 모두 오지 않았다. Shift keyup은 Cmd를 쥔 채로도 왔다(`meta=true`). 대조의 W keyup은 왔다.
+  - Chrome 158: (가)·(나)의 keyup이 `meta=true`로 모두 왔다. 이 문제가 없다.
+  - Firefox 161: 창이 포커스를 받지 못해(`document.hasFocus()` 거짓) 재지 못했다.
+  - 재는 작업은 지운 임시 브랜치(`measure/mac-cmd-keyup`)에서만 돌렸고 master의 CI에는 없다. 스크립트와 기록은 작업 기계의 `~/.cache/argus-work/tools/mac-keyup-probe/`에 있다.
+- 브라우저 검사: `keys.spec.ts`에 셋을 더했다. 첫째는 Chromium이 아닌 브라우저의 Safari 차례를 흉내 낸다(화면보다 먼저 건 capture 단계 keyup 처리가 Cmd를 쥔 동안의 조합 키가 아닌 keyup을 삼키고, `navigator.userAgentData`를 지운다). 둘째(Chromium)는 흉내 없이 검사 브라우저로, 이동 키를 쥔 채 왼쪽·오른쪽 Cmd만 눌렀다 떼도 그 사이 보낸 입력이 모두 걷고, 기운을 잇는 1을 쥔 채 Cmd만 눌렀다 떼도 그 칸을 누르고 있고 기운이 이어지며, Cmd를 쥔 채 뗀 W는 그때 멈추는지 본다. 장면 1·2를 기본 키(W)와 바꾼 키(I), 왼쪽·오른쪽 Cmd, 직접 보낸 OSLeft keyup과 code가 빈 key Meta keyup으로, 장면 3을 타격의 기운으로, 장면 4를 쥔 이동 키·기술 키의 자동 반복과 기술이 끝난 뒤에도 쥔 기술 키로, 장면 5를 Shift·Alt·Ctrl(리눅스에서 Shift+Alt가 key Meta로 오는 keyup은 직접 보냄), 지도에서 쥔 좌클릭, 이동과 기술 칸에 붙인 Shift로 본다. 셋째는 터치 화면에서 조이스틱과 기술 버튼을 쥔 손가락(CDP)이 Cmd를 떼도 그대로인지 본다. 기존 "Alt, Ctrl or Cmd" 검사는 그대로 통과한다.
+- 화면 변형(`~/.cache/argus-work/tools/cmut-cmd-keyup.py`) 열일곱 가지 모두 잡음, 대조 통과: 고치기 전, Shift도 지움, 이동 키만 지움, 기술 키만 지움, 마우스 버튼도 비움, 손가락도 비움, 지운 기술 키를 누름으로 보냄(처음에는 통과해, 기술이 끝난 뒤에도 쥔 기술 키의 장면을 더함), Cmd를 누를 때 지움, 자동 반복으로 되살린 기술 키를 다시 눌러야 하는 키로 두지 않음, Cmd를 떼면 입력을 모두 비움(`clearInput`), 왼쪽 Cmd만 봄, 예전 Firefox의 OS를 보지 않음, Alt·Ctrl을 떼도 잊음(뒤의 셋은 자체 리뷰 1차가 짚어 장면을 더함), Chromium도 잊음, 어느 브라우저에서도 잊지 않음, key가 Meta면 Cmd로 봄, code가 빈 key Meta를 보지 않음(뒤의 넷은 총괄 지시문 보탬과 마지막 확인 뒤에 더함. 모두 열일곱). 변형마다 실패한 단언의 줄이 그 변형이 깨는 장면인지 봤다. 한 번은 대조가 "기술이 끝난 뒤에도 쥔 기술 키" 장면에서 실패했다. 새로 누른 타격이 스냅샷에 보이기 전의 busy 0을 읽고 Cmd를 눌렀기 때문이라, 새 타격이 보인 뒤에 끝나기를 기다리게 고쳤다. 그 뒤 대조 네 번 통과.
+- 서버 검사 278/278. 브라우저 검사 전체 230/230(Chromium에서 잊지 않게 바꾼 코드, CPU 상한 없음, 22.6분), 남은 기록 145개 `--strict` 재생 모두 재현. 그 뒤 code가 빈 Cmd를 잊게 한 코드로 `keys.spec.ts` 27/27. 처음 판(어디서나 잊음)도 전체 229/229, 기록 144개 재현이었다.
+- 확인하지 못한 것: 실제 Mac에서 사람의 손으로 누른 경우, Firefox(macOS), 다른 판의 Safari·Chrome, macOS가 쥔 키의 자동 반복을 Cmd를 누르고 떼는 동안에도 이어 보내는지(CGEvent로 넣은 키는 자동 반복하지 않는다), Windows·리눅스의 Windows 키(대개 시작 메뉴가 열려 창이 포커스를 잃는다).
+
 ## 이슈 #50: 끝난 방과 바꾸기로 둔 방이 방 수를 오래 붙잡지 않음 — 2026-12-11
 
 - 고친 것: 끝난 방은 끝난 지 5분(`Room.EndedRoomLimit`)이면 연결이 있어도 지우고 남은 연결을 1000으로 닫는다. 모두 떠나 바꾸기로 둔 방은 지금 있는 대원이 없으면 30초(`ReplacedRoomGrace`) 뒤 지우고, 같은 분대가 또 바꾸면 앞서 둔 방은 곧바로 지운다(버그 제보를 받은 방은 30초를 채운다). 둔 방도 주소당 방 수에 센다. 화면은 결과 화면에서 온 1008이면 "끝난 작전의 방이 닫혔습니다"를 알리고, 그 앞 1.5초의 재접속 알림에서 "임무는 계속 진행됩니다"를 뺐다.
