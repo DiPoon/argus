@@ -34,6 +34,7 @@ internal static class Program
             TutorialTests.Register(tests);
             SquadTests.Register(tests);
             SeatTests.Register(tests);
+            RoomLifetimeTests.Register(tests);
         }
         else if (args.Length == 1 && args[0] == "determinism")
         {
