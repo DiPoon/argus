@@ -1800,6 +1800,23 @@ function forgetShiftUnlessHeld(event: KeyboardEvent | PointerEvent) {
   if (event.shiftKey) return;
   for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
 }
+// Cmd(Meta)를 떼면 조합 키가 아닌 키를 모두 뗀 것으로 친다(이슈 #49). macOS의 Safari는 Cmd를 쥐고 있는 동안 뗀 다른 키의 keyup을 페이지에 보내지
+// 않는다. Cmd보다 먼저 눌러 둔 키를 Cmd를 쥔 채 떼도, Cmd를 쥔 채 눌렀다 떼도 그렇다. 지우지 않으면 그 키가 keys에 남아 손을 모두 뗀 뒤에도 대원이
+// 걷고 기술 칸을 누르고 있는 것으로 남았다. 2026-12-11 GitHub의 macOS 26 실행기에서 운영체제 수준 입력(CGEvent)으로 쟀다. Safari 27은 그랬고,
+// Chrome 158은 Cmd를 쥔 동안에도 keyup을 보냈고, Firefox는 재지 못했다. 사람의 손과 다른 판은 재지 못했다(검증 기록). 조합 키를 뗀 것은 Cmd를
+// 쥐고 있어도 오므로(Shift는 같은 때 두 브라우저에서 잼, Ctrl·Alt는 알려진 동작) 남긴다. 창을 다녀온 뒤(clearInput)와 같은 상태가 된다.
+// 아직 쥐고 있는 이동 키는 자동 반복이 오면 다시 걷고, 기술 키는 자동 반복으로 되살아나도 다시 눌러야 하는 키다(keydown의 revived). 누름은 새로 생기지 않는다. 마우스 버튼과 손가락은 뗀 것을 따로 알므로
+// 건드리지 않는다. 어느 운영체제에서나 같게 한다. 운영체제를 가려내는 짐작을 두지 않으려는 것이다(Shift의 forgetShiftUnlessHeld도 그렇다).
+// Cmd를 뗄 때까지는 뗀 것을 알 길이 없어, Cmd를 쥔 채 뗀 키는 그때까지 눌린 채다(client-main.md의 "남는 한계").
+const modifierCode = (code: string) => /^(Shift|Control|Alt|Meta|OS)(Left|Right)$/.test(code);
+const metaCode = (event: KeyboardEvent) => /^(Meta|OS)(Left|Right)$/.test(event.code) || event.key === 'Meta';
+function forgetKeysAfterMeta() {
+  for (const code of [...keys]) {
+    if (modifierCode(code)) continue;
+    keys.delete(code);
+    staleKeys.delete(code);
+  }
+}
 // Enter를 동작에 붙인 사람에게는, 작전 중 마우스로 누른 버튼·링크에 포커스를 남기지 않는다. Chromium·Firefox(Windows·리눅스)는 누른 버튼에 포커스를
 // 남기고, 포커스가 버튼에 있으면 Enter는 그 버튼을 누르는 키다(keydown). "버그 제보"나 "초대 링크 복사"를 마우스로 누른 뒤 Enter로 싸우면 타격 대신
 // 그 버튼이 되풀이됐다(PR #45 셋째 리뷰 1). 키보드로 누른 click은 detail이 0이라 Tab으로 버튼에 간 사람의 Enter는 그대로다. Enter를 붙이지 않은
@@ -1880,6 +1897,7 @@ window.addEventListener('keyup', event => {
   keys.delete(event.code);
   staleKeys.delete(event.code);
   forgetShiftUnlessHeld(event);
+  if (metaCode(event)) forgetKeysAfterMeta();
   if (numpadShift && numpadDigit(event.code)) numpadShiftAt = event.timeStamp;
   if (shiftCodes.includes(event.code)) numpadShift = false;
 });
