@@ -970,16 +970,83 @@ test('a member by room code whose connection expires on the result screen keeps 
     // 결과 화면을 띄운 채 30초 넘게 끊겼다 돌아오면 끝난 방은 이미 지워져, 서버가 다시 붙는 연결을 1008로 닫는다. 지금 연결을 1008로 닫아
     // 그 장면을 만든다. 방 코드로 들어온 사람은 받은 다음 작전의 참가가 로비에 남는다. 남지 않았을 때는 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
     state.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
-    await expect(charlie.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.');
+    // 결과 화면에서 왔으므로 끝난 작전의 방이 닫혔다고 알린다(이슈 #50).
+    await expect(charlie.locator('#lobby-error')).toHaveText('끝난 작전의 방이 닫혔습니다. 다음 작전에 참가해 주세요.');
     // 왜 로비에 왔는지는 작전 버튼 아래에 있다. 첫 화면 밖이므로 보이게 스크롤한다(PR #48 16차 리뷰 7).
     await expect(charlie.locator('#lobby-error')).toBeInViewport({ ratio: 1 });
     await expect(charlie.locator('#lobby')).toHaveClass(/\binvited\b/);
     await expect(charlie.locator('#join')).toHaveText('ZZZZZ2 방에 참가 ↗');
     // 분대 주소로 들어온 사람은 로비의 주된 버튼이 분대의 작전으로 가므로 받은 코드를 앞세우지 않는다.
     alphaState.route!.close({ code: 1008, reason: '참가 정보가 만료되었습니다' });
-    await expect(alpha.locator('#lobby-error')).toHaveText('참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.');
+    await expect(alpha.locator('#lobby-error')).toHaveText('끝난 작전의 방이 닫혔습니다.');
     await expect(alpha.locator('#lobby')).not.toHaveClass(/\binvited\b/);
   } finally { await first.close(); await second.close(); }
+});
+
+// 서버가 닫는 연결을 흉내 낸다. 평소에는 서버로 잇고, refuse를 켠 뒤의 새 연결은 서버에 닿기 전에 1008로 닫는다(방이 지워져 서버가 하는 일과 같다).
+async function closingRoom(page: Page) {
+  const state: { refuse: boolean, route?: WebSocketRoute, server?: WebSocketRoute } = { refuse: false };
+  await page.routeWebSocket(/\/ws$/, ws => {
+    if (state.refuse) { ws.close({ code: 1008, reason: '참가 정보가 만료되었습니다' }); return; }
+    state.route = ws;
+    state.server = ws.connectToServer();
+  });
+  return state;
+}
+
+test('a result screen left open is closed with its room, and the lobby says why and still offers the squad operation or the next one', async ({ browser, baseURL }) => {
+  // 브라우저 셋이 실제로 끝나는 작전을 지나므로 오래 걸린다.
+  test.slow();
+  const [first, second, third] = await newContexts(browser, 3);
+  try {
+    const alpha = await first.newPage();
+    await alpha.goto(briefRoom);
+    const room = await enterSquad(alpha, 'Alpha');
+    const secret = (await secretOf(alpha))!;
+    const bravo = await second.newPage();
+    const bravoState = await closingRoom(bravo);
+    await bravo.goto(linkOf(baseURL, secret));
+    expect(await enterSquad(bravo, 'Bravo')).toBe(room);
+    const charlie = await third.newPage();
+    const charlieState = await closingRoom(charlie);
+    await joinByCode(charlie, room, 'Charlie');
+    await deployAtCamp(alpha);
+    for (const page of [alpha, bravo, charlie]) await expect(page.locator('#result')).toBeVisible({ timeout: 15000 });
+    // 5분 안에는 지금과 같다. Alpha가 결과 화면에서 다음 작전을 시작하고, 자리를 비운 Bravo와 방 코드로 들어온 Charlie의 결과 화면이 그것을 받는다.
+    await alpha.locator('#again').click();
+    await expect(alpha.locator('#room-code')).not.toHaveText(room);
+    await expect(alpha.locator('#room-code')).not.toHaveText('------');
+    const next = await alpha.locator('#room-code').innerText();
+    for (const page of [bravo, charlie]) await expect(page.locator('#result-next')).toHaveText(`분대원이 다음 작전을 시작했습니다 · 방 ${next}`);
+
+    // 끝난 지 5분이 지나 서버가 방을 지우고 연결을 1000으로 닫는다(서버 Room.EndedRoomLimit, 서버 검사가 시간을 본다). 화면은 다시 붙으려다
+    // 방이 없어 1008을 받고 로비로 간다. 그 장면을 가운데서 만든다.
+    for (const state of [bravoState, charlieState]) {
+      state.refuse = true;
+      state.server!.close();
+      state.route!.close({ code: 1000, reason: '연결 종료' });
+    }
+    // 다시 붙기 전(1.5초)의 알림은 이어질 임무가 없으니 임무가 계속된다고 하지 않는다.
+    await expect(bravo.locator('#toast')).toContainText('연결을 복구하고 있습니다.', { timeout: 1000 });
+    expect(await bravo.locator('#toast').textContent()).not.toContain('임무');
+    // 자리를 비웠다 돌아온 Bravo는 로비에서 방이 닫힌 까닭과 분대의 지금 작전을 보고, 한 번 눌러 들어간다.
+    await expect(bravo.locator('#lobby')).toBeVisible({ timeout: 10000 });
+    await expect(bravo.locator('#lobby-error')).toHaveText('끝난 작전의 방이 닫혔습니다.');
+    await expect(bravo.locator('#lobby-error')).toBeInViewport({ ratio: 1 });
+    await expect(bravo.locator('#squad-text')).toHaveText(/^분대 작전 투입 준비 · 1\/4명$/);
+    await expect(bravo.locator('#create')).toHaveText('분대 작전에 참가 ↗');
+    bravoState.refuse = false;
+    await bravo.locator('#create').click();
+    await expect(bravo.locator('#room-code')).toHaveText(next);
+    // 방 코드로 들어온 Charlie에게는 받아 둔 다음 작전이 로비에 남는다.
+    await expect(charlie.locator('#lobby')).toBeVisible({ timeout: 10000 });
+    await expect(charlie.locator('#lobby-error')).toHaveText('끝난 작전의 방이 닫혔습니다. 다음 작전에 참가해 주세요.');
+    await expect(charlie.locator('#join')).toHaveText(`${next} 방에 참가 ↗`);
+    charlieState.refuse = false;
+    await charlie.locator('#join').click();
+    await expect(charlie.locator('#room-code')).toHaveText(next);
+    await expect(alpha.locator('#team-count')).toHaveText('3 / 4');
+  } finally { for (const context of [first, second, third]) await context.close(); }
 });
 
 test('a next operation taken back leaves the result screen, and leaving by the side panel keeps one that still stands', async ({ browser }) => {

@@ -1133,20 +1133,27 @@ function connect() {
     queuedPresses.length = 0;
     // 초대 링크로 돌아가려던 방이면 로비가 그 방의 참가를 그대로 보인다(초대는 첫 스냅샷에서만 치운다).
     if (event.code === 1008) {
-      // 끝난 방은 30초 뒤 지우므로(서버 Room.EndedRoomGrace), 결과 화면을 띄운 채 그보다 오래 끊겼다 돌아온 연결도 여기로 온다. leave()가 받은
+      // 끝난 방은 모두 끊긴 뒤 30초, 결과 화면이 열려 있어도 끝난 지 5분이면 지운다(서버 Room.EndedRoomGrace·EndedRoomLimit, 이슈 #50). 5분이면 서버가
+      // 1000으로 닫고 다시 붙으려던 이 연결이 1008을 받는다. 결과 화면을 띄운 채 30초보다 오래 끊겼다 돌아온 연결도 여기로 온다. leave()가 받은
       // 다음 작전을 비우기 전에 붙잡아 로비에 남긴다. 남기지 않았을 때는 방 코드로 들어온 사람이 따라갈 길을 잃었다(PR #48 9차 리뷰 2).
+      // 결과 화면에서 왔으면 끝난 작전의 방이 닫혔다고 알린다. 분대 주소로 들어온 사람은 로비의 분대 줄이 분대의 지금 작전을 보인다.
       const next = nextRoom;
       const squad = squadRoom?.room === guest.room ? squadRoom.squad : undefined;
       const invited = invitedRoom !== undefined;
+      const ended = snapshot?.room === guest.room && snapshot.phase === 'ended';
       leave();
       const kept = keepNext(next, squad);
-      showLobbyError(kept ? '참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.' : invited ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.');
+      // 끝난 방에서 받아 둔 다음 작전이 없으면 할 일은 덧붙이지 않는다. 로비의 주된 버튼이 이미 그것이다(분대 주소로 들어온 사람에게는 분대의
+      // 지금 작전에 참가하거나 새로 시작, 방 코드로 들어온 사람에게는 새 작전 시작). "새 작전에 참가해 주세요"는 분대의 작전이 있을 때 틀린 말이다.
+      if (ended) showLobbyError(kept ? '끝난 작전의 방이 닫혔습니다. 다음 작전에 참가해 주세요.' : '끝난 작전의 방이 닫혔습니다.');
+      else showLobbyError(kept ? '참가 정보가 만료되었습니다. 다음 작전에 참가해 주세요.' : invited ? '참가 정보가 만료되었습니다. 다시 참가해 주세요.' : '참가 정보가 만료되었습니다. 새 작전에 참가해 주세요.');
       return;
     }
     if (event.code === 4001) { leave(); showLobbyError('같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'); return; }
     status('재접속 중');
     if (lostAt === undefined) lostAt = Date.now();
-    toast('연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
+    // 결과 화면에서는 이어질 임무가 없다. 끝난 방이 닫히면(끝난 지 5분, 이슈 #50) 서버가 1000으로 닫아 이 알림 뒤에 1008로 로비에 간다.
+    toast(snapshot?.room === guest.room && snapshot.phase === 'ended' ? '연결을 복구하고 있습니다.' : '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
     reconnectTimer = window.setTimeout(connect, 1500);
   });
 }
