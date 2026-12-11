@@ -1179,8 +1179,8 @@ function setMarkup(id: string, html: string) {
   $(id).innerHTML = html;
 }
 // 글자가 바뀔 때만 쓴다. 같은 글자여도 textContent를 쓰면 글자 노드가 새로 바뀐다. WebKit은 누른 대상(옛 글자 노드)이 뗄 때 문서에
-// 없으면 click을 보내지 않아, 스냅샷이 누름과 뗌 사이에 오면 투입 버튼을 눌러도 아무 일이 없었다(이슈 #52, 0.1초마다 다시 쓰며 40번 눌러
-// 11번만 click). 지금 화면의 글자와 견주므로 다른 길로 바꾼 글자도 따른다. updateUi의 글자는 모두 이것으로 쓴다.
+// 없으면 click을 보내지 않아, 스냅샷이 누름과 뗌 사이에 오면 투입 버튼을 눌러도 아무 일이 없었다(이슈 #52. 2026-12-11 Playwright WebKit으로
+// 30~130ms씩 40번 눌러 5~6번만 click, 엔진마다 잰 값은 .claude/rules/client-main.md). 지금 화면의 글자와 견주므로 다른 길로 바꾼 글자도 따른다. updateUi의 글자는 모두 이것으로 쓴다.
 function setText(target: string | Element, text: string) {
   const element = typeof target === 'string' ? $(target) : target;
   if (element.textContent !== text) element.textContent = text;
