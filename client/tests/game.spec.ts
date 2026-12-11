@@ -843,6 +843,75 @@ test('the deploy button sends one request even when it is clicked twice quickly'
   expect(me.errors).toEqual([]);
 });
 
+// 누르고 있는 사이에 스냅샷이 와도 그 버튼의 click이 난다(이슈 #52). updateUi가 스냅샷마다 버튼 안의 글을 다시 쓰면, 누른 대상(글자 노드나 ↗)이
+// 뗄 때 문서에 없다. WebKit은 그때 click을 보내지 않아 투입 버튼을 눌러도 아무 일이 없었고, ↗처럼 요소가 바뀌면 Chromium도 click이 없다.
+// CI는 Chromium만 돌리므로 누른 대상(요소와 그 안의 글자 노드)이 뗄 때까지 문서에 그대로 있는지도 본다.
+test('a press on the deploy, invite and result buttons still clicks when snapshots arrive in the middle of it', async ({ page }) => {
+  type Probe = Window & { clicks: string[]; pressed: Node[] };
+  const wire = await relay(page);
+  let snapshots = 0;
+  let ended = false;
+  // 결과 카드는 서버의 작전을 끝내지 않고 스냅샷의 phase를 바꿔 띄운다.
+  wire.change = data => {
+    snapshots += 1;
+    return ended ? { ...data, phase: 'ended', result: 'success' } : data;
+  };
+  await page.goto(quietRoom);
+  await page.getByRole('button', { name: '새 작전 시작' }).click();
+  await expect(page.locator('#room-code')).not.toHaveText('------');
+  await page.getByRole('button', { name: '캠프 선택' }).click();
+  await expect(page.locator('#deploy')).toBeEnabled();
+  // 세 버튼의 click은 창의 capture 단계에서 세고 거기서 멈춘다. 투입하거나 링크를 복사하거나 다음 작전에 들어가지 않아 같은 화면에서 이어 본다.
+  await page.evaluate(() => {
+    const probe = window as unknown as Probe;
+    probe.clicks = [];
+    window.addEventListener('click', event => {
+      const button = (event.target as Element).closest('button');
+      if (button === null || !['deploy', 'copy-code', 'again'].includes(button.id)) {
+        return;
+      }
+      probe.clicks.push(button.id);
+      event.stopPropagation();
+    }, { capture: true });
+  });
+  // 가운데를 누르고, 스냅샷 셋이 지나간 뒤 뗀다. 누른 대상이 그때도 문서에 있었는지 돌려준다.
+  const pressAcross = async (selector: string) => {
+    const area = (await page.locator(selector).boundingBox())!;
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    await page.evaluate(chosen => {
+      const element = document.querySelector(chosen)!;
+      (window as unknown as Probe).pressed = [element, element.firstChild!];
+    }, selector);
+    await page.mouse.down();
+    const before = snapshots;
+    await expect.poll(() => snapshots).toBeGreaterThanOrEqual(before + 3);
+    // 마지막으로 넘긴 스냅샷을 화면이 그릴 틈을 둔다.
+    await page.waitForTimeout(100);
+    const kept = await page.evaluate(() => (window as unknown as Probe).pressed.every(node => node.isConnected));
+    await page.mouse.up();
+    return kept;
+  };
+  expect(await pressAcross('#deploy'), '투입 버튼의 글자').toBe(true);
+  // 옆 패널의 초대 링크 복사 버튼 안의 방 코드다. 이것도 스냅샷마다 썼다.
+  expect(await pressAcross('#room-code'), '초대 링크 복사 버튼의 방 코드').toBe(true);
+  ended = true;
+  await expect(page.locator('#result')).toBeVisible();
+  await expect(page.locator('#result')).not.toHaveClass(/\bheld\b/);
+  expect(await pressAcross('#again span'), '결과 카드의 ↗').toBe(true);
+  expect(await page.evaluate(() => (window as unknown as Probe).clicks)).toEqual(['deploy', 'copy-code', 'again']);
+  // 같은 HTML이면 쓰지 않으므로, 방을 나갈 때 처음 값으로 되돌린 버튼은 다음 방에서 같은 글을 다시 써야 한다. 기억을 지우지 않으면 다음 작전의
+  // 결과 카드가 "다음 작전 시작" 대신 처음 값 "다음 작전 준비"로 남는다.
+  await page.locator('#result-lobby').click();
+  await expect(page.locator('#lobby')).toBeVisible();
+  ended = false;
+  await expect(page.locator('#again')).toHaveText('다음 작전 준비 ↗');
+  await page.locator('#create').click();
+  await expect(page.locator('#room-code')).not.toHaveText('------');
+  ended = true;
+  await expect(page.locator('#result')).toBeVisible();
+  await expect(page.locator('#again')).toHaveText('다음 작전 시작 ↗');
+});
+
 test('notices that arrive together are all shown, even two identical ones', async ({ page, request }) => {
   const me = observe(page);
   await page.goto('/');
