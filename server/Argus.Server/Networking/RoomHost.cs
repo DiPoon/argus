@@ -1053,6 +1053,9 @@ public sealed class RoomHost : BackgroundService
 
     // 이 분대가 앞서 바꾸기로 둔 방 가운데 지금 있는 대원이 없는 방(Room.SetAside)을 지금 지운다. keep(지금 바꾸려는 방)은 두지 않은 방이라
     // 건드리지 않는다. 분대 잠금 안에서 부르며 방 잠금을 하나씩 잡는다(분대 잠금 → 방 잠금 차례). 누가 돌아와 있는 방은 그대로다.
+    // 버그 제보를 받은 방은 곧바로 지우지 않고 30초를 채운다. 곧바로 지우면 방을 새로 여는 빠르기를 참가 제한(분당 30)만 묶어, 한 주소가
+    // 접속해 제보하고 나가 바꾸기를 되풀이해 제보된 기록의 보관분(200개)을 7분쯤에 밀어낼 수 있었다(자체 리뷰 1). 채우면 주소당 방 수(4)가
+    // 30초에 4개로 묶는다. 제보하지 않은 사람에게는 같다.
     private void CloseSetAside(string squad, Room keep)
     {
         foreach (Room room in _rooms.Values)
@@ -1064,7 +1067,7 @@ public sealed class RoomHost : BackgroundService
             bool closed = false;
             lock (room.Gate)
             {
-                if (IsRegistered(room) && room.SetAside())
+                if (IsRegistered(room) && room.SetAside() && room.Reports == 0)
                 {
                     RemoveRoom(room, "replaced");
                     closed = true;

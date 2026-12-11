@@ -121,7 +121,7 @@ public sealed class SquadOperation
     // 방에 든 대원 수다. 연결이 끊겨 복구를 기다리는 대원도 든다.
     public int Players { get; }
     // 지금 방에 있는 대원 수다. "작전에서 나가기"로 나오지 않은 대원이다(접속해 있거나, 막 참가해 접속을 기다리거나, 끊겨 돌아오기를 기다림).
-    // 0이면 모두 나가기로 떠난 작전이다. 망이 끊긴 대원은 떠난 것으로 치지 않는다(RoomHost.CountPresent).
+    // 0이면 모두 나가기로 떠난 작전이다. 망이 끊긴 대원은 떠난 것으로 치지 않는다(Room.CountPresent).
     public int Present { get; }
     // 지금 싸우는 대원 수다. 접속해 있고 살아 있거나 투입 중인 대원이다.
     public int Fighting { get; }
