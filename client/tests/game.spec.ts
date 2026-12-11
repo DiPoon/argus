@@ -848,7 +848,7 @@ test('the deploy button sends one request even when it is clicked twice quickly'
 // CI는 Chromium만 돌리므로 누른 대상(요소와 그 안의 글자 노드)이 뗄 때까지 문서에 그대로 있는지도 본다.
 test('a press on the deploy, invite and result buttons still clicks when snapshots arrive in the middle of it', async ({ page }) => {
   type Probe = Window & { clicks: string[]; pressed: Node[] };
-  // routeWebSocket을 건 페이지라 observe(page.on('websocket'))는 함께 쓰지 않고 페이지 오류만 모은다.
+  // 스냅샷은 relay가 세므로 이웃 검사의 observe 대신 페이지 오류만 모은다.
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const wire = await relay(page);
