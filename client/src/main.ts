@@ -1802,15 +1802,26 @@ function forgetShiftUnlessHeld(event: KeyboardEvent | PointerEvent) {
 }
 // Cmd(Meta)를 떼면 조합 키가 아닌 키를 모두 뗀 것으로 친다(이슈 #49). macOS의 Safari는 Cmd를 쥐고 있는 동안 뗀 다른 키의 keyup을 페이지에
 // 보내지 않는다. Cmd보다 먼저 눌러 둔 키를 Cmd를 쥔 채 떼도, Cmd를 쥔 채 눌렀다 떼도 그렇다. 지우지 않으면 그 키가 keys에 남아 손을 모두 뗀 뒤에도 대원이
-// 걷고 기술 칸을 누르고 있는 것으로 남았다. 2026-12-11 GitHub의 macOS 26 실행기에서 운영체제 수준 입력(CGEvent)으로 쟀다. Safari 27은
+// 걷고 기술 칸을 누르고 있는 것으로 남았다. 2026-12-11 GitHub의 macOS 26.7.2 실행기에서 운영체제 수준 입력(CGEvent)으로 쟀다. Safari 27.2는
 // 그랬고, Chrome 158은 Cmd를 쥔 동안에도 keyup을 보냈고, Firefox는 재지 못했다. 사람의 손과 다른 판은 재지 못했다(검증 기록). 조합 키를 뗀 것은
 // Cmd를 쥐고 있어도 오므로(Shift는 같은 때 두 브라우저에서 잼, Ctrl·Alt는 알려진 동작) 남긴다. 창을 다녀온 뒤(clearInput)와 같은 상태가 된다. 아직
 // 쥐고 있는 이동 키는 자동 반복이 오면 다시 걷고, 기술 키는 자동 반복으로 되살아나도 다시 눌러야 하는 키다(keydown의 revived). 누름은 새로 생기지 않는다.
-// 마우스 버튼과 손가락은 뗀 것을 따로 알므로 건드리지 않는다. 어느 운영체제에서나 같게 한다. 운영체제를 가려내는 짐작을 두지 않으려는 것이다(Shift의
-// forgetShiftUnlessHeld도 그렇다).
+// 마우스 버튼과 손가락은 뗀 것을 따로 알므로 건드리지 않는다. 운영체제는 가리지 않는다(Windows·리눅스는 어느 브라우저나 keyup이 온다고 알려져
+// 있지만, 그곳의 Windows 키는 대개 창의 포커스를 가져가 이미 입력이 비워진다).
 // Cmd를 뗄 때까지는 뗀 것을 알 길이 없어, Cmd를 쥔 채 뗀 키는 그때까지 눌린 채다(client-main.md의 "남는 한계").
+// Cmd를 쥔 동안의 keyup을 보내는 것으로 잰 브라우저(Chromium)에서는 잊지 않는다(총괄 지시문 보탬, 2026-12-11). 그 브라우저는 뗀 것을 그대로 알려
+// 주므로, 잊으면 쥔 채 Cmd만 눌렀다 뗀 이동 키가 자동 반복이 올 때까지 멈추고 쥔 기술 키의 기운이 끊겼다. Chromium인지는 그 계열만 주는
+// navigator.userAgentData의 brands에 "Chromium"이 있는지로 안다. 안전한 주소(https·localhost)에서만 있는 값이라, 없거나 모르면 잊는 쪽이다
+// (눌린 채 남는 것이 멈칫하는 것보다 나쁘다). iOS의 Chrome은 WebKit이라 이 값이 없어 잊는다. 잰 것은 Chrome 158뿐이고 Edge 같은 다른 Chromium
+// 계열과 다른 판은 재지 못했다. 그 가운데 keyup을 보내지 않는 것이 있으면 그 브라우저에서는 고치기 전의 증상이 난다.
+type BrandedNavigator = Navigator & { userAgentData?: { brands?: { brand: string }[] } };
+const browserBrands = (navigator as BrandedNavigator).userAgentData?.brands ?? [];
+const metaKeyupsArrive = browserBrands.some(entry => entry.brand === 'Chromium');
 const modifierCode = (code: string) => /^(Shift|Control|Alt|Meta|OS)(Left|Right)$/.test(code);
-const metaCode = (event: KeyboardEvent) => /^(Meta|OS)(Left|Right)$/.test(event.code) || event.key === 'Meta';
+// Cmd는 code로 가린다. key로도 가렸을 때는 리눅스 xkb 기본 배치에서 Shift를 쥔 채 누른 Alt(code AltLeft)가 key Meta로 올 수 있어, 걷다가 Shift+Alt를
+// 눌렀다 떼면 Cmd를 뗀 것처럼 잊었다(PR #56 마지막 확인의 넘어간 사소한 것. 브라우저에서 재지는 않았다). code가 비어 자리를 모르는 key Meta(원격
+// 데스크톱 같은 입력)는 Cmd로 친다. 모르면 잊는 쪽이다.
+const metaCode = (event: KeyboardEvent) => /^(Meta|OS)(Left|Right)$/.test(event.code) || (event.code === '' && event.key === 'Meta');
 function forgetKeysAfterMeta() {
   for (const code of [...keys]) {
     if (modifierCode(code)) continue;
@@ -1898,7 +1909,7 @@ window.addEventListener('keyup', event => {
   keys.delete(event.code);
   staleKeys.delete(event.code);
   forgetShiftUnlessHeld(event);
-  if (metaCode(event)) forgetKeysAfterMeta();
+  if (metaCode(event) && !metaKeyupsArrive) forgetKeysAfterMeta();
   if (numpadShift && numpadDigit(event.code)) numpadShiftAt = event.timeStamp;
   if (shiftCodes.includes(event.code)) numpadShift = false;
 });
