@@ -41,13 +41,13 @@ npm --prefix client run typecheck                              # tsc --noEmit
 npm --prefix client run build                                  # 타입 검사 + vite build → server/Argus.Server/wwwroot
 dotnet build server/Argus.Server/Argus.Server.csproj           # 경고 하나로 실패한다
 dotnet run --project server/Argus.Server --urls http://127.0.0.1:5077
-dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (273개, 빌드 포함 약 20초)
+dotnet run --project tests/Argus.Server.Tests                  # 서버 검사 전체 (278개, 빌드 포함 약 20초)
 dotnet run --project tests/Argus.Server.Tests -- determinism   # 결정론 묶음만 (CI의 Windows·macOS가 쓴다)
 dotnet run --project tests/Argus.Server.Tests -- vectors       # client/tests/fixed-vectors.json을 지금 서버 계산으로 다시 쓰기
 dotnet run --project tools/Argus.Replay -- <기록.jsonl.gz> [--until <틱> [--snapshot <대원 id>]]   # 기록 하나 재생. 그 틱에서 멈춰 상태와 그 대원의 화면 보기
 dotnet run --project tools/Argus.Replay -- <기록 폴더> [--strict]   # 폴더 전체 확인. --strict는 폴더에만 듣는다(파일에 주면 말없이 무시한다)
 cd client && npx playwright install --with-deps chromium       # 브라우저 설치(처음 한 번. root 권한이 없으면 browser-tests.md)
-cd client && npm run test:e2e                                  # 브라우저 검사 전체 (226개, 서버가 5077에 떠 있어야 한다)
+cd client && npm run test:e2e                                  # 브라우저 검사 전체 (227개, 서버가 5077에 떠 있어야 한다)
 cd client && npx playwright test tests/world.spec.ts -g "이름 일부"
 ```
 
@@ -85,7 +85,7 @@ server/Argus.Server/
     SnapshotMessage.cs      전송 자료구조(SnapshotMessage, PersonalSnapshot, …)
     MatchRecord.cs MatchReplay.cs LayoutRecord.cs StateHasher.cs   기록 한 줄·헤더·IMatchRecorder, 재생, 배치의 기록 형식, 요약 계산
   Recording/                RecordingStore(폴더와 보관 수) → RecordingFile(쓰기), RecordingReader, RecordingCheck(폴더 판정), RecordingFormat
-tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 16개
+tests/Argus.Server.Tests/   자체 콘솔 하네스. Program.cs(Main·Fixture·TestTools), Pad.cs(입력 도우미), *Tests.cs 17개
 tools/Argus.Replay/         기록 재생 명령(Program.cs 하나)
 client/src/
   main.ts invite.ts squad.ts keys.ts keysettings.ts   로비, 접속, 입력(키·마우스·터치), HUD, 재접속. invite.ts는 초대 링크(?room=), squad.ts는 분대 주소(#squad=), keys.ts·keysettings.ts는 키 설정(이슈 #44)의 계산과 설정 화면·저장
