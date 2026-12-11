@@ -1152,7 +1152,8 @@ function connect() {
     if (event.code === 4001) { leave(); showLobbyError('같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'); return; }
     status('재접속 중');
     if (lostAt === undefined) lostAt = Date.now();
-    toast('연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
+    // 결과 화면에서는 이어질 임무가 없다. 끝난 방이 닫히면(끝난 지 5분, 이슈 #50) 서버가 1000으로 닫아 이 알림 뒤에 1008로 로비에 간다.
+    toast(snapshot?.room === guest.room && snapshot.phase === 'ended' ? '연결을 복구하고 있습니다.' : '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
     reconnectTimer = window.setTimeout(connect, 1500);
   });
 }

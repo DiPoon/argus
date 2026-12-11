@@ -1026,6 +1026,9 @@ test('a result screen left open is closed with its room, and the lobby says why 
       state.server!.close();
       state.route!.close({ code: 1000, reason: '연결 종료' });
     }
+    // 다시 붙기 전(1.5초)의 알림은 이어질 임무가 없으니 임무가 계속된다고 하지 않는다.
+    await expect(bravo.locator('#toast')).toContainText('연결을 복구하고 있습니다.', { timeout: 1000 });
+    expect(await bravo.locator('#toast').textContent()).not.toContain('임무');
     // 자리를 비웠다 돌아온 Bravo는 로비에서 방이 닫힌 까닭과 분대의 지금 작전을 보고, 한 번 눌러 들어간다.
     await expect(bravo.locator('#lobby')).toBeVisible({ timeout: 10000 });
     await expect(bravo.locator('#lobby-error')).toHaveText('끝난 작전의 방이 닫혔습니다.');
