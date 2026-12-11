@@ -848,6 +848,9 @@ test('the deploy button sends one request even when it is clicked twice quickly'
 // CI는 Chromium만 돌리므로 누른 대상(요소와 그 안의 글자 노드)이 뗄 때까지 문서에 그대로 있는지도 본다.
 test('a press on the deploy, invite and result buttons still clicks when snapshots arrive in the middle of it', async ({ page }) => {
   type Probe = Window & { clicks: string[]; pressed: Node[] };
+  // routeWebSocket을 건 페이지라 observe(page.on('websocket'))는 함께 쓰지 않고 페이지 오류만 모은다.
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
   const wire = await relay(page);
   let snapshots = 0;
   let ended = false;
@@ -900,7 +903,8 @@ test('a press on the deploy, invite and result buttons still clicks when snapsho
   expect(await pressAcross('#again span'), '결과 카드의 ↗').toBe(true);
   expect(await page.evaluate(() => (window as unknown as Probe).clicks)).toEqual(['deploy', 'copy-code', 'again']);
   // 같은 HTML이면 쓰지 않으므로, 방을 나갈 때 처음 값으로 되돌린 버튼은 다음 방에서 같은 글을 다시 써야 한다. 기억을 지우지 않으면 다음 작전의
-  // 결과 카드가 "다음 작전 시작" 대신 처음 값 "다음 작전 준비"로 남는다.
+  // 결과 카드가 "다음 작전 시작" 대신 처음 값 "다음 작전 준비"로 남는다. 로비에서 시작한 방은 분대의 방이라 결과 카드에 "다음 작전 시작"과
+  // 로비로 가는 버튼이 함께 있다. 다시 누른 #create가 분대의 옛 방에 참가하든 새 방을 만들든 그 방도 분대의 방이라 글이 같다.
   await page.locator('#result-lobby').click();
   await expect(page.locator('#lobby')).toBeVisible();
   ended = false;
@@ -910,6 +914,7 @@ test('a press on the deploy, invite and result buttons still clicks when snapsho
   ended = true;
   await expect(page.locator('#result')).toBeVisible();
   await expect(page.locator('#again')).toHaveText('다음 작전 시작 ↗');
+  expect(errors).toEqual([]);
 });
 
 test('notices that arrive together are all shown, even two identical ones', async ({ page, request }) => {
