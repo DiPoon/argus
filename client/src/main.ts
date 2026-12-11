@@ -1170,12 +1170,20 @@ const facilityGoal = 3, supplyGoal = 2;
 const extractSeconds = (progress: number) => Math.floor(progress);
 
 // 내용이 같으면 다시 쓰지 않는다. updateUi는 스냅샷마다(초당 10번) 불리는데, innerHTML을 다시 쓰면 요소를 지우고 새로 만들어
-// 레이아웃과 스타일을 다시 계산한다.
+// 레이아웃과 스타일을 다시 계산한다. 버튼 안이면 클릭도 사라진다(아래 setText). 마지막으로 쓴 HTML을 기억해 견주므로, 이 id의 내용을
+// 다른 길로 바꾸면 기억을 지운다(leave의 firstTexts).
 const markup = new Map<string, string>();
 function setMarkup(id: string, html: string) {
   if (markup.get(id) === html) return;
   markup.set(id, html);
   $(id).innerHTML = html;
+}
+// 글자가 바뀔 때만 쓴다. 같은 글자여도 textContent를 쓰면 글자 노드가 새로 바뀐다. WebKit은 누른 대상(옛 글자 노드)이 뗄 때 문서에
+// 없으면 click을 보내지 않아, 스냅샷이 누름과 뗌 사이에 오면 투입 버튼을 눌러도 아무 일이 없었다(이슈 #52. 2026-12-11 Playwright WebKit으로
+// 30~130ms씩 40번 눌러 5~6번만 click, 엔진마다 잰 값은 .claude/rules/client-main.md). 지금 화면의 글자와 견주므로 다른 길로 바꾼 글자도 따른다. updateUi의 글자는 모두 이것으로 쓴다.
+function setText(target: string | Element, text: string) {
+  const element = typeof target === 'string' ? $(target) : target;
+  if (element.textContent !== text) element.textContent = text;
 }
 
 // 초대 링크로 들어온 로비는 그 방의 참가를 앞세운다. 참가 버튼이 주된 버튼이 되어 방 코드를 보이고, 새 작전 시작은 보조 버튼이 된다.
@@ -1246,7 +1254,11 @@ function leave() {
   // 지난 방의 HUD도 치운다. 다음 방의 첫 스냅샷이 오기 전에는 updateUi가 돌지 않는다. 지도 위에 뜨는 체력·마나 상자와 투입 안내는
   // 숨겨 두고(첫 스냅샷이 올 때 updateUi가 다시 보인다), 초대 코드·명단·임무 수 같은 글자는 처음 값으로 되돌린다.
   $('combat-hud').hidden = true; $('deploy-panel').hidden = true;
-  for (const [id, html] of firstTexts) $(id).innerHTML = html;
+  // setMarkup의 기억도 지운다. 남기면 다음 방이 지난 방과 같은 HTML을 쓸 때(결과 카드의 같은 버튼 글) 되돌린 처음 값이 그대로 남는다.
+  for (const [id, html] of firstTexts) {
+    markup.delete(id);
+    $(id).innerHTML = html;
+  }
   $('extract-progress').style.width = '0%';
   // 작은 임무 진행도 비운다. 다음 방의 첫 스냅샷이 오기 전에는 updateUi가 돌지 않아, 비우지 않으면 지난 작전의 진행이 보인다.
   for (const id of ['mission-mini', 'touch-mission', 'touch-extract', 'tutorial-guide']) setMarkup(id, '');
@@ -1377,15 +1389,15 @@ function updateUi() {
   // 이 탭이 튜토리얼로 만든 방이다. 임무 HUD(시설·보급품·초대) 대신 훈련 안내를 보인다(style.css의 body.tutorial).
   const tutorial = tutorialRoom !== undefined && s.room === tutorialRoom;
   document.body.classList.toggle('tutorial', tutorial);
-  $('op-kicker').textContent = tutorial ? 'TRAINING' : firstTexts.get('op-kicker')!;
-  $('op-title').textContent = tutorial ? '훈련장' : firstTexts.get('op-title')!;
+  setText('op-kicker', tutorial ? 'TRAINING' : firstTexts.get('op-kicker')!);
+  setText('op-title', tutorial ? '훈련장' : firstTexts.get('op-title')!);
   $('tutorial-guide').hidden = !tutorial || ended;
   if (tutorial && !ended) updateTutorial(s, p);
   // 터치 화면의 훈련 안내는 미니맵 자리에 놓인다(style.css). 미니맵이 보이는지는 World가 정하므로 알린다.
   if (world) world.minimapYielded = tutorial && touchMode;
-  $('room-code').textContent = s.room;
-  $('mission-state').textContent = ended ? '작전 종료' : s.phase === 'active' ? '진행 중' : '투입 대기';
-  $('elapsed').textContent = time(s.elapsed);
+  setText('room-code', s.room);
+  setText('mission-state', ended ? '작전 종료' : s.phase === 'active' ? '진행 중' : '투입 대기');
+  setText('elapsed', time(s.elapsed));
   // 작은 임무 진행이다. 옆 패널이 보이지 않을 때만 보인다(style.css). 폭 760px 이하의 PC 창은 경과 시간 옆(#mission-mini)에 둔다.
   // 터치 화면은 시설·보급품을 메뉴 버튼 아래(#touch-mission)에, 탈출을 경과 시간 아래(#touch-extract)에 나눠 둔다.
   // 가로 화면에서는 체력·마나 상자가 두 상자보다 키가 커서 그 아래가 비어 있으므로, 나눠 두면 위쪽 줄이 높아지지 않는다.
@@ -1407,32 +1419,32 @@ function updateUi() {
   setMarkup('mission-mini', tutorial ? '' : objectives + extraction);
   setMarkup('touch-mission', tutorial ? '' : objectives);
   setMarkup('touch-extract', tutorial ? '' : extraction);
-  $('primary-count').textContent = `${destroyed}/${facilityGoal}`;
-  $('secondary-count').textContent = `${collected}/${supplyGoal}`;
+  setText('primary-count', `${destroyed}/${facilityGoal}`);
+  setText('secondary-count', `${collected}/${supplyGoal}`);
   // 시설과 탈출 지점은 분대가 본 것만 온다. 아직 찾지 못한 시설은 자리만 표시한다.
-  $('facility-list').innerHTML = s.facilities.map(f => `<span class="${f.hp <= 0 ? 'done' : ''}">${f.hp <= 0 ? '✓' : '◇'} 0${f.id}</span>`).join('')
-    + '<span class="unknown">? 미발견</span>'.repeat(Math.max(0, facilityGoal - s.facilities.length));
-  $('extract-note').textContent = !ext ? '탈출 지점 미발견 · 지도를 탐색하세요'
-    : ext.unlocked ? `구역 안에서 ${ext.duration}초 확보 · ${extractSeconds(ext.progress)}초` : '주목표 완료 후 활성화';
+  setMarkup('facility-list', s.facilities.map(f => `<span class="${f.hp <= 0 ? 'done' : ''}">${f.hp <= 0 ? '✓' : '◇'} 0${f.id}</span>`).join('')
+    + '<span class="unknown">? 미발견</span>'.repeat(Math.max(0, facilityGoal - s.facilities.length)));
+  setText('extract-note', !ext ? '탈출 지점 미발견 · 지도를 탐색하세요'
+    : ext.unlocked ? `구역 안에서 ${ext.duration}초 확보 · ${extractSeconds(ext.progress)}초` : '주목표 완료 후 활성화');
   $('extract-progress').style.width = ext ? `${Math.min(100, 100 * ext.progress / ext.duration)}%` : '0%';
   // 자리를 가진 대원을 자리 번호 차례로 먼저 적고(번호와 색이 자리를 따른다), 자리 없는 사람을 뒤에 적는다. 자리가 모두 찼으면 자리 없는
   // 사람은 구경하는 사람이라 흐리게 묶는다(이슈 #47). 자리가 남아 있으면 지금처럼 투입 대기다.
   const seats = seatCount(s.players.length, s.players.filter(member => member.seat > 0).length, s.seats);
-  $('team-count').textContent = `${seats.squad} / ${s.seats}${seats.watching > 0 ? ` · 구경 ${seats.watching}` : ''}`;
+  setText('team-count', `${seats.squad} / ${s.seats}${seats.watching > 0 ? ` · 구경 ${seats.watching}` : ''}`);
   const seatedFirst = [...s.players.filter(member => member.seat > 0).sort((a, b) => a.seat - b.seat), ...s.players.filter(member => member.seat === 0)];
-  $('roster').innerHTML = seatedFirst.map(member => {
+  setMarkup('roster', seatedFirst.map(member => {
     const watching = member.seat === 0 && seats.full;
     const number = member.seat > 0 ? `<span class="member-number color-${(member.seat - 1) % 4}">0${member.seat}</span>` : '<span class="member-number">—</span>';
     const state = !member.connected ? '연결 끊김' : member.state === 'alive' ? `${Math.ceil(member.hp)} HP` : member.state === 'deploying' ? `투입까지 ${member.deploy.toFixed(1)}초`
       : watching ? '구경 · 자리가 나면 투입' : member.seat > 0 && member.hasDeployed ? '증원 대기' : '투입 대기';
     return `<div class="member ${member.id === s.you ? 'self' : ''}${watching ? ' watching' : ''}">${number}<div><b>${escape(member.name)}${member.id === s.you ? ' <small>나</small>' : ''}</b><span>${state}</span><span class="roster-loadout">마나 ${member.mana}/${member.maxMana} · ${loadoutText(member.slots)}</span></div><i class="${member.state === 'alive' ? 'alive-dot' : ''}"></i></div>`;
-  }).join('');
+  }).join(''));
   $('deploy-panel').hidden = alive || ended;
   $('combat-hud').hidden = !alive || ended;
-  $('view-label').textContent = alive ? '분대 공유 시야 / SECTOR 07' : '전술 지도 / 투입 위치 선택';
-  $('controls').textContent = alive
+  setText('view-label', alive ? '분대 공유 시야 / SECTOR 07' : '전술 지도 / 투입 위치 선택');
+  setText('controls', alive
     ? `${moveText()} 이동 · ${firstKey('slot1')} 타격 · ${firstKey('slot2')} 받아치기 · ${firstKey('slot3')} 잡기 · ${firstKey('slot4')} 자유 슬롯 · ${firstKey('map')} 지도`
-    : '클릭 위치 선택 · 캠프는 권장 투입 지점';
+    : '클릭 위치 선택 · 캠프는 권장 투입 지점');
   if (!alive && !ended) {
     const preparing = p.state === 'deploying';
     // 자리 없이 구경하는 중이다(자리가 모두 참). 투입 버튼을 막고 까닭을 적는다. 위치는 미리 골라 둘 수 있다(자리가 나면 바로 누르도록).
@@ -1442,24 +1454,24 @@ function updateUi() {
     // 버튼이 서 있으면 잘못 누르기 쉽다(PR #53 리뷰 nit 1). 서버는 구경하는 사람이 없어도 받는다(서드파티 클라이언트, 곧 들어올 사람).
     const watched = s.players.some(member => member.seat === 0);
     const canYield = p.seat > 0 && p.state === 'waiting' && !deployRequested && !yieldRequested && watched;
-    $('deploy-kicker').textContent = preparing ? 'DEPLOYMENT IN PROGRESS' : watching ? 'SPECTATING' : p.hasDeployed && p.seat > 0 ? 'REINFORCEMENT' : 'READY TO DEPLOY';
-    $('deploy-title').textContent = preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : watching ? '투입 자리가 모두 찼습니다' : p.hasDeployed && p.seat > 0 ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요';
-    $('deploy-description').textContent = preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.'
+    setText('deploy-kicker', preparing ? 'DEPLOYMENT IN PROGRESS' : watching ? 'SPECTATING' : p.hasDeployed && p.seat > 0 ? 'REINFORCEMENT' : 'READY TO DEPLOY');
+    setText('deploy-title', preparing ? `${p.deploy.toFixed(1)}초 후 투입합니다` : watching ? '투입 자리가 모두 찼습니다' : p.hasDeployed && p.seat > 0 ? '증원할 위치를 선택하세요' : '투입할 위치를 선택하세요');
+    setText('deploy-description', preparing ? '투입이 완료될 때까지 해당 위치의 시야는 열리지 않습니다.'
       : watching ? `분대가 본 것을 함께 봅니다. 자리를 가진 대원이 쓰러져 자리를 양보하거나 작전에서 나가면 먼저 투입하는 사람이 그 자리를 갖습니다.`
       : canYield ? `분대가 본 곳의 빈 지면을 ${pick}. 구경하는 대원에게 자리를 양보할 수도 있습니다.`
-      : `분대가 본 곳의 빈 지면을 ${pick}. 지금 보이지 않는 곳의 안전은 보장되지 않습니다.`;
+      : `분대가 본 곳의 빈 지면을 ${pick}. 지금 보이지 않는 곳의 안전은 보장되지 않습니다.`);
     $<HTMLButtonElement>('camp').disabled = preparing;
     $('yield').hidden = !canYield;
     $<HTMLButtonElement>('deploy').disabled = preparing || deployRequested || watching || !world?.landing;
-    $('deploy').textContent = preparing || deployRequested ? '투입 준비 중…' : watching ? '자리 없음' : world?.landing ? '5초 후 투입 ↗' : '위치 선택 필요';
+    setText('deploy', preparing || deployRequested ? '투입 준비 중…' : watching ? '자리 없음' : world?.landing ? '5초 후 투입 ↗' : '위치 선택 필요');
   }
   if (alive) {
-    $('my-name').textContent = p.name;
-    $('hp').textContent = Math.ceil(p.hp).toString(); $('max-hp').textContent = `/ ${p.maxHp} HP`;
+    setText('my-name', p.name);
+    setText('hp', Math.ceil(p.hp).toString()); setText('max-hp', `/ ${p.maxHp} HP`);
     $('health-fill').style.width = `${100 * p.hp / p.maxHp}%`;
     $('health-fill').classList.toggle('low', p.hp < p.maxHp * .3);
-    $('mana').textContent = p.mana.toString();
-    $('max-mana').textContent = `/ ${p.maxMana}`;
+    setText('mana', p.mana.toString());
+    setText('max-mana', `/ ${p.maxMana}`);
     $('mana-fill').style.width = `${100 * p.mana / p.maxMana}%`;
     const current = p.actions.at(-1);
     // 기술 칸에 적는 지금 단계다. 기운이 도는 동안, 장판이 깔린 동안(받아치기의 반격은 상성이 없어 따로 적는다), 그 뒤의 회복이다.
@@ -1478,8 +1490,8 @@ function updateUi() {
         const slot = Number(button.dataset.slot);
         const view = slotView(slot);
         button.className = `touch-skill skill-${view.kind}${touchedSlots().has(slot) ? ' held' : ''}${view.empty ? ' empty' : ''}${view.active ? ' active' : ''}`;
-        button.querySelector('b')!.textContent = view.name;
-        button.querySelector('small')!.textContent = view.note;
+        setText(button.querySelector('b')!, view.name);
+        setText(button.querySelector('small')!, view.note);
         showHand(button.querySelector<HTMLElement>('.hand')!, view.kind);
       }
     } else {
@@ -1488,8 +1500,8 @@ function updateUi() {
       for (const element of document.querySelectorAll<HTMLElement>('.skill-slot')) {
         const view = slotView(Number(element.dataset.slot));
         element.className = `skill-slot skill-${view.kind}${view.active ? ' active' : ''}${view.empty ? ' empty' : ''}`;
-        element.querySelector('.name')!.textContent = view.name;
-        element.querySelector('small')!.textContent = view.note;
+        setText(element.querySelector('.name')!, view.name);
+        setText(element.querySelector('small')!, view.note);
         element.querySelector('i')!.style.width = `${100 * busy}%`;
         showHand(element.querySelector<HTMLElement>('.hand')!, view.kind);
       }
@@ -1497,25 +1509,25 @@ function updateUi() {
     // 터치 화면의 체력·마나 상자는 내용만큼 넓고, 그 폭은 이 글자가 정한다. 대기 문구가 마나가 없을 때의 문구보다 넓으면
     // 마나가 생기는 순간 상자가 넓어져, 좁은 가로 화면에서 위쪽 줄이 꺾이고 세로 화면에서 한 줄 더 높아진다. 화면 배치는 마나가 없는
     // 상태로 재므로 그보다 넓지 않게 쓴다(touch.spec.ts가 두 문구의 폭을 비교한다).
-    $('combat-status').textContent = p.mana === 0 ? '마나가 없습니다 · 보급 상자에 접근해 충전하세요' : p.busy > 0 ? `${phaseText} · ${p.busy.toFixed(1)}초` : '예고 안에서 이기는 기술 · 누른 채로 기운 유지';
+    setText('combat-status', p.mana === 0 ? '마나가 없습니다 · 보급 상자에 접근해 충전하세요' : p.busy > 0 ? `${phaseText} · ${p.busy.toFixed(1)}초` : '예고 안에서 이기는 기술 · 누른 채로 기운 유지');
     $('combat-status').classList.toggle('empty', p.mana === 0);
   }
   const skillsShown = touchMode && alive && !ended;
   $('touch-controls').hidden = !skillsShown;
   // 기술 버튼이 보이는 동안이다. 가로 화면의 알림이 오른쪽 아래 기술 버튼 무리 쪽을 비운다(style.css, 이슈 #27).
   document.body.classList.toggle('skills-on', skillsShown);
-  $('performance').textContent = `${ping} ms · ${world?.fps ?? 60} FPS · 적 ${world?.shownEnemies ?? 0}/${s.enemies.length}`;
+  setText('performance', `${ping} ms · ${world?.fps ?? 60} FPS · 적 ${world?.shownEnemies ?? 0}/${s.enemies.length}`);
   $('result').hidden = !ended;
   // 종료 카드가 보이는 동안이다. CSS가 :has() 없이 이 상태를 고른다(임무 진행과 알림 숨김).
   document.body.classList.toggle('ended', ended);
   if (ended) {
     const success = s.result === 'success', kills = s.players.reduce((sum, member) => sum + member.kills, 0);
     // 훈련이 끝나면 로비로 간다. 실전에서 달라지는 것(섞여 오는 적, 시설, 엘리트)을 한 줄로 알린다.
-    $('result-kicker').textContent = tutorial ? 'TRAINING' : firstTexts.get('result-kicker')!;
+    setText('result-kicker', tutorial ? 'TRAINING' : firstTexts.get('result-kicker')!);
     // 분대 주소로 들어간 방이면 다음 작전 버튼이 곧바로 분대의 다음 작전에 들어간다(있으면 참가, 없으면 시작, 이슈 #46). 호출명과 장비는 그대로다.
     // 분대가 이미 다음 작전을 시작했으면(next) 합류라고 알리고, 방 코드로 들어온 사람은 그 코드로 참가한다. 그 밖에는 예전처럼 로비로 간다.
     const squadNext = squadRoom?.room === s.room;
-    $('again').innerHTML = tutorial ? '작전 로비로 <span>↗</span>' : nextRoom ? '다음 작전에 합류 <span>↗</span>' : squadNext ? '다음 작전 시작 <span>↗</span>' : firstTexts.get('again')!;
+    setMarkup('again', tutorial ? '작전 로비로 <span>↗</span>' : nextRoom ? '다음 작전에 합류 <span>↗</span>' : squadNext ? '다음 작전 시작 <span>↗</span>' : firstTexts.get('again')!);
     const action = tutorial ? 'lobby' : squadNext ? 'squad' : nextRoom ?? 'lobby';
     if (action !== resultAction) {
       resultAction = action;
@@ -1527,18 +1539,18 @@ function updateUi() {
     // 누르려던 사람이 합류를 눌렀다(PR #48 15차 리뷰 3). 방 코드로 들어온 사람은 버튼이 하는 일까지 바뀌므로 위에서 잠깐 막는다.
     $('result-next').hidden = tutorial || (!squadNext && nextRoom === undefined);
     $('result-next').classList.toggle('reserved', nextRoom === undefined);
-    $('result-next').textContent = `분대원이 다음 작전을 시작했습니다 · 방 ${nextRoom ?? s.room}`;
+    setText('result-next', `분대원이 다음 작전을 시작했습니다 · 방 ${nextRoom ?? s.room}`);
     // 장비를 바꾸려면 로비를 거친다. 곧바로 들어가는 버튼이 있을 때만 따로 둔다.
     $('result-lobby').hidden = tutorial || (!squadNext && nextRoom === undefined);
     if (tutorial) {
-      $('result-title').textContent = success ? '훈련 완료.' : '훈련 중 쓰러졌습니다.';
-      $('result-description').textContent = success ? '실전에서는 적이 섞여 오고, 적 시설 셋을 부숴야 탈출이 열립니다. Ⅱ가 붙은 엘리트는 동료와 함께 받아치세요.'
-        : '로비의 훈련 버튼으로 다시 해 볼 수 있습니다.';
-      $('result-stats').innerHTML = `<div><b>${time(s.elapsed)}</b><span>훈련 시간</span></div><div><b>${kills}/${tutorialDrills}</b><span>쓰러뜨린 병사</span></div>`;
+      setText('result-title', success ? '훈련 완료.' : '훈련 중 쓰러졌습니다.');
+      setText('result-description', success ? '실전에서는 적이 섞여 오고, 적 시설 셋을 부숴야 탈출이 열립니다. Ⅱ가 붙은 엘리트는 동료와 함께 받아치세요.'
+        : '로비의 훈련 버튼으로 다시 해 볼 수 있습니다.');
+      setMarkup('result-stats', `<div><b>${time(s.elapsed)}</b><span>훈련 시간</span></div><div><b>${kills}/${tutorialDrills}</b><span>쓰러뜨린 병사</span></div>`);
     } else {
-      $('result-title').textContent = success ? '분대, 복귀 완료.' : '분대 신호 소실.';
-      $('result-description').textContent = success ? '적 시설을 무력화하고 탈출 지점을 확보했습니다.' : '전원이 사망하여 작전이 종료되었습니다.';
-      $('result-stats').innerHTML = `<div><b>${time(s.elapsed)}</b><span>작전 시간</span></div><div><b>${kills}</b><span>분대 처치</span></div><div><b>${collected}/${supplyGoal}</b><span>보급품 회수</span></div>`;
+      setText('result-title', success ? '분대, 복귀 완료.' : '분대 신호 소실.');
+      setText('result-description', success ? '적 시설을 무력화하고 탈출 지점을 확보했습니다.' : '전원이 사망하여 작전이 종료되었습니다.');
+      setMarkup('result-stats', `<div><b>${time(s.elapsed)}</b><span>작전 시간</span></div><div><b>${kills}</b><span>분대 처치</span></div><div><b>${collected}/${supplyGoal}</b><span>보급품 회수</span></div>`);
     }
   }
 }
