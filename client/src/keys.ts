@@ -171,6 +171,20 @@ export function historyShortcut(event: { code: string; key?: string; altKey: boo
   return event.altKey && is('Home');
 }
 
+// 브라우저가 Cmd(Meta)를 쥔 동안 뗀 키의 keyup도 페이지에 보내는지다(이슈 #49). 참이면 main.ts는 Cmd를 떼도 쥔 키를 잊지 않는다.
+// brands는 Chromium 계열만, 안전한 주소(https·localhost)에서만 주는 navigator.userAgentData.brands다. 모르면 거짓, 곧 잊는 쪽이다. 눌린 채 남는 것이
+// 멈칫하는 것보다 나쁘다.
+// 경계는 Chromium 149다. macOS 앱 소스(chrome/browser/chrome_browser_application_mac.mm의 sendEvent:)를 두 판에서 읽었다(2026-12-19). 148.0.7778.216에는
+// Cmd를 쥔 keyUp을 창에 전달하는 코드가 없고 149.0.7827.54에 있다(kForwardCmdKeyUpEventsToWindow, 기본 켬, 문제가 생기면 끄는 스위치). 그 앞뒤의
+// 판은 읽지 않았고 이어진다고 본 것이다. 실제로 잰 것은 Chrome 158뿐이고(2026-12-11 macOS 26.7.2 실행기), 다른 판과 Edge 같은 다른 Chromium 계열은
+// 재지 않았다. 처음에는 "Chromium"이기만 하면 참이었다. 그러면 소스대로일 때 Mac의 Chrome 148에서 고치기 전의 증상(손을 모두 뗐는데 걷는다)이 난다
+// (PR #56 리뷰가 리눅스에서 흉내 내 봄, 2026-12-19. 실제 Mac에서는 재지 않음).
+const metaKeyupChromium = 149;
+export function sendsMetaKeyups(brands: readonly { brand: string; version?: string }[] | undefined): boolean {
+  const version = brands?.find(entry => entry.brand === 'Chromium')?.version ?? '';
+  return /^\d+$/.test(version) && Number(version) >= metaKeyupChromium;
+}
+
 // 키 이름 뒤에 붙는 조사 "로/으로"다. 이름을 읽은 소리의 끝 받침으로 고른다. 받침이 없거나 ㄹ이면 "로", 그 밖의 받침이면 "으로"다
 // (좌클릭으로, 키 없음으로, Space로, M으로, 3으로). "로"로 박아 두었을 때 "우클릭로", "키 없음로"가 됐다(PR #45 재리뷰 4).
 // 글자로 끝나지 않는 이름(기호, 화살표)은 "로"로 둔다. 읽는 소리가 받침으로 끝나는 기호(., ¥는 "엔", ;·:는 "세미콜론"·"콜론")는 roWords에 둔다
