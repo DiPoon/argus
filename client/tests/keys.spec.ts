@@ -135,16 +135,17 @@ test('key names take 로 or 으로 by the sound they end with', () => {
   expect([';', ':', '좌클릭·우클릭·;'].map(withRo)).toEqual([';으로', ':으로', '좌클릭·우클릭·;으로']);
 });
 
-test('only Chromium 149 or later is trusted to send keyups while Cmd is held, and anything unknown is not', () => {
-  // 이슈 #49 총괄 지시문 보탬 2의 장면 9다. Chromium의 macOS 앱 소스에서 Cmd를 쥔 keyUp을 전달하는 코드가 148에는 없고 149에 있다(2026-12-19).
+test('only Chromium 160 or later is trusted to send keyups while Cmd is held, and anything unknown is not', () => {
+  // 이슈 #49 총괄 지시문 보탬 3의 장면 9다. Chromium 소스에서 Cmd를 쥔 keyUp을 전달하는 코드가 보통 창에는 149부터, "앱으로 설치"한 창에는 160부터
+  // 있다(2026-12-19, keys.ts). 두 창이 같은 판을 알리므로 160부터 믿는다.
   const chromium = (version?: string) => sendsMetaKeyups([{ brand: 'Not_A Brand', version: '8' }, { brand: 'Chromium', version }, { brand: 'Google Chrome', version }]);
-  for (const version of ['149', '150', '158', '1000']) expect(chromium(version), version).toBe(true);
-  for (const version of ['148', '147', '99', '9', '0']) expect(chromium(version), version).toBe(false);
+  for (const version of ['160', '161', '200', '1000']) expect(chromium(version), version).toBe(true);
+  for (const version of ['159', '158', '149', '148', '99', '9', '0']) expect(chromium(version), version).toBe(false);
   // 판을 알리지 않거나 읽을 수 없는 값이면 잊는 쪽이다.
-  for (const version of [undefined, '', ' ', 'abc', '149abc', 'v149', '-149', '1e9', 'Infinity']) expect(chromium(version), String(version)).toBe(false);
+  for (const version of [undefined, '', ' ', 'abc', '160abc', '160.0.8195.45', 'v160', '-160', '1e9', 'Infinity']) expect(chromium(version), String(version)).toBe(false);
   // Chromium의 판만 본다. 다른 이름의 큰 판은 근거가 아니다(Edge·Opera의 판은 Chromium의 판과 다르다).
-  expect(sendsMetaKeyups([{ brand: 'Not_A Brand', version: '999' }, { brand: 'Chromium', version: '148' }, { brand: 'Opera', version: '160' }])).toBe(false);
-  expect(sendsMetaKeyups([{ brand: 'Google Chrome', version: '158' }])).toBe(false);
+  expect(sendsMetaKeyups([{ brand: 'Not_A Brand', version: '999' }, { brand: 'Chromium', version: '159' }, { brand: 'Opera', version: '170' }])).toBe(false);
+  expect(sendsMetaKeyups([{ brand: 'Google Chrome', version: '170' }])).toBe(false);
   expect(sendsMetaKeyups([])).toBe(false);
   expect(sendsMetaKeyups(undefined)).toBe(false);
 });
@@ -1274,9 +1275,9 @@ test('a browser that never changed the keys still walks and casts while Alt, Ctr
 
 // macOS의 Safari처럼, Cmd를 쥐고 있는 동안 뗀 키(조합 키가 아닌 키)의 keyup을 페이지에 보내지 않는다(이슈 #49). 2026-12-11 macOS 실행기의 Safari 27에
 // 운영체제 수준으로 키를 넣어 잰 차례를 흉내 낸 것이다(검증 기록). 조합 키(Shift·Ctrl·Alt·Cmd)를 뗀 것은 Cmd를 쥐고 있어도 와서 그대로 보낸다. 화면의
-// 스크립트보다 먼저 창의 capture 단계에 걸어 화면의 keyup이 받지 못하게 한다. 검사 브라우저는 149보다 새 Chromium이라 화면이 Cmd를 떼도 잊지 않으므로
-// (main.ts의 metaKeyupsArrive), Chromium이라고 알리는 값(navigator.userAgentData)도 바꾼다. 판을 주지 않으면 값을 지워 Chromium이 아닌 브라우저로,
-// 판을 주면 그 판의 Chromium으로 보이게 한다.
+// 스크립트보다 먼저 창의 capture 단계에 걸어 화면의 keyup이 받지 못하게 한다. 화면이 Cmd를 떼며 잊을지는 Chromium의 판으로 정하므로(main.ts의
+// metaKeyupsArrive), 그것을 알리는 값(navigator.userAgentData)도 검사 브라우저의 판에 기대지 않게 바꾼다. 판을 주지 않으면 값을 지워 Chromium이 아닌
+// 브라우저로, 판을 주면 그 판의 Chromium으로 보이게 한다.
 const macKeyups = (chromium?: string) => {
   const data = chromium === undefined ? undefined : { brands: [{ brand: 'Chromium', version: chromium }, { brand: 'Google Chrome', version: chromium }] };
   Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => data, configurable: true });
@@ -1285,6 +1286,16 @@ const macKeyups = (chromium?: string) => {
   }, { capture: true });
 };
 
+// 그 판의 Chromium이라고 알리고 keyup은 그대로 보내는 브라우저다.
+const asChromium = (version: string) => {
+  const data = { brands: [{ brand: 'Chromium', version }, { brand: 'Google Chrome', version }] };
+  Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => data, configurable: true });
+};
+
+// 화면이 보는 Chromium의 판이다. 흉내가 먹었는지 본다. 검사 브라우저(153)도 160보다 낮아, 흉내가 깨져도 잊는 장면들은 그대로 통과한다.
+const chromiumSeen = (page: Page) => page.evaluate(() =>
+  (navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } }).userAgentData?.brands.find(entry => entry.brand === 'Chromium')?.version ?? null);
+
 test('in a browser not known to send keyups while Cmd is held, keys let go while Cmd is held, whose keyup Safari on a Mac never sends, are let go when Cmd is let go, and keys still held need a repeat or a new press', async ({ page }) => {
   // 이슈 #49. Cmd를 떼면 조합 키가 아닌 키는 창을 다녀온 뒤와 같다. 쥐고 있지 않은 키는 눌려 있지 않고, 아직 쥔 이동 키는 자동 반복이 오면 다시 걷고,
   // 아직 쥔 기술 키는 떼었다 다시 눌러야 한다. 그러는 동안 기술이 새로 나가지 않는다. Cmd를 쥔 채 걷고 기술을 쓰는 것은 그대로다(이슈 #44 장면 5).
@@ -1292,6 +1303,7 @@ test('in a browser not known to send keyups while Cmd is held, keys let go while
   await page.addInitScript(macKeyups);
   const me = watch(page);
   await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe(null);
   // 이동 키는 기본 키(W)와 바꾼 키(↑ 자리를 I로)로 본다.
   await openKeys(page);
   await rebind(page, 'up', 1, 'KeyI');
@@ -1490,16 +1502,18 @@ test('in a browser not known to send keyups while Cmd is held, keys let go while
   expect(me.errors).toEqual([]);
 });
 
-test('in Chromium 149 or later, which sends keyups while Cmd is held, letting go of Cmd alone keeps held keys walking and keeping their aura', async ({ page, browserName }) => {
-  test.skip(browserName !== 'chromium', 'Chromium의 장면이다');
-  // 총괄 지시문 보탬의 장면 6. Chromium은 Cmd를 쥔 동안에도 뗀 키의 keyup을 보내므로(2026-12-11 Chrome 158에서 잼) 화면은 Cmd를 떼도 키를 잊지
-  // 않는다. 잊으면 쥔 채 Cmd만 눌렀다 뗀 이동 키가 자동 반복이 올 때까지 멈추고, 쥔 기술 키의 기운이 끊긴다. 검사 브라우저가 실제 Chromium이고
-  // keyup을 그대로 보내므로 흉내(macKeyups)를 걸지 않는다.
+test('in Chromium 160 or later, which sends keyups while Cmd is held, letting go of Cmd alone keeps held keys walking and keeping their aura', async ({ page, browserName }) => {
+  // 총괄 지시문 보탬의 장면 6(경계는 보탬 3). Chromium 160은 어느 창에서나 Cmd를 쥔 동안 뗀 키의 keyup을 보내므로 화면은 Cmd를 떼도 키를 잊지 않는다.
+  // 잊으면 쥔 채 Cmd만 눌렀다 뗀 이동 키가 자동 반복이 올 때까지 멈추고, 쥔 기술 키의 기운이 끊긴다. 검사 브라우저는 keyup을 그대로 보내므로
+  // 판만 흉내 낸다(지금은 153이다).
   const me = watch(page);
+  // 흉내 낸 값이 실제 Chromium이 주는 값과 같은 모양인지(이름과 숫자로만 된 판) 먼저 본다.
+  if (browserName === 'chromium') {
+    await page.goto(quietRoom);
+    expect(await chromiumSeen(page)).toMatch(/^\d+$/);
+  }
+  await page.addInitScript(asChromium, '160');
   await page.goto(quietRoom);
-  // 검사 브라우저가 149보다 낮으면 여기서 실패해 까닭을 알린다.
-  const brands = await page.evaluate(() => (navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } }).userAgentData?.brands);
-  expect(sendsMetaKeyups(brands), JSON.stringify(brands)).toBe(true);
   await land(page, () => me.player);
   const moveY = () => me.inputs.at(-1)?.moveY;
   const held = () => me.inputs.at(-1)?.held;
@@ -1543,12 +1557,13 @@ test('in Chromium 149 or later, which sends keyups while Cmd is held, letting go
   expect(me.errors).toEqual([]);
 });
 
-test('in Chromium 148, which does not send keyups while Cmd is held, keys let go while Cmd is held are let go when Cmd is let go', async ({ page }) => {
-  // 총괄 지시문 보탬 2의 장면 8. Mac의 Chrome 148은 자기를 Chromium이라고 알리지만, 소스를 보면 Safari처럼 keyup을 전달하지 않는다(2026-12-19, 실제 Mac에서는 재지 않음).
-  // 브랜드만 보고 잊지 않았을 때는 손을 모두 뗀 뒤에도 걷고 1번 칸을 누르고 있었다(PR #56 리뷰).
-  await page.addInitScript(macKeyups, '148');
+test('in Chromium 159, whose installed app window does not send keyups while Cmd is held, keys let go while Cmd is held are let go when Cmd is let go', async ({ page }) => {
+  // 총괄 지시문 보탬 2·3의 장면 8. Mac의 Chrome 159에서 "앱으로 설치"한 창은, 소스를 보면 Safari처럼 keyup을 전달하지 않는다(2026-12-19, 실제 Mac에서는
+  // 재지 않음. 148은 보통 창도 그렇다). 잊지 않으면 손을 모두 뗀 뒤에도 걷고 1번 칸을 누르고 있다.
+  await page.addInitScript(macKeyups, '159');
   const me = watch(page);
   await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe('159');
   await land(page, () => me.player);
   const last = () => { const input = me.inputs.at(-1); return input && [input.moveY, input.held]; };
   const released = async () => {
@@ -1583,12 +1598,55 @@ test('in Chromium 148, which does not send keyups while Cmd is held, keys let go
   expect(me.errors).toEqual([]);
 });
 
+test('in a tab of Chromium 159, which does send keyups while Cmd is held, held keys are still forgotten when Cmd is let go, until a repeat or a new press', async ({ page }) => {
+  // 총괄 지시문 보탬 3의 장면 12이고, 받아들인 대가다. Chromium 149~159의 보통 탭은 keyup을 보내지만 설치한 창과 판이 같아 가릴 수 없으므로 잊는다.
+  await page.addInitScript(asChromium, '159');
+  const me = watch(page);
+  await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe('159');
+  await land(page, () => me.player);
+  const last = () => { const input = me.inputs.at(-1); return input && [input.moveY, input.held]; };
+  // W를 쥔 채 Cmd만 눌렀다 뗀다. 멈췄다가 자동 반복이 오면 다시 걷는다.
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.press('Meta');
+  await expect.poll(last).toEqual([0, []]);
+  await staysStill(me);
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.up('KeyW');
+  await expect.poll(last).toEqual([0, []]);
+  // 쥔 기술 키도 누르고 있는 것이 아니게 된다(그래서 기운이 끝나는 것은 첫째 검사의 장면 3이 본다). 떼었다 다시 누르면 나간다.
+  const strike = () => me.player?.actions.filter(action => action.slot === 1).at(-1);
+  await page.keyboard.down('Digit1');
+  await expect.poll(() => strike()?.held).toBe(true);
+  await page.keyboard.press('Meta');
+  await expect.poll(last).toEqual([0, []]);
+  await page.keyboard.down('Digit1');
+  await staysStill(me);
+  expect(last()).toEqual([0, []]);
+  expect(me.pressedCount(1)).toBe(1);
+  await page.keyboard.up('Digit1');
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.press('Digit1');
+  await expect.poll(() => me.pressedCount(1)).toBe(2);
+  // Cmd를 쥔 채 뗀 키는 keyup이 와서 Cmd를 떼기 전에 멈춘다.
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.up('KeyW');
+  await expect.poll(last).toEqual([0, []]);
+  await page.keyboard.up('Meta');
+  expect(me.errors).toEqual([]);
+});
+
 test('a key forgotten when Cmd is let go keeps its repeats away from the sound slider while it is still held, and a new press goes to the slider', async ({ page }) => {
   // 총괄 지시문 보탬 2의 장면 10·11. 막대에 포커스가 있을 때 방향키는 막대의 키지만, 게임이 이미 쥐고 있던 키의 자동 반복은 대원의 키다(PR #42 리뷰
   // db998fb, sound.spec.ts). Cmd를 떼며 그 키를 잊자 자동 반복이 막대로 가서 크기가 20 오르고 대원이 멈췄다(PR #56 리뷰, WebKit·Firefox).
   await page.addInitScript(macKeyups);
   const me = watch(page);
   await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe(null);
   // 막대가 받는 다른 키(Home·PageUp)를 동작에 붙인 사람에게도 같다.
   await openKeys(page);
   await rebind(page, 'slot1', 1, 'Home');
