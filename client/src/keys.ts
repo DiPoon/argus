@@ -174,12 +174,16 @@ export function historyShortcut(event: { code: string; key?: string; altKey: boo
 // 브라우저가 Cmd(Meta)를 쥔 동안 뗀 키의 keyup도 페이지에 보내는지다(이슈 #49). 참이면 main.ts는 Cmd를 떼도 쥔 키를 잊지 않는다.
 // brands는 Chromium 계열만, 안전한 주소(https·localhost)에서만 주는 navigator.userAgentData.brands다. 모르면 거짓, 곧 잊는 쪽이다. 눌린 채 남는 것이
 // 멈칫하는 것보다 나쁘다.
-// 경계는 Chromium 149다. macOS 앱 소스(chrome/browser/chrome_browser_application_mac.mm의 sendEvent:)를 두 판에서 읽었다(2026-12-19). 148.0.7778.216에는
-// Cmd를 쥔 keyUp을 창에 전달하는 코드가 없고 149.0.7827.54에 있다(kForwardCmdKeyUpEventsToWindow, 기본 켬, 문제가 생기면 끄는 스위치). 그 앞뒤의
-// 판은 읽지 않았고 이어진다고 본 것이다. 실제로 잰 것은 Chrome 158뿐이고(2026-12-11 macOS 26.7.2 실행기), 다른 판과 Edge 같은 다른 Chromium 계열은
-// 재지 않았다. 처음에는 "Chromium"이기만 하면 참이었다. 그러면 소스대로일 때 Mac의 Chrome 148에서 고치기 전의 증상(손을 모두 뗐는데 걷는다)이 난다
-// (PR #56 리뷰가 리눅스에서 흉내 내 봄, 2026-12-19. 실제 Mac에서는 재지 않음).
-const metaKeyupChromium = 149;
+// 경계는 Chromium 160이다. Chromium 소스를 읽어 정했다(2026-12-19, 총괄 지시문 보탬 3). macOS는 Cmd를 쥔 keyUp을 앱이 따로 창에 전달하지 않으면 삼킨다.
+// - 보통 창(BrowserCrApplication): 전달하는 코드가 148.0.7778.216에는 없고 149.0.7827.54에 있다(kForwardCmdKeyUpEventsToWindow, 기본 켬, 문제가 생기면
+//   끄는 스위치. 그때는 chrome/browser/chrome_browser_application_mac.mm).
+// - "앱으로 설치"한 창(AppShimApplication, 다른 프로세스): 159.0.8154.115에는 없고 160.0.8195.0에 있다. 커밋 df734d62ce(2026-11-11)가 그 코드를 두 창의
+//   공통 부모(CrApplication, components/remote_cocoa/app_shim/cr_application.mm)로 옮겼다.
+// 두 창이 같은 판을 알려 판만으로는 갈리지 않으므로, 어느 창이든 오는 160부터 믿는다. 대신 149~159의 보통 탭은 keyup이 오는데도 잊는다.
+// 소스를 읽은 것은 위에 적은 판들뿐이고, 그 사이는 이어진다고 본 것이다.
+// 실제로 잰 것은 Chrome 158의 보통 창뿐이고(2026-12-11 macOS 26.7.2 실행기, keyup이 옴), 다른 판과 Edge 같은 다른 Chromium 계열은 재지 않았다.
+// 경계를 두 번 잘못 잡았다(PR #56). "Chromium"이기만 하면 믿었을 때는 148이, 149부터 믿었을 때는 149~159의 설치한 창이 빠졌다.
+const metaKeyupChromium = 160;
 export function sendsMetaKeyups(brands: readonly { brand: string; version?: string }[] | undefined): boolean {
   const version = brands?.find(entry => entry.brand === 'Chromium')?.version ?? '';
   return /^\d+$/.test(version) && Number(version) >= metaKeyupChromium;
