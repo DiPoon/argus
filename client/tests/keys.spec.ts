@@ -1,12 +1,12 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
-  actionOf, assign, clearAt, codesOf, defaultBindings, historyShortcut, inputLabel, keyInput, parseBindings, refusal, withRo, type Action, type Bindings,
+  actionOf, assign, clearAt, codesOf, defaultBindings, historyShortcut, inputLabel, keyInput, parseBindings, refusal, sendsMetaKeyups, withRo, type Action, type Bindings,
 } from '../src/keys';
 import type { Player, Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
 
-// 키 설정(이슈 #44)이다. 앞의 여섯 검사는 keys.ts의 계산만 보므로 브라우저 없이 돈다. 나머지는 이슈의 장면을 실제 화면과 서버로 본다.
+// 키 설정(이슈 #44)이다. 앞의 일곱 검사는 keys.ts의 계산만 보므로 브라우저 없이 돈다. 나머지는 이슈의 장면을 실제 화면과 서버로 본다.
 
 // 키 설정 전에는 코드에 박혀 있던 키다. 기본값은 이것과 같아야 한다(이슈 #44 "기본 키를 바꾸지 않는다").
 const builtIn: Record<Action, string[]> = {
@@ -133,6 +133,21 @@ test('key names take 로 or 으로 by the sound they end with', () => {
   expect(['¥', '좌클릭·우클릭·¥'].map(withRo)).toEqual(['¥으로', '좌클릭·우클릭·¥으로']);
   // ;·:는 "세미콜론"·"콜론"이라 "으로"다(다섯째 리뷰 5).
   expect([';', ':', '좌클릭·우클릭·;'].map(withRo)).toEqual([';으로', ':으로', '좌클릭·우클릭·;으로']);
+});
+
+test('only Chromium 160 or later is trusted to send keyups while Cmd is held, and anything unknown is not', () => {
+  // 이슈 #49 총괄 지시문 보탬 3의 장면 9다. Chromium 소스에서 Cmd를 쥔 keyUp을 전달하는 코드가 보통 창에는 149부터, "앱으로 설치"한 창에는 160부터
+  // 있다(2026-12-19, keys.ts). 두 창이 같은 판을 알리므로 160부터 믿는다.
+  const chromium = (version?: string) => sendsMetaKeyups([{ brand: 'Not_A Brand', version: '8' }, { brand: 'Chromium', version }, { brand: 'Google Chrome', version }]);
+  for (const version of ['160', '161', '200', '1000']) expect(chromium(version), version).toBe(true);
+  for (const version of ['159', '158', '149', '148', '99', '9', '0']) expect(chromium(version), version).toBe(false);
+  // 판을 알리지 않거나 읽을 수 없는 값이면 잊는 쪽이다.
+  for (const version of [undefined, '', ' ', 'abc', '160abc', '160.0.8195.45', 'v160', '-160', '1e9', 'Infinity']) expect(chromium(version), String(version)).toBe(false);
+  // Chromium의 판만 본다. 다른 이름의 큰 판은 근거가 아니다(Edge·Opera의 판은 Chromium의 판과 다르다).
+  expect(sendsMetaKeyups([{ brand: 'Not_A Brand', version: '999' }, { brand: 'Chromium', version: '159' }, { brand: 'Opera', version: '170' }])).toBe(false);
+  expect(sendsMetaKeyups([{ brand: 'Google Chrome', version: '170' }])).toBe(false);
+  expect(sendsMetaKeyups([])).toBe(false);
+  expect(sendsMetaKeyups(undefined)).toBe(false);
 });
 
 // 아래는 화면과 서버로 보는 검사다.
@@ -1256,6 +1271,501 @@ test('a browser that never changed the keys still walks and casts while Alt, Ctr
   await page.keyboard.press('Control+KeyE');
   expect((await log()).at(-1)).toBe('KeyE:false');
   expect(me.errors).toEqual([]);
+});
+
+// macOS의 Safari처럼, Cmd를 쥐고 있는 동안 뗀 키(조합 키가 아닌 키)의 keyup을 페이지에 보내지 않는다(이슈 #49). 2026-12-11 macOS 실행기의 Safari 27에
+// 운영체제 수준으로 키를 넣어 잰 차례를 흉내 낸 것이다(검증 기록). 조합 키(Shift·Ctrl·Alt·Cmd)를 뗀 것은 Cmd를 쥐고 있어도 와서 그대로 보낸다. 화면의
+// 스크립트보다 먼저 창의 capture 단계에 걸어 화면의 keyup이 받지 못하게 한다. 화면이 Cmd를 떼며 잊을지는 Chromium의 판으로 정하므로(main.ts의
+// metaKeyupsArrive), 그것을 알리는 값(navigator.userAgentData)도 검사 브라우저의 판에 기대지 않게 바꾼다. 판을 주지 않으면 값을 지워 Chromium이 아닌
+// 브라우저로, 판을 주면 그 판의 Chromium으로 보이게 한다.
+const macKeyups = (chromium?: string) => {
+  const data = chromium === undefined ? undefined : { brands: [{ brand: 'Chromium', version: chromium }, { brand: 'Google Chrome', version: chromium }] };
+  Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => data, configurable: true });
+  window.addEventListener('keyup', event => {
+    if (event.metaKey && !/^(Shift|Control|Alt|Meta|OS)(Left|Right)$/.test(event.code)) event.stopImmediatePropagation();
+  }, { capture: true });
+};
+
+// 그 판의 Chromium이라고 알리고 keyup은 그대로 보내는 브라우저다.
+const asChromium = (version: string) => {
+  const data = { brands: [{ brand: 'Chromium', version }, { brand: 'Google Chrome', version }] };
+  Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => data, configurable: true });
+};
+
+// 화면이 보는 Chromium의 판이다. 흉내가 먹었는지 본다. 검사 브라우저(153)도 160보다 낮아, 흉내가 깨져도 잊는 장면들은 그대로 통과한다.
+const chromiumSeen = (page: Page) => page.evaluate(() =>
+  (navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } }).userAgentData?.brands.find(entry => entry.brand === 'Chromium')?.version ?? null);
+
+test('in a browser not known to send keyups while Cmd is held, keys let go while Cmd is held, whose keyup Safari on a Mac never sends, are let go when Cmd is let go, and keys still held need a repeat or a new press', async ({ page }) => {
+  // 이슈 #49. Cmd를 떼면 조합 키가 아닌 키는 창을 다녀온 뒤와 같다. 쥐고 있지 않은 키는 눌려 있지 않고, 아직 쥔 이동 키는 자동 반복이 오면 다시 걷고,
+  // 아직 쥔 기술 키는 떼었다 다시 눌러야 한다. 그러는 동안 기술이 새로 나가지 않는다. Cmd를 쥔 채 걷고 기술을 쓰는 것은 그대로다(이슈 #44 장면 5).
+  // Chromium이 아닌 브라우저(Safari, 재지 못한 Firefox, 알 수 없는 브라우저)의 장면이다(총괄 지시문 보탬의 장면 7).
+  await page.addInitScript(macKeyups);
+  const me = watch(page);
+  await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe(null);
+  // 이동 키는 기본 키(W)와 바꾼 키(↑ 자리를 I로)로 본다.
+  await openKeys(page);
+  await rebind(page, 'up', 1, 'KeyI');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  const moveY = () => me.inputs.at(-1)?.moveY;
+  const held = () => me.inputs.at(-1)?.held;
+  // 뗀 것을 알 수 없는 동안(Cmd를 쥐고 있는 동안)은 그 키가 눌린 채다(남는 한계). 흉내가 keyup을 정말 삼켰는지도 이것으로 본다.
+  const keeps = async (value: (input: (typeof me.inputs)[number]) => unknown, expected: unknown) => {
+    const from = me.inputs.length;
+    await expect.poll(() => me.inputs.length).toBeGreaterThan(from + 5);
+    expect(me.inputs.slice(from).map(value)).toEqual(me.inputs.slice(from).map(() => expected));
+  };
+  const keepsWalking = () => keeps(input => input.moveY, -1);
+  // 오른쪽 Cmd(MetaRight)로도 본다.
+  for (const [code, cmd] of [['KeyW', 'Meta'], ['KeyI', 'MetaRight']]) {
+    // 장면 1(스친 Cmd): 걷다가 Cmd를 누르고, 이동 키를 떼고(keyup이 오지 않음), Cmd를 뗀다. 대원이 멈춘다.
+    await page.keyboard.down(code);
+    await expect.poll(moveY, { message: code }).toBe(-1);
+    await page.keyboard.down(cmd);
+    await page.keyboard.up(code);
+    await keepsWalking();
+    await page.keyboard.up(cmd);
+    await expect.poll(moveY, { message: code }).toBe(0);
+    await staysStill(me);
+    // 장면 2(Cmd를 쥔 채 누른 키): Cmd를 쥔 채 이동 키를 눌렀다 떼고(keyup이 오지 않음), Cmd를 뗀다. 대원이 멈춘다.
+    await page.keyboard.down(cmd);
+    await page.keyboard.down(code);
+    await expect.poll(moveY, { message: code }).toBe(-1);
+    await page.keyboard.up(code);
+    await keepsWalking();
+    await page.keyboard.up(cmd);
+    await expect.poll(moveY, { message: code }).toBe(0);
+    await staysStill(me);
+  }
+  // 예전 Firefox는 Cmd의 code를 OSLeft, key를 OS로 보냈다. 그 Cmd를 뗀 것도 같다(Playwright는 그 이름으로 보내지 못해 keyup만 직접 보낸다).
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  await page.keyboard.up('KeyW');
+  await keepsWalking();
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'OSLeft', key: 'OS' })));
+  await expect.poll(moveY).toBe(0);
+  await staysStill(me);
+  await page.keyboard.up('Meta');
+  // code가 비어 자리를 모르는 Cmd(key Meta) keyup도 같다(원격 데스크톱 같은 입력. 모르면 잊는 쪽).
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  await page.keyboard.up('KeyW');
+  await keepsWalking();
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: '', key: 'Meta' })));
+  await expect.poll(moveY).toBe(0);
+  await staysStill(me);
+  await page.keyboard.up('Meta');
+
+  // 장면 3(기술 키): 기운을 잇는 타격(1)으로 같은 차례를 밟는다. Cmd를 떼면 그 칸은 누르고 있는 것이 아니고, 기운은 최대 시간(1초)까지 이어지지 않고 그때
+  // 장판이 나간다. 그 사이 기술은 새로 나가지 않는다.
+  const strike = () => me.player?.actions.filter(action => action.slot === 1).at(-1);
+  // 기운이 이어진 길이를 누른 때부터 Cmd를 뗀 때까지의 시간과 견준다. 서버도 그만큼 뒤에 뗀 것을 받는다(누름과 뗌이 같은 길로 간다). 느린 기계에서
+  // 그 사이가 최대 시간에 가까우면 고친 코드도 최대 시간까지 이으므로 견주지 않는다.
+  const auraEnds = async (id: number, pressedAt: number, releasedAt: number) => {
+    await expect.poll(() => me.player?.actions.find(action => action.id === id)?.held).toBe(false);
+    const action = me.player!.actions.find(action => action.id === id)!;
+    if ((releasedAt - pressedAt) / 1000 < .7) expect(action.contactAt - action.startedAt).toBeLessThan(.95);
+  };
+  let casts = me.pressedCount(1);
+  // Cmd보다 먼저 누른 기술 키.
+  const firstAt = Date.now();
+  await page.keyboard.down('Digit1');
+  casts += 1;
+  await expect.poll(() => strike()?.held).toBe(true);
+  const first = strike()!.id;
+  await page.keyboard.down('Meta');
+  await page.keyboard.up('Digit1');
+  await keeps(input => input.held, [1]);
+  const firstReleased = Date.now();
+  await page.keyboard.up('Meta');
+  await expect.poll(held).toEqual([]);
+  await auraEnds(first, firstAt, firstReleased);
+  expect(me.pressedCount(1)).toBe(casts);
+  // Cmd를 쥔 채 누른 기술 키. 누르면 나간다(Cmd를 쥔 채 쓰는 기술).
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.down('Meta');
+  const secondAt = Date.now();
+  await page.keyboard.down('Digit1');
+  casts += 1;
+  await expect.poll(() => me.pressedCount(1)).toBe(casts);
+  await expect.poll(() => strike()?.held).toBe(true);
+  const second = strike()!.id;
+  expect(second).not.toBe(first);
+  await page.keyboard.up('Digit1');
+  await keeps(input => input.held, [1]);
+  const secondReleased = Date.now();
+  await page.keyboard.up('Meta');
+  await expect.poll(held).toEqual([]);
+  await auraEnds(second, secondAt, secondReleased);
+  expect(me.pressedCount(1)).toBe(casts);
+
+  // 장면 4(아직 쥔 키): 이동 키를 쥔 채 Cmd만 눌렀다 뗀다. 멈췄다가 자동 반복이 오면 다시 걷는다(Playwright는 쥔 키를 다시 누르면 repeat=true로
+  // 보내고 스스로 반복하지는 않는다).
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  await page.keyboard.press('Meta');
+  await expect.poll(moveY).toBe(0);
+  await staysStill(me);
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  await page.keyboard.up('KeyW');
+  await expect.poll(moveY).toBe(0);
+  // 기술 키를 쥔 채였다면 자동 반복이 와도 기술이 나가지 않고 누르고 있는 것도 아니다. 떼었다 다시 누르면 나간다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  const thirdAt = Date.now();
+  await page.keyboard.down('Digit1');
+  casts += 1;
+  await expect.poll(() => strike()?.held).toBe(true);
+  const third = strike()!.id;
+  const thirdReleased = Date.now();
+  await page.keyboard.press('Meta');
+  await expect.poll(held).toEqual([]);
+  await auraEnds(third, thirdAt, thirdReleased);
+  await expect.poll(() => me.player?.busy).toBe(0);
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Digit1');
+  const repeated = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(repeated + 8);
+  expect(me.inputs.slice(repeated).map(input => input.held)).toEqual(me.inputs.slice(repeated).map(() => []));
+  expect(me.pressedCount(1)).toBe(casts);
+  await page.keyboard.up('Digit1');
+  await page.keyboard.down('Digit1');
+  casts += 1;
+  await expect.poll(() => me.pressedCount(1)).toBe(casts);
+  await expect.poll(held).toEqual([1]);
+  // 기술이 끝난 뒤에도 쥐고 있던 기술 키다. 그 칸을 누르고 있는 것이 서버에서 뜻이 없어진 뒤라, 잊는 과정에서 누름을 만들면 그대로 새 시전이 된다.
+  // 기운을 잇는 동안에는 겹쳐 누름으로 걸러져 드러나지 않는다. 새 타격이 스냅샷에 보인 뒤에 끝나기를 기다린다. 보이기 전의 스냅샷은 앞 기술이 끝난
+  // 뒤라 busy가 이미 0이어서, 그것을 믿고 Cmd를 누르면 새 타격의 기운 중이었다(대조가 한 번 그렇게 실패함).
+  await expect.poll(() => { const now = strike(); return now !== undefined && now.id !== third; }).toBe(true);
+  await expect.poll(() => me.player?.busy, { timeout: 6000 }).toBe(0);
+  await page.keyboard.press('Meta');
+  await expect.poll(held).toEqual([]);
+  const after = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(after + 8);
+  expect(me.pressedCount(1)).toBe(casts);
+  expect(me.player!.busy).toBe(0);
+  await page.keyboard.up('Digit1');
+
+  // 장면 5: Cmd가 아닌 조합 키(Shift·Alt·Ctrl)를 눌렀다 떼도 쥔 이동 키는 그대로다. Cmd를 뗄 때만 잊는다. 넓혀 잊으면 엄지가 Alt에 걸렸다 떨어질
+  // 때마다 멈춘다.
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  for (const modifier of ['Shift', 'Alt', 'Control']) await page.keyboard.press(modifier);
+  // 리눅스 xkb 기본 배치에서는 Shift를 쥔 채 누른 Alt가 key Meta(code AltLeft)로 올 수 있다. Cmd는 code로 가리고 code가 빈 key Meta만 key로 보므로 이것은 잊지 않는다
+  // (Playwright는 그 짝으로 보내지 못해 keyup만 직접 보낸다).
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft', key: 'Meta', shiftKey: true })));
+  await keepsWalking();
+  await page.keyboard.up('KeyW');
+  await expect.poll(moveY).toBe(0);
+  // 마우스로 쥔 것은 Cmd와 상관없다. 지도에서 좌클릭(1번 칸)을 쥔 채 Cmd를 눌렀다 떼도 그 칸을 누르고 있다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.mouse.down();
+  casts += 1;
+  await expect.poll(() => me.pressedCount(1)).toBe(casts);
+  await expect.poll(held).toEqual([1]);
+  await page.keyboard.press('Meta');
+  const clicked = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(clicked + 8);
+  expect(me.inputs.slice(clicked).map(input => input.held)).toEqual(me.inputs.slice(clicked).map(() => [1]));
+  await page.mouse.up();
+  await expect.poll(held).toEqual([]);
+  // Shift를 이동이나 기술 칸에 붙인 사람이 Shift를 쥔 채 Cmd를 눌렀다 떼도 Shift는 쥔 그대로다. 조합 키를 뗀 것은 Cmd를 쥐고 있어도 온다.
+  await openKeys(page);
+  await rebind(page, 'down', 1, 'Shift');
+  await closeKeys(page);
+  await page.keyboard.down('Shift');
+  await expect.poll(moveY).toBe(1);
+  await page.keyboard.press('Meta');
+  const shifted = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(shifted + 8);
+  expect(me.inputs.slice(shifted).map(input => input.moveY)).toEqual(me.inputs.slice(shifted).map(() => 1));
+  await page.keyboard.up('Shift');
+  await expect.poll(moveY).toBe(0);
+  await openKeys(page);
+  await rebind(page, 'slot3', 1, 'Shift');
+  await closeKeys(page);
+  await expect.poll(() => me.player?.busy).toBe(0);
+  const blocks = me.pressedCount(3);
+  await page.keyboard.down('Shift');
+  await expect.poll(() => me.pressedCount(3)).toBe(blocks + 1);
+  await expect.poll(held).toEqual([3]);
+  await page.keyboard.press('Meta');
+  const blocking = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(blocking + 8);
+  expect(me.inputs.slice(blocking).map(input => input.held)).toEqual(me.inputs.slice(blocking).map(() => [3]));
+  await page.keyboard.up('Shift');
+  await expect.poll(held).toEqual([]);
+  expect(me.pressedCount(3)).toBe(blocks + 1);
+  expect(me.errors).toEqual([]);
+});
+
+test('in Chromium 160 or later, which sends keyups while Cmd is held, letting go of Cmd alone keeps held keys walking and keeping their aura', async ({ page, browserName }) => {
+  // 총괄 지시문 보탬의 장면 6(경계는 보탬 3). Chromium 160은 어느 창에서나 Cmd를 쥔 동안 뗀 키의 keyup을 보내므로 화면은 Cmd를 떼도 키를 잊지 않는다.
+  // 잊으면 쥔 채 Cmd만 눌렀다 뗀 이동 키가 자동 반복이 올 때까지 멈추고, 쥔 기술 키의 기운이 끊긴다. 검사 브라우저는 keyup을 그대로 보내므로
+  // 판만 흉내 낸다(지금은 153이다).
+  const me = watch(page);
+  // 흉내 낸 값이 실제 Chromium이 주는 값과 같은 모양인지(이름과 숫자로만 된 판) 먼저 본다.
+  if (browserName === 'chromium') {
+    await page.goto(quietRoom);
+    expect(await chromiumSeen(page)).toMatch(/^\d+$/);
+  }
+  await page.addInitScript(asChromium, '160');
+  await page.goto(quietRoom);
+  await land(page, () => me.player);
+  const moveY = () => me.inputs.at(-1)?.moveY;
+  const held = () => me.inputs.at(-1)?.held;
+  // 이동 키를 쥔 채 Cmd만 눌렀다 뗀다. 누르기 전부터 보낸 입력이 모두 걷는다(자동 반복을 기다리지 않는다. Playwright는 스스로 반복하지 않는다).
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  const walking = me.inputs.length;
+  await page.keyboard.press('Meta');
+  await page.keyboard.press('MetaRight');
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(walking + 10);
+  expect(me.inputs.slice(walking).map(input => input.moveY)).toEqual(me.inputs.slice(walking).map(() => -1));
+  await page.keyboard.up('KeyW');
+  await expect.poll(moveY).toBe(0);
+  // 기술 키를 쥐고 기운을 잇는 중에 Cmd만 눌렀다 뗀다. 기운이 끝나지 않고 그 키는 여전히 누르고 있는 키다.
+  const strike = () => me.player?.actions.filter(action => action.slot === 1).at(-1);
+  const casts = me.pressedCount(1);
+  const pressedAt = Date.now();
+  await page.keyboard.down('Digit1');
+  await expect.poll(() => strike()?.held).toBe(true);
+  const aura = strike()!.id;
+  const holding = me.inputs.length;
+  await page.keyboard.press('Meta');
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(holding + 5);
+  expect(me.inputs.slice(holding).map(input => input.held)).toEqual(me.inputs.slice(holding).map(() => [1]));
+  // 기운은 최대 1초다. 느린 기계에서 여기까지 그만큼 걸렸으면 기운이 스스로 끝났을 수 있어 스냅샷의 기운은 견주지 않는다(보낸 입력의 held는 늘 본다).
+  if (Date.now() - pressedAt < 700) {
+    expect(strike()?.id).toBe(aura);
+    expect(strike()?.held).toBe(true);
+  }
+  expect(me.pressedCount(1)).toBe(casts + 1);
+  await page.keyboard.up('Digit1');
+  await expect.poll(held).toEqual([]);
+  // Cmd를 쥔 채 뗀 키는 keyup이 와서 그때 멈춘다(Cmd를 떼기 전에).
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await expect.poll(moveY).toBe(-1);
+  await page.keyboard.up('KeyW');
+  await expect.poll(moveY).toBe(0);
+  await staysStill(me);
+  await page.keyboard.up('Meta');
+  expect(me.errors).toEqual([]);
+});
+
+test('in Chromium 159, whose installed app window does not send keyups while Cmd is held, keys let go while Cmd is held are let go when Cmd is let go', async ({ page }) => {
+  // 총괄 지시문 보탬 2·3의 장면 8. Mac의 Chrome 159에서 "앱으로 설치"한 창은, 소스를 보면 Safari처럼 keyup을 전달하지 않는다(2026-12-19, 실제 Mac에서는
+  // 재지 않음. 148은 보통 창도 그렇다). 잊지 않으면 손을 모두 뗀 뒤에도 걷고 1번 칸을 누르고 있다.
+  await page.addInitScript(macKeyups, '159');
+  const me = watch(page);
+  await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe('159');
+  await land(page, () => me.player);
+  const last = () => { const input = me.inputs.at(-1); return input && [input.moveY, input.held]; };
+  const released = async () => {
+    await expect.poll(last).toEqual([0, []]);
+    const from = me.inputs.length;
+    await expect.poll(() => me.inputs.length).toBeGreaterThan(from + 8);
+    expect(me.inputs.slice(from).map(input => [input.moveY, input.held])).toEqual(me.inputs.slice(from).map(() => [0, []]));
+  };
+  // Cmd보다 먼저 누른 W와 1을 Cmd를 쥔 채 뗀다. Cmd를 쥔 동안은 뗀 것을 알 길이 없어 그대로다(흉내가 keyup을 삼켰는지도 이것으로 본다).
+  await page.keyboard.down('KeyW');
+  await page.keyboard.down('Digit1');
+  await expect.poll(last).toEqual([-1, [1]]);
+  await page.keyboard.down('Meta');
+  await page.keyboard.up('KeyW');
+  await page.keyboard.up('Digit1');
+  const swallowed = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(swallowed + 5);
+  expect(last()).toEqual([-1, [1]]);
+  await page.keyboard.up('Meta');
+  await released();
+  // Cmd를 쥔 채 눌렀다 뗀다.
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await page.keyboard.down('Digit1');
+  await expect.poll(last).toEqual([-1, [1]]);
+  await page.keyboard.up('KeyW');
+  await page.keyboard.up('Digit1');
+  await page.keyboard.up('Meta');
+  await released();
+  expect(me.pressedCount(1)).toBe(2);
+  expect(me.errors).toEqual([]);
+});
+
+test('in a tab of Chromium 159, which does send keyups while Cmd is held, held keys are still forgotten when Cmd is let go, until a repeat or a new press', async ({ page }) => {
+  // 총괄 지시문 보탬 3의 장면 12이고, 받아들인 대가다. Chromium 149~159의 보통 탭은 keyup을 보내지만 설치한 창과 판이 같아 가릴 수 없으므로 잊는다.
+  await page.addInitScript(asChromium, '159');
+  const me = watch(page);
+  await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe('159');
+  await land(page, () => me.player);
+  const last = () => { const input = me.inputs.at(-1); return input && [input.moveY, input.held]; };
+  // W를 쥔 채 Cmd만 눌렀다 뗀다. 멈췄다가 자동 반복이 오면 다시 걷는다.
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.press('Meta');
+  await expect.poll(last).toEqual([0, []]);
+  await staysStill(me);
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.up('KeyW');
+  await expect.poll(last).toEqual([0, []]);
+  // 쥔 기술 키도 누르고 있는 것이 아니게 된다(그래서 기운이 끝나는 것은 첫째 검사의 장면 3이 본다). 떼었다 다시 누르면 나간다.
+  const strike = () => me.player?.actions.filter(action => action.slot === 1).at(-1);
+  await page.keyboard.down('Digit1');
+  await expect.poll(() => strike()?.held).toBe(true);
+  await page.keyboard.press('Meta');
+  await expect.poll(last).toEqual([0, []]);
+  await page.keyboard.down('Digit1');
+  await staysStill(me);
+  expect(last()).toEqual([0, []]);
+  expect(me.pressedCount(1)).toBe(1);
+  await page.keyboard.up('Digit1');
+  await expect.poll(() => me.player?.busy).toBe(0);
+  await page.keyboard.press('Digit1');
+  await expect.poll(() => me.pressedCount(1)).toBe(2);
+  // Cmd를 쥔 채 뗀 키는 keyup이 와서 Cmd를 떼기 전에 멈춘다.
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('KeyW');
+  await expect.poll(last).toEqual([-1, []]);
+  await page.keyboard.up('KeyW');
+  await expect.poll(last).toEqual([0, []]);
+  await page.keyboard.up('Meta');
+  expect(me.errors).toEqual([]);
+});
+
+test('a key forgotten when Cmd is let go keeps its repeats away from the sound slider while it is still held, and a new press goes to the slider', async ({ page }) => {
+  // 총괄 지시문 보탬 2의 장면 10·11. 막대에 포커스가 있을 때 방향키는 막대의 키지만, 게임이 이미 쥐고 있던 키의 자동 반복은 대원의 키다(PR #42 리뷰
+  // db998fb, sound.spec.ts). Cmd를 떼며 그 키를 잊자 자동 반복이 막대로 가서 크기가 20 오르고 대원이 멈췄다(PR #56 리뷰, WebKit·Firefox).
+  await page.addInitScript(macKeyups);
+  const me = watch(page);
+  await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe(null);
+  // 막대가 받는 다른 키(Home·PageUp)를 동작에 붙인 사람에게도 같다.
+  await openKeys(page);
+  await rebind(page, 'slot1', 1, 'Home');
+  await rebind(page, 'up', 1, 'PageUp');
+  await closeKeys(page);
+  await land(page, () => me.player);
+  const slider = page.locator('#sound-volume-top');
+  await slider.fill('50');
+  await slider.blur();
+  const bar = await centerOf(page, '#sound-volume-top');
+  const last = () => { const input = me.inputs.at(-1); return input && [input.moveX, input.moveY, input.held]; };
+  // 막대를 마우스로 잡는다(놓지 않는 동안 포커스가 막대에 있다).
+  const grab = async () => {
+    await page.mouse.move(bar.x, bar.y);
+    await page.mouse.down();
+    await expect(slider).toBeFocused();
+    return await slider.inputValue();
+  };
+  for (const [key, walking] of [['ArrowRight', [1, 0, []]], ['PageUp', [0, -1, []]]] as const) {
+    await page.keyboard.down(key);
+    await expect.poll(last, { message: key }).toEqual(walking);
+    const volume = await grab();
+    await page.keyboard.press('Meta');
+    await expect.poll(last, { message: key }).toEqual([0, 0, []]);
+    // 아직 쥔 키의 자동 반복이다(Playwright는 쥔 키를 다시 누르면 repeat=true로 보낸다). 크기는 그대로이고 다시 걷는다.
+    for (let i = 0; i < 4; i++) await page.keyboard.down(key);
+    await expect.poll(last, { message: key }).toEqual(walking);
+    await expect(slider).toHaveValue(volume);
+    await page.keyboard.up(key);
+    await expect.poll(last, { message: key }).toEqual([0, 0, []]);
+    // 떼었다 새로 누르면 막대의 키다. 그 누름의 자동 반복도 막대로 간다.
+    await page.keyboard.down(key);
+    await expect(slider, key).not.toHaveValue(volume);
+    const once = await slider.inputValue();
+    await page.keyboard.down(key);
+    await expect(slider, key).not.toHaveValue(once);
+    await page.keyboard.up(key);
+    await staysStill(me);
+    await page.mouse.up();
+    await slider.fill('50');
+    await slider.blur();
+  }
+  // 기술 칸에 붙인 Home이다. 자동 반복이 와도 크기는 그대로이고, 기술이 새로 나가지도 누르고 있는 것이 되지도 않는다(다시 눌러야 하는 키다).
+  await page.keyboard.down('Home');
+  await expect.poll(last).toEqual([0, 0, [1]]);
+  const casts = me.pressedCount(1);
+  const volume = await grab();
+  await page.keyboard.press('Meta');
+  await expect.poll(last).toEqual([0, 0, []]);
+  for (let i = 0; i < 4; i++) await page.keyboard.down('Home');
+  await staysStill(me);
+  expect(last()).toEqual([0, 0, []]);
+  expect(me.pressedCount(1)).toBe(casts);
+  await expect(slider).toHaveValue(volume);
+  await page.keyboard.up('Home');
+  await page.mouse.up();
+  // Cmd를 쥔 채 실제로 뗀 →다(keyup이 오지 않음). 잊은 키로 남아 있어도, 막대에서 새로 누른 →는 자동 반복까지 막대의 키다.
+  await page.keyboard.down('ArrowRight');
+  await expect.poll(last).toEqual([1, 0, []]);
+  await page.keyboard.down('Meta');
+  await page.keyboard.up('ArrowRight');
+  await page.keyboard.up('Meta');
+  await expect.poll(last).toEqual([0, 0, []]);
+  await slider.fill('50');
+  await slider.focus();
+  await page.keyboard.down('ArrowRight');
+  await expect(slider).toHaveValue('55');
+  for (let i = 0; i < 3; i++) await page.keyboard.down('ArrowRight');
+  await expect(slider).toHaveValue('70');
+  await staysStill(me);
+  await page.keyboard.up('ArrowRight');
+  await slider.blur();
+  // 다른 까닭으로 입력을 비우면 잊은 키의 기억도 남지 않는다. 창을 다녀온 뒤의 자동 반복은 이 기능 전과 같이 막대로 간다.
+  await page.keyboard.down('ArrowRight');
+  await expect.poll(last).toEqual([1, 0, []]);
+  await slider.focus();
+  await page.keyboard.press('Meta');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.keyboard.down('ArrowRight');
+  await expect(slider).toHaveValue('75');
+  await page.keyboard.up('ArrowRight');
+  expect(me.errors).toEqual([]);
+});
+
+test('a finger holding the stick and a skill button keeps holding them when Cmd on an attached keyboard is let go', async ({ browser, browserName }) => {
+  test.skip(browserName !== 'chromium', 'CDP로 손가락을 누른다');
+  // 이슈 #49 장면 5의 터치 화면 쪽이다. 손가락은 뗀 것을 늘 알므로 Cmd를 떼도 비우지 않는다(키보드를 붙인 태블릿).
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await page.addInitScript(macKeyups);
+  const me = watch(page);
+  await page.goto(quietRoom);
+  await page.getByRole('button', { name: '새 작전 시작' }).tap();
+  await expect(async () => {
+    await page.getByRole('button', { name: '캠프 선택' }).tap();
+    await expect(page.locator('#deploy')).toBeEnabled({ timeout: 500 });
+  }).toPass();
+  await page.locator('#deploy').tap();
+  await expect.poll(() => me.player?.state, { timeout: 8000 }).toBe('alive');
+  const cdp = await context.newCDPSession(page);
+  const stick = (await page.locator('#touch-move').boundingBox())!;
+  const button = (await page.locator('.touch-skill[data-slot="1"]').boundingBox())!;
+  const at = { x: stick.x + stick.width * .45, y: stick.y + stick.height * .6 };
+  const press = { x: button.x + button.width / 2, y: button.y + button.height / 2 };
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, ...at }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 0, x: at.x, y: at.y - 50 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, x: at.x, y: at.y - 50 }, { id: 1, ...press }] });
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([1]);
+  await expect.poll(() => me.inputs.at(-1)?.moveY).toBe(-1);
+  await page.keyboard.press('Meta');
+  const from = me.inputs.length;
+  await expect.poll(() => me.inputs.length).toBeGreaterThan(from + 8);
+  const sent = me.inputs.slice(from);
+  expect(sent.map(input => [input.held, input.moveY])).toEqual(sent.map(() => [[1], -1]));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ id: 1, ...press }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ id: 0, x: at.x, y: at.y - 50 }] });
+  await expect.poll(() => me.inputs.at(-1)?.held).toEqual([]);
+  expect(me.errors).toEqual([]);
+  await context.close();
 });
 
 // 키 이름이 긴 설정에서 기술 막대와 설정 화면의 글이 상자 안에 들어가는지 본다. 이름 하나는 한 줄이고(.key-label), 칸이 좁으면 두 이름 사이에서만

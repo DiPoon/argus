@@ -7,7 +7,7 @@ import { Sound } from './sound';
 import { Heard, snapshotCues, type Cue } from './cues';
 import { freeSkills, kindOfSkill, kindSlots, touchSkills } from './loadout';
 import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, squadCopiedNotices, withoutInvite } from './invite';
-import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, slotAction, slotOf, withRo, type Action } from './keys';
+import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, sendsMetaKeyups, slotAction, slotOf, withRo, type Action } from './keys';
 import { KeySettings } from './keysettings';
 import { newSquadSecret, readSquadLink, rememberSquad, rememberedSquad, squadKey, squadLink, withoutSquadLink } from './squad';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill, type SquadOperation, type SquadStatus } from './types';
@@ -632,6 +632,11 @@ function settleQueuedPresses() {
 // 그대로 두면 투입을 기다리며 쥔 키가 착지 뒤 마나가 차는 순간부터 기술을 계속 낸다.
 // 앞의 시전에 다 쓴 키도 여기에 든다(spendSlot). 같은 슬롯을 다른 입력으로 새로 눌렀을 때, 시전이 끝난 뒤에도 누르고 있던 키다.
 const staleKeys = new Set<string>();
+// Cmd를 떼며 잊은 키다(forgetKeysAfterMeta, 이슈 #49). 소리 크기 막대에 포커스가 있을 때, 게임이 이미 쥐고 있던 키의 자동 반복인지를 keys로 가리기
+// 때문에 따로 적는다(keydown). 적지 않았을 때는 →로 걷다가 막대를 마우스로 잡은 채 Cmd를 눌렀다 떼면, 아직 쥔 →의 자동 반복이 막대로 가서 크기가 오르고
+// 대원은 멈췄다(PR #56 리뷰, 2026-12-19). 실제로는 뗀 키도 여기에 들므로 자동 반복에만 쓰고, 새로 누르거나(자동 반복이 아닌 keydown) 떼면 지운다.
+// 입력을 모두 비울 때(clearInput)도 지운다.
+const forgottenKeys = new Set<string>();
 // 사망 등으로 살아 있는 상태를 벗어날 때 부른다. 마우스는 syncButtons가 새로 눌린 버튼만 받으므로 비우기만 하면 된다.
 // 기술 칸에 붙은 버튼만 비운다. 이동에 붙인 버튼은 키보드의 이동 키처럼 쥐고 있으면 다시 투입한 뒤에도 걷는다. 모두 비웠을 때는 쥔 버튼의 비트가
 // pointerButtons에 남아 새 누름도 생기지 않아, 쥔 채 다시 투입하면 걷지 않았다(PR #45 셋째 리뷰 5).
@@ -746,7 +751,7 @@ function renderToast() {
   if (toastLines.length > 0) toastTimer = window.setTimeout(renderToast, Math.min(...toastLines.map(line => line.until)) - now);
 }
 function clearInput() {
-  keys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
+  keys.clear(); forgottenKeys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
   // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치우고 막힌 소리를 낸다(forgetUnsent). 남겨 두면 나중에 같은 슬롯을 누를 때
   // 그 누름의 순번을 가져가 소리를 한 번 더 냈다(PR #42 리뷰, dc88a8a).
   forgetUnsent();
@@ -1800,6 +1805,33 @@ function forgetShiftUnlessHeld(event: KeyboardEvent | PointerEvent) {
   if (event.shiftKey) return;
   for (const code of shiftCodes) { keys.delete(code); staleKeys.delete(code); }
 }
+// Cmd(Meta)를 떼면 조합 키가 아닌 키를 모두 뗀 것으로 친다(이슈 #49). macOS의 Safari는 Cmd를 쥐고 있는 동안 뗀 다른 키의 keyup을 페이지에
+// 보내지 않는다. Cmd보다 먼저 눌러 둔 키를 Cmd를 쥔 채 떼도, Cmd를 쥔 채 눌렀다 떼도 그렇다. 지우지 않으면 그 키가 keys에 남아 손을 모두 뗀 뒤에도 대원이
+// 걷고 기술 칸을 누르고 있는 것으로 남았다. 2026-12-11 GitHub의 macOS 26.7.2 실행기에서 운영체제 수준 입력(CGEvent)으로 쟀다. Safari 27.2는
+// 그랬고, Chrome 158(보통 창)은 Cmd를 쥔 동안에도 keyup을 보냈고, Firefox는 재지 못했다. 사람의 손과 다른 판은 재지 못했다(검증 기록). 조합 키를 뗀 것은
+// Cmd를 쥐고 있어도 오므로(Shift는 같은 때 두 브라우저에서 잼, Ctrl·Alt는 알려진 동작) 남긴다. 창을 다녀온 뒤(clearInput)와 같은 상태가 된다. 아직
+// 쥐고 있는 이동 키는 자동 반복이 오면 다시 걷고, 기술 키는 자동 반복으로 되살아나도 다시 눌러야 하는 키다(keydown의 revived). 누름은 새로 생기지 않는다.
+// 마우스 버튼과 손가락은 뗀 것을 따로 알므로 건드리지 않는다. 운영체제는 가리지 않는다(Windows·리눅스는 어느 브라우저나 keyup이 온다고 알려져
+// 있지만, 그곳의 Windows 키는 대개 창의 포커스를 가져가 이미 입력이 비워진다).
+// Cmd를 뗄 때까지는 뗀 것을 알 길이 없어, Cmd를 쥔 채 뗀 키는 그때까지 눌린 채다(client-main.md의 "남는 한계").
+// Cmd를 쥔 동안의 keyup을 어느 창에서나 보내는 브라우저(Chromium 160 이상, 근거는 keys.ts의 sendsMetaKeyups)에서는 잊지 않는다
+// (총괄 지시문 보탬, 2026-12-11·19). 그 브라우저는 뗀 것을 그대로 알려 주므로, 잊으면 쥔 채 Cmd만 눌렀다 뗀 이동 키가 자동 반복이 올 때까지
+// 멈추고 쥔 기술 키의 기운이 끊겼다. 브랜드나 판을 알 수 없으면 잊는다. iOS의 Chrome은 WebKit이라 이 값이 없어 잊는다.
+type BrandedNavigator = Navigator & { userAgentData?: { brands?: { brand: string; version?: string }[] } };
+const metaKeyupsArrive = sendsMetaKeyups((navigator as BrandedNavigator).userAgentData?.brands);
+const modifierCode = (code: string) => /^(Shift|Control|Alt|Meta|OS)(Left|Right)$/.test(code);
+// Cmd는 code로 가린다. key로도 가렸을 때는 리눅스 xkb 기본 배치에서 Shift를 쥔 채 누른 Alt(code AltLeft)가 key Meta로 올 수 있어, 걷다가 Shift+Alt를
+// 눌렀다 떼면 Cmd를 뗀 것처럼 잊었다(PR #56 마지막 확인의 넘어간 사소한 것. 브라우저에서 재지는 않았다). code가 비어 자리를 모르는 key Meta(원격
+// 데스크톱 같은 입력)는 Cmd로 친다. 모르면 잊는 쪽이다.
+const metaCode = (event: KeyboardEvent) => /^(Meta|OS)(Left|Right)$/.test(event.code) || (event.code === '' && event.key === 'Meta');
+function forgetKeysAfterMeta() {
+  for (const code of [...keys]) {
+    if (modifierCode(code)) continue;
+    keys.delete(code);
+    staleKeys.delete(code);
+    forgottenKeys.add(code);
+  }
+}
 // Enter를 동작에 붙인 사람에게는, 작전 중 마우스로 누른 버튼·링크에 포커스를 남기지 않는다. Chromium·Firefox(Windows·리눅스)는 누른 버튼에 포커스를
 // 남기고, 포커스가 버튼에 있으면 Enter는 그 버튼을 누르는 키다(keydown). "버그 제보"나 "초대 링크 복사"를 마우스로 누른 뒤 Enter로 싸우면 타격 대신
 // 그 버튼이 되풀이됐다(PR #45 셋째 리뷰 1). 키보드로 누른 click은 detail이 0이라 Tab으로 버튼에 간 사람의 Enter는 그대로다. Enter를 붙이지 않은
@@ -1831,6 +1863,8 @@ function reviveShift(event: KeyboardEvent | PointerEvent) {
 const numpadDigit = (code: string) => /^Numpad([0-9]|Decimal)$/.test(code);
 window.addEventListener('keydown', event => {
   forgetShiftUnlessHeld(event);
+  // 새로 누른 키는 잊은 키가 아니다. 아래에서 받지 않고 돌아가는 키(입력란, 막대)도 여기서 지운다. 남기면 그 누름의 자동 반복을 게임이 받는다.
+  if (!event.repeat) forgottenKeys.delete(event.code);
   // 숫자판 키가 방향으로 왔다(NumLock이 켜져 있는데 Shift 때문에 뒤집힘). Windows가 Shift를 뗀 것처럼 끼워 넣은 뒤다.
   if (numpadDigit(event.code) && event.getModifierState('NumLock') && !event.shiftKey && event.key.length > 1) numpadShift = true;
   else if (!shiftCodes.includes(event.code)) numpadShift = false;
@@ -1843,8 +1877,10 @@ window.addEventListener('keydown', event => {
   // 수 없었다(PR #42 리뷰 6). 포인터로 만진 막대는 놓을 때 포커스를 빼므로 방향키가 대원을 걷게 한다. WASD는 언제나 대원을 움직인다.
   // 이미 대원의 키로 쥐고 있던 방향키(keys)의 자동 반복은 막대로 넘기지 않는다. →를 쥐고 걷다가 막대를 마우스로 끄는 동안(포커스가 막대에 있음)
   // 반복마다 크기가 5씩 올라 1초 안에 100이 됐다(PR #42 리뷰 db998fb, 2026-12-05 Chromium·WebKit에서 재현).
+  // Cmd를 떼며 잊은 키의 자동 반복도 같다(forgottenKeys). 잊었을 뿐 쥐고 있던 대원의 키다.
   // 막대가 받는 키를 다른 동작에 붙인 사람(Home을 1번 칸에 등)에게도 같다. 막대에 포커스가 있는 동안은 막대의 키다(이슈 #44의 "함께 볼 것").
-  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && !keys.has(event.code) &&
+  const heldBefore = keys.has(event.code) || forgottenKeys.has(event.code);
+  if (event.target instanceof HTMLInputElement && event.target.type === 'range' && !heldBefore &&
     ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
   // 포커스가 버튼·링크에 있으면 Enter는 그 버튼을 누르는 키다. Enter를 동작에 붙여도 막지 않는다. 막으면 Space(기본값)와 함께 키보드로
   // 버튼을 누를 길이 없었다(PR #45 재리뷰 3).
@@ -1879,7 +1915,9 @@ window.addEventListener('keydown', event => {
 window.addEventListener('keyup', event => {
   keys.delete(event.code);
   staleKeys.delete(event.code);
+  forgottenKeys.delete(event.code);
   forgetShiftUnlessHeld(event);
+  if (metaCode(event) && !metaKeyupsArrive) forgetKeysAfterMeta();
   if (numpadShift && numpadDigit(event.code)) numpadShiftAt = event.timeStamp;
   if (shiftCodes.includes(event.code)) numpadShift = false;
 });
