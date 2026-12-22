@@ -252,15 +252,16 @@ test('on a phone the welcome fits one screen, and the guide takes the minimap sp
 
   // 안내가 가장 긴 장면마다 잰다(스냅샷을 바꿔 만든다). 보급 단계(착지 직후), 가까운 병사가 타격을 예고하는 받아치기 단계, 그 단계에서
   // 막 맞은 때, 한 번 채운 뒤 마나를 다 쓴 때(막 맞은 때, 상자 대기와 막 맞은 때, 빈 상자, 빈 상자와 막 맞은 때)다. 막 맞은 때는 스냅샷마다
-  // 체력을 5와 4로 번갈아 보내 안내의 피격 줄이 재는 동안 계속 보이게 한다. 마나를 다 쓴 장면은 2단계에 피격 줄이 붙어 세 줄이 되자
+  // 맞은 횟수(hurtCount)를 하나씩 늘려 보내 안내의 피격 줄이 재는 동안 계속 보이게 한다. 마나를 다 쓴 장면은 2단계에 피격 줄이 붙어 세 줄이 되자
   // 320×568에서 한글·CI 실행기 글꼴로 대원을 덮어 더했다(PR #41 재리뷰 가).
   const now = () => wire.snapshot!.now;
   const scene = { mana: undefined as number | undefined, hurt: false, drill: false, cooldown: undefined as number | undefined, uses: undefined as number | undefined };
-  let flip = 0;
+  let hurts = 0;
   wire.change = state => {
     const me = state.players.find(player => player.id === state.you)!;
     if (scene.mana !== undefined) me.mana = scene.mana;
-    if (scene.hurt) me.hp = flip++ % 2 ? 4 : 5;
+    if (scene.hurt) { hurts += 1; me.hp = 5; }
+    state.hurtCount = hurts;
     const drill = state.enemies[0];
     if (scene.drill && drill) drill.action = { id: 990001, skill: 'strike', kind: 'strike', slot: 0, tier: 1, phase: 'telegraph', aim: Math.PI,
       startedAt: now(), contactAt: now() + 2, activeUntil: now() + 2.25, endsAt: now() + 3, range: 60, halfWidth: 30 };
@@ -365,6 +366,72 @@ test('on a phone the welcome fits one screen, and the guide takes the minimap sp
   await page.locator('#touch-menu').click();
   await expect(guide).toBeVisible();
   await context.close();
+});
+
+test('the guide says I lost health whenever the server counts a hit, and never otherwise', async ({ page }) => {
+  test.setTimeout(120000);
+  // 피격 줄은 서버가 센 맞은 횟수(hurtCount)가 늘 때만 뜬다(이슈 #51). 체력이 줄었는지로 짐작했을 때는 같은 0.1초에 맞고 보급 상자가 체력을
+  // 채우면 뜨지 않았다. 캠프에 가만히 선 대원의 스냅샷에서 내 값만 바꿔 장면을 만들고, 끝에서는 실제로 병사에게 맞는다.
+  const wire = await relay(page);
+  await page.goto('/');
+  const guide = page.locator('#tutorial-guide');
+  const alert = guide.locator('.guide-alert');
+  // 화면이 이 스냅샷을 그렸는지는 체력 글자로 안다. 피격 줄은 같은 차례에 고친다. 뜬 줄은 3.5초 남으므로, 없음은 그때 기다리지 않고 한 번만 읽는다.
+  const me = { hp: 6, mana: 0, state: 'alive' as 'alive' | 'waiting' | 'deploying', hurts: 0 };
+  const show = async (next: Partial<typeof me>) => {
+    Object.assign(me, next);
+    await expect(page.locator('#hp')).toHaveText(String(me.hp));
+  };
+  await startTutorial(page);
+  expect(await alert.count(), '처음 내린 직후').toBe(0);
+  wire.change = state => {
+    const mine = state.players.find(player => player.id === state.you)!;
+    Object.assign(mine, { hp: me.hp, mana: me.mana, state: me.state });
+    state.hurtCount = me.hurts;
+    return state;
+  };
+
+  // 보통의 경우: 맞아서 체력이 줄면 뜨고, 더 맞지 않으면 사라진다.
+  await show({ hp: 3, hurts: 1 });
+  await expect(alert).toContainText('체력을 잃었습니다');
+  await expect(guide).toContainText('훈련 2 / 4');
+  await expect(alert).toHaveCount(0, { timeout: 6000 });
+  // 맞지 않고 보급으로 차면 뜨지 않는다.
+  await show({ hp: 6 });
+  expect(await alert.count(), '맞지 않고 보급으로 참').toBe(0);
+  // 맞고 곧 채워짐: 체력 3에서 맞아 2가 되고 같은 스냅샷 사이에 상자가 체력과 마나를 채웠다. 화면이 받는 체력은 3 다음 6이다.
+  await show({ hp: 3 });
+  expect(await alert.count(), '맞은 횟수가 늘지 않음').toBe(0);
+  await show({ hp: 6, mana: 24, hurts: 2 });
+  await expect(guide).toContainText('훈련 3 / 4');
+  await expect(alert).toContainText('체력을 잃었습니다');
+
+  // 새로 고침으로 다시 붙은 직후: 전에 맞은 횟수(2)를 막 맞은 것으로 치지 않는다.
+  await page.reload();
+  await expect(guide).toContainText('훈련 3 / 4');
+  expect(await alert.count(), '새로 고침 직후').toBe(0);
+
+  // 맞아 쓰러졌다가 다시 투입해 내린 직후: 쓰러뜨린 한 방을 내린 뒤에 막 맞은 것으로 치지 않는다.
+  Object.assign(me, { hp: 0, state: 'waiting', hurts: 3 });
+  await expect(guide).toContainText('훈련 1 / 4');
+  expect(await alert.count(), '쓰러진 직후').toBe(0);
+  Object.assign(me, { hp: 6, state: 'deploying' });
+  await expect(guide).toContainText('고른 자리에 내립니다');
+  me.state = 'alive';
+  await expect(guide).toContainText('훈련 3 / 4');
+  expect(await alert.count(), '다시 투입해 내린 직후').toBe(0);
+
+  // 실제 서버의 값으로도 뜬다. 첫 병사 앞에 서서 맞는다.
+  wire.change = state => state;
+  const box = wire.snapshot!.supplies[0];
+  await walkTo(page, wire, box.x, box.y, 15);
+  await expect(guide).toContainText('훈련 3 / 4');
+  const ahead = () => wire.snapshot!.enemies.filter(enemy => enemy.x > wire.player!.x).sort((a, b) => a.x - b.x)[0];
+  while (!ahead()) await walkTo(page, wire, wire.player!.x + 120, wire.player!.y, 20);
+  const target = ahead();
+  await walkTo(page, wire, target.x - 45, target.y, 12);
+  await expect(alert).toContainText('체력을 잃었습니다', { timeout: 20000 });
+  expect(wire.snapshot!.hurtCount).toBeGreaterThan(0);
 });
 
 test('the touch lobby starts the tutorial from its tools row', async ({ browser }) => {
