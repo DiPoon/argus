@@ -408,11 +408,13 @@ const newSquadArmMilliseconds = 4000, newSquadReadMilliseconds = 700;
 let newSquadMadeUntil = 0;
 // 훈련 병사마다 예고한 손이다(적 id → 상성). 훈련 병사는 늘 같은 손만 내므로(서버의 EnemySpot.Drill), 한 번 본 손으로 예고하지 않는 동안에도 이길 손을 알린다.
 const drillKinds = new Map<number, Affinity>();
-// 훈련 중 지난 스냅샷의 내 체력이다. 줄면 지거나 비기면 체력을 잃는다고 알린다. 살아 있지 않으면 비운다.
-let tutorialHp: number | undefined;
+// 훈련 중 지난 스냅샷의 hurtCount(내가 체력을 깎인 횟수, 서버가 셈)다. 늘면 지거나 비기면 체력을 잃는다고 알린다. 체력이 줄었는지로
+// 짐작했을 때는 같은 0.1초에 맞고 보급 상자가 체력을 채우면 알리지 못했다(이슈 #51). 첫 스냅샷을 받기 전에는 비어 있다. 새로 고친 뒤
+// 전에 맞은 횟수를 막 맞은 것으로 치지 않는다.
+let tutorialHurts: number | undefined;
 // 이번 훈련에서 마나를 한 번이라도 채웠는지다. 보급 단계의 안내를 처음 채울 때와 다 쓴 뒤로 나눈다.
 let tutorialSupplied = false;
-// 훈련 중 체력이 준 때부터 3.5초 동안 안내에 그 까닭을 보인다(performance.now 기준). 알림으로 띄우면 막 맞아 다음 예고를 봐야 할 때
+// 훈련 중 맞은 때부터 3.5초 동안 안내에 그 까닭을 보인다(performance.now 기준). 알림으로 띄우면 막 맞아 다음 예고를 봐야 할 때
 // 알림이 대원을 덮었다(PR #41 리뷰 1).
 let tutorialHurtUntil = 0;
 let snapshot: Snapshot | undefined;
@@ -1240,7 +1242,7 @@ function leave() {
   closeReportNote();
   sessionStorage.removeItem('argus-guest');
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
-  tutorialRoom = undefined; tutorialHp = undefined; tutorialSupplied = false; tutorialHurtUntil = 0; drillKinds.clear();
+  tutorialRoom = undefined; tutorialHurts = undefined; tutorialSupplied = false; tutorialHurtUntil = 0; drillKinds.clear();
   $('tutorial-live').textContent = '';
   sessionStorage.removeItem(tutorialRoomKey);
   // 분대의 방이었다는 표시와 받은 다음 작전도 비운다. 분대의 작전은 방금 바뀌었을 수 있으니(내가 나가 아무도 없게 됨) 다시 물을 때까지 모른다.
@@ -1381,14 +1383,16 @@ function tutorialGuide(s: Snapshot, p: Player): { html: string; say: string } {
   return step(3, `이기는 손으로 받아치기 · ${kills}/${tutorialDrills}`, touchMode ? [cue, penalty] : [cue, '예고 장판 안에서 누르면 그 순간 쓰러집니다.', penalty], [plain(cue)]);
 }
 
-// 훈련 중 스냅샷마다 부른다. 병사가 예고한 손과 마나를 채웠는지를 적고, 체력이 줄면 안내에 까닭을 3.5초 보인 뒤 안내를 고친다.
+// 훈련 중 스냅샷마다 부른다. 병사가 예고한 손과 마나를 채웠는지를 적고, 맞았으면 안내에 까닭을 3.5초 보인 뒤 안내를 고친다.
 // 화면 읽기 프로그램에 읽어 줄 글은 따로 두고(#tutorial-live), 글이 바뀔 때만 고친다.
 function updateTutorial(s: Snapshot, p: Player) {
   for (const enemy of s.enemies) if (enemy.action && enemy.action.kind !== 'none') drillKinds.set(enemy.id, enemy.action.kind);
   const alive = p.state === 'alive';
   if (alive && p.mana > 0) tutorialSupplied = true;
-  if (alive && tutorialHp !== undefined && p.hp < tutorialHp) tutorialHurtUntil = performance.now() + 3500;
-  tutorialHp = alive ? p.hp : undefined;
+  // 쓰러뜨린 한 방은 알리지 않지만 센 수는 살아 있지 않을 때도 이어 적는다. 적지 않으면 다시 투입해 내린 순간 막 맞은 것이 된다.
+  const hurts = s.hurtCount ?? 0;
+  if (alive && tutorialHurts !== undefined && hurts > tutorialHurts) tutorialHurtUntil = performance.now() + 3500;
+  tutorialHurts = hurts;
   const guide = tutorialGuide(s, p);
   setMarkup('tutorial-guide', guide.html);
   if ($('tutorial-live').textContent !== guide.say) $('tutorial-live').textContent = guide.say;
