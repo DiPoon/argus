@@ -336,7 +336,7 @@ test('on a phone the welcome fits one screen, and the guide takes the minimap sp
         toast.hidden = false;
         toast.innerHTML = ['연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.', '아직 보지 못한 곳에는 투입할 수 없습니다.', '작전 시작 · 보급 상자에서 마나를 채우세요'].map(text => `<div>${text}</div>`).join('');
         const notice = rect(toast);
-        // 한 줄짜리 알림(리뷰가 잰 장면의 알림 하나)이다. 셋이 쌓이면 보통 작전에서도 낮은 화면의 대원 자리에 닿는다.
+        // 알림 하나다(리뷰가 잰 장면).
         toast.innerHTML = '<div>연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.</div>';
         const single = rect(toast);
         toast.hidden = saved[0]; toast.innerHTML = saved[1];
@@ -351,11 +351,14 @@ test('on a phone the welcome fits one screen, and the guide takes the minimap sp
       // 카메라는 대원을 화면 가운데에 둔다. 대원의 몸(반지름 13에 화면 배율)과 그 위의 이름표 자리를 덮지 않는다.
       const player = { left: layout.width / 2 - 22, right: layout.width / 2 + 22, top: layout.height / 2 - 45, bottom: layout.height / 2 + 22 };
       expect(overlaps(layout.guide, player), `${where}: 안내가 대원을 덮습니다`).toBe(false);
-      // 알림은 안내에 밀려 내려오지 않는다(위쪽 줄 밑 6px 사이). 안내를 흐름 안에 두었을 때는 안내 높이만큼 밀려 844×390·320×568에서
-      // 한 줄짜리 알림도 대원을 덮었다(PR #41 리뷰 1). 그 크기들과 큰 세로 화면에서는 한 줄짜리 알림이 대원을 덮지 않는다. 더 낮은 화면
-      // (533·568×320, 짧은 세로 화면)과 알림 셋이 쌓인 때는 보통 작전에서도 대원 자리에 닿는다(이 PR 전부터, 알림은 3.5초 뒤 사라짐).
+      // 알림은 안내에 밀려 내려오지 않는다(위쪽 줄 밑 6px 사이, 낮은 화면은 2px). 안내를 흐름 안에 두었을 때는 안내 높이만큼 밀려 844×390·320×568에서
+      // 알림 하나도 대원을 덮었다(PR #41 리뷰 1). 가로 화면에서는 알림이 하나든 셋이 밀렸든 대원을 덮지 않는다(이슈 #43). 위쪽 줄이 두 줄로 꺾이는
+      // 533×320(CI 실행기 글꼴)과 짧은 세로 화면은 위쪽 줄과 대원 사이에 자리가 없어 보지 않는다.
       expect(layout.notice.top - layout.row.bottom, `${where}: 알림이 위쪽 줄 밑에 뜸`).toBeLessThanOrEqual(7);
-      if (['844×390', '390×844', '320×568'].includes(`${size.width}×${size.height}`)) expect(overlaps(layout.single, player), `${where}: 알림이 대원을 덮습니다`).toBe(false);
+      if (['390×844', '320×568'].includes(`${size.width}×${size.height}`)) expect(overlaps(layout.single, player), `${where}: 알림이 대원을 덮습니다`).toBe(false);
+      if (size.width > 533 || size.width === 533 && player.top - layout.row.bottom >= 36) {
+        for (const notice of [layout.single, layout.notice]) expect(overlaps(notice, player), `${where}: 알림이 대원을 덮습니다`).toBe(false);
+      }
     }
   }
   wire.change = state => state;
@@ -370,8 +373,9 @@ test('on a phone the welcome fits one screen, and the guide takes the minimap sp
 
 test('the guide says I lost health whenever the server counts a hit, and never otherwise', async ({ page }) => {
   test.setTimeout(120000);
-  // 피격 줄은 서버가 센 맞은 횟수(hurtCount)가 늘 때만 뜬다(이슈 #51). 체력이 줄었는지로 짐작했을 때는 같은 0.1초에 맞고 보급 상자가 체력을
-  // 채우면 뜨지 않았다. 캠프에 가만히 선 대원의 스냅샷에서 내 값만 바꿔 장면을 만들고, 끝에서는 실제로 병사에게 맞는다.
+  // 피격 줄은 서버가 센 맞은 횟수(hurtCount, 소리와 같은 값)가 늘 때만 뜬다(이슈 #51). 체력으로 짐작하면 맞은 것과 보급 상자가 채운 것이
+  // 스냅샷 한 장에 담길 때 뜨지 않는다. 지금 훈련장에서는 상자와 첫 병사가 떨어져 있어 그 장면이 생기지 않는다(이슈 #62). 배치가 바뀌어도 맞게
+  // 스냅샷을 바꿔 만들어 본다. 캠프에 가만히 선 대원의 스냅샷에서 내 값만 바꾸고, 끝에서는 실제로 병사에게 맞는다.
   const wire = await relay(page);
   await page.goto('/');
   const guide = page.locator('#tutorial-guide');

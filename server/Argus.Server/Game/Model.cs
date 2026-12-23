@@ -69,7 +69,7 @@ public sealed class Player
     public List<PressOutcome> PressOutcomes = new List<PressOutcome>();
     // 체력을 깎인 횟수다(TakeDamage). 작전 내내 늘기만 한다. 수신자별 스냅샷으로 그 대원에게만 보내, 화면이 "내가 맞았다"는 소리를
     // 체력이나 효과 자리로 짐작하지 않고 낸다(PR #42 총괄 지시, 2026-11-29). 같은 0.1초에 보급으로 체력이 도로 차도, 내 피격 효과가
-    // 시야 밖이어도 이 수는 는다.
+    // 시야 밖이어도 이 수는 는다. 훈련 안내의 "체력을 잃었습니다" 줄도 이 수로 띄운다(이슈 #51).
     public int HurtCount;
     // 입력을 받은 적이 없다는 표시다. 입력이 끊겼는지 볼 때 언제나 오래전으로 보이도록 충분히 이른 틱으로 둔다.
     // long.MinValue로 두면 지금 틱에서 뺄 때 넘쳐서 음수가 된다.

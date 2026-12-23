@@ -56,7 +56,8 @@ public sealed class PersonalSnapshot
     // 누름이었다면 자리를 그대로 둔다(Match.Press). 한 슬롯의 기다리는 누름은 하나뿐이라 슬롯 번호로 적어도 헷갈리지 않는다.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int[]? WaitingReleased { get; set; }
-    // 수신자가 체력을 깎인 횟수다(Player.HurtCount, 작전 내내 늘기만 함). 화면은 이 수가 늘면 "내가 맞은 소리"를 낸다. 체력이나 효과 자리로
+    // 수신자가 체력을 깎인 횟수다(Player.HurtCount, 작전 내내 늘기만 함). 화면은 이 수가 늘면 "내가 맞은 소리"를 내고, 훈련 중이면
+    // 안내에 "체력을 잃었습니다" 줄을 띄운다(이슈 #51). 체력이나 효과 자리로
     // 짐작하면, 겹쳐 선 동료가 맞거나 같은 0.1초에 보급을 받거나 내 피격이 시야 밖일 때 틀렸다(PR #42 리뷰 1·ee96b62·c1d5077·572ee03·be47593).
     // 수신자 자신의 체력 변화 말고는 알리지 않는다.
     public int HurtCount { get; set; }

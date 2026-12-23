@@ -409,8 +409,9 @@ let newSquadMadeUntil = 0;
 // 훈련 병사마다 예고한 손이다(적 id → 상성). 훈련 병사는 늘 같은 손만 내므로(서버의 EnemySpot.Drill), 한 번 본 손으로 예고하지 않는 동안에도 이길 손을 알린다.
 const drillKinds = new Map<number, Affinity>();
 // 훈련 중 지난 스냅샷의 hurtCount(내가 체력을 깎인 횟수, 서버가 셈)다. 늘면 지거나 비기면 체력을 잃는다고 알린다. 체력이 줄었는지로
-// 짐작했을 때는 같은 0.1초에 맞고 보급 상자가 체력을 채우면 알리지 못했다(이슈 #51). 첫 스냅샷을 받기 전에는 비어 있다. 새로 고친 뒤
-// 전에 맞은 횟수를 막 맞은 것으로 치지 않는다.
+// 짐작하지 않고 소리와 같은 서버의 사실을 쓴다(이슈 #51). 배치가 바뀌어 맞은 것과 상자가 채운 것이 스냅샷 한 장에 담겨도 맞다. 지금
+// 훈련장에서는 그런 장면이 생기지 않는다(상자와 첫 병사가 떨어져 있음, 이슈 #62). 첫 스냅샷을 받기 전에는 비어 있다. 새로 고친 뒤 전에
+// 맞은 횟수를 막 맞은 것으로 치지 않는다.
 let tutorialHurts: number | undefined;
 // 이번 훈련에서 마나를 한 번이라도 채웠는지다. 보급 단계의 안내를 처음 채울 때와 다 쓴 뒤로 나눈다.
 let tutorialSupplied = false;
@@ -464,8 +465,9 @@ let lastNotice = 0;
 // 내용을 덧붙일 버그 제보의 틱이다. 입력란을 닫으면 비운다.
 let reportTick: number | null = null;
 let toastTimer = 0;
-// 알림 줄마다 3.5초 동안 보이고 최대 세 줄까지 쌓인다. 안내가 몰려 와도 앞의 것이 곧바로 지워지지 않는다.
-const toastLines: { text: string; until: number }[] = [];
+// 알림 줄마다 3.5초 동안 보이고 최대 세 줄까지 쌓인다(낮은 터치 화면은 한 줄씩, singleToast). 안내가 몰려 와도 앞의 것이 곧바로 지워지지 않는다.
+// left는 그 줄을 앞으로 더 보일 밀리초다.
+const toastLines: { text: string; left: number }[] = [];
 // 투입 요청을 보내고 서버의 답(투입 중 상태나 오류 안내)을 기다리는 중이다. 그동안 투입 버튼을 막아 두 번 보내지 않는다.
 let deployRequested = false;
 // 자리 양보를 보내고 답(내 자리가 0이 된 스냅샷이나 오류)을 기다리는 중이다. 그동안 버튼을 숨겨 둘째 누름이 나가지 않게 한다.
@@ -728,30 +730,48 @@ function sendInput(x: number, y: number, aim: number, held: number[], pressed: n
   return true;
 }
 function status(text: string, connected = false) { $('connection').innerHTML = `<i class="${connected ? 'online' : ''}"></i> ${escape(text)}`; }
-// 알림을 한 줄씩 차례로 보이는 화면이다. style.css의 같은 조건(폭 403px 이하에서 기술 버튼 쪽을 비우는 화면)에서 가장 앞 줄만 보인다.
-// 그때는 새 줄이 앞 줄이 끝난 뒤부터 3.5초 동안 보이도록 끝나는 때를 뒤로 잡는다. 같이 끝나게 두면 같은 순간에 온 안내 가운데 가려진 줄이
-// 한 번도 보이지 않고 끝난다(PR #40 재리뷰 가). 조건을 바꾸면 style.css도 함께 고친다.
-const singleToastScreen = matchMedia('(orientation:landscape) and (max-width:403px), (max-height:520px) and (max-width:403px)');
+// 알림을 한 줄씩 차례로 보이는 화면이다. style.css의 같은 조건(높이 520px 이하에서 기술 버튼이 보이는 동안)에서 가장 앞 줄만 보인다. 알림이 쌓이면
+// 화면 가운데의 대원을 덮는다(이슈 #43). 조건을 바꾸면 style.css도 함께 고친다.
+const singleToastScreen = matchMedia('(max-height:520px)');
 const singleToast = () => touchMode && document.body.classList.contains('skills-on') && singleToastScreen.matches;
+// 줄마다 남은 시간(left)은 보이는 동안에만 준다. 끝나는 시각을 정해 두면, 가려진 줄이 한 번도 보이지 않고 끝나거나(PR #40 재리뷰 가) 한 줄씩
+// 기다리던 줄들이 쓰러지는 순간 함께 펼쳐져 3.5초보다 오래 남는다. 지난번에 그렸을 때 한 줄만 보였는지(toastSingle)로 어느 줄이 보였는지 안다.
+const toastMilliseconds = 3500;
+let toastSingle = false, toastDrawnAt = 0;
 function toast(text: string, merge = true) {
-  const now = performance.now();
+  // 남은 시간을 먼저 맞춘 뒤에 더한다. 더하고 맞추면 새 줄도 지난번부터 보인 것으로 친다.
+  passToastTime();
   const last = toastLines.at(-1);
   // 빈 곳을 여러 번 누르는 것처럼 같은 말을 거듭 띄우면 줄을 늘리지 않고 시간만 늘린다. 안내는 순번이 달라 따로 띄운다.
-  // 차례를 기다리는 줄의 끝나는 때는 앞당기지 않는다.
-  if (merge && last?.text === text) last.until = Math.max(last.until, now + 3500);
-  else toastLines.push({ text, until: (singleToast() && last ? Math.max(now, last.until) : now) + 3500 });
-  if (toastLines.length > 3) toastLines.splice(0, toastLines.length - 3);
+  if (merge && last?.text === text) last.left = toastMilliseconds;
+  else toastLines.push({ text, left: toastMilliseconds });
   renderToast();
 }
+// 지난번에 그린 뒤로 보이던 줄의 남은 시간을 줄이고 다 보인 줄을 뺀다.
+function passToastTime() {
+  const now = performance.now(), passed = now - toastDrawnAt;
+  toastDrawnAt = now;
+  for (const line of toastSingle ? toastLines.slice(0, 1) : toastLines) line.left -= passed;
+  for (let i = toastLines.length - 1; i >= 0; i--) if (toastLines[i].left <= 0) toastLines.splice(i, 1);
+}
 function renderToast() {
-  const now = performance.now();
-  for (let i = toastLines.length - 1; i >= 0; i--) if (toastLines[i].until <= now) toastLines.splice(i, 1);
+  passToastTime();
+  toastSingle = singleToast();
+  // 쌓아 보일 때는 세 줄까지고 오래된 줄부터 뺀다. 한 줄씩 보일 때는 기다리는 줄이 자리를 차지하지 않으므로 여섯까지 두고(스냅샷이 싣는 안내의 수),
+  // 넘치면 보이는 줄이 아니라 그다음 줄부터 뺀다. 세 줄로 두면 넷째 알림이 올 때 막 보이기 시작한 줄이 사라졌다.
+  const limit = toastSingle ? 6 : 3;
+  if (toastLines.length > limit) toastLines.splice(toastSingle ? 1 : 0, toastLines.length - limit);
   const box = $('toast');
   box.replaceChildren(...toastLines.map(line => Object.assign(document.createElement('div'), { textContent: line.text })));
   box.hidden = toastLines.length === 0;
   window.clearTimeout(toastTimer);
-  if (toastLines.length > 0) toastTimer = window.setTimeout(renderToast, Math.min(...toastLines.map(line => line.until)) - now);
+  const shown = toastSingle ? toastLines.slice(0, 1) : toastLines;
+  if (shown.length > 0) toastTimer = window.setTimeout(renderToast, Math.min(...shown.map(line => line.left)));
 }
+// 착지하거나 쓰러질 때, 화면을 돌릴 때 한 줄씩 보일지가 바뀌면 남은 시간을 새로 맞춘다. updateUi가 스냅샷마다 부르고, resize는 연결이 끊겨
+// 스냅샷이 오지 않는 동안 화면을 돌린 때를 맡는다.
+function syncToast() { if (toastLines.length > 0 && singleToast() !== toastSingle) renderToast(); }
+window.addEventListener('resize', syncToast);
 function clearInput() {
   keys.clear(); forgottenKeys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
   // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치우고 막힌 소리를 낸다(forgetUnsent). 남겨 두면 나중에 같은 슬롯을 누를 때
@@ -1278,6 +1298,7 @@ function leave() {
   for (const id of ['mission-mini', 'touch-mission', 'touch-extract', 'tutorial-guide']) setMarkup(id, '');
   $('tutorial-guide').hidden = true;
   document.body.classList.remove('operating', 'ended', 'skills-on', 'tutorial');
+  syncToast();
   setMenu(false);
   document.documentElement.classList.remove('touch-operating');
   status('투입 대기');
@@ -1532,6 +1553,7 @@ function updateUi() {
   $('touch-controls').hidden = !skillsShown;
   // 기술 버튼이 보이는 동안이다. 가로 화면의 알림이 오른쪽 아래 기술 버튼 무리 쪽을 비운다(style.css, 이슈 #27).
   document.body.classList.toggle('skills-on', skillsShown);
+  syncToast();
   setText('performance', `${ping} ms · ${world?.fps ?? 60} FPS · 적 ${world?.shownEnemies ?? 0}/${s.enemies.length}`);
   $('result').hidden = !ended;
   // 종료 카드가 보이는 동안이다. CSS가 :has() 없이 이 상태를 고른다(임무 진행과 알림 숨김).
