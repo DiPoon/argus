@@ -476,6 +476,33 @@ test('the end-of-mission card fits a short phone screen below the menu buttons',
   } finally { await context.close(); }
 });
 
+test('the smallest upright phone shows the whole lobby without scrolling the page', async ({ browser }) => {
+  // 이슈 #64: 세로 320×533에서 로비가 화면보다 한글 글꼴로 17px(분대를 기억하면 29px) 길어 페이지가 밀렸다. 이 높이에서만 아래쪽 여백과 줄 사이를 줄인다.
+  const context = await browser.newContext({ viewport: { width: 320, height: 533 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    const over = () => page.evaluate(() => document.scrollingElement!.scrollHeight - document.scrollingElement!.clientHeight);
+    await page.goto(quietRoom);
+    await expect(page.locator('#create')).toBeEnabled();
+    expect(await over(), '처음 연 로비가 화면보다 긴 만큼').toBe(0);
+    // 분대를 기억하는 로비는 글꼴에 따라 넘칠 수 있다(CI 실행기 글꼴로 13px). 한글 글꼴은 줄이지 않은 높이(562px 화면)보다 29px 짧아야 들어가므로 줄어든 만큼을 본다.
+    // 기본 검사 글꼴은 맨 아래 안내가 세 줄이 아니라 두 줄이라 줄 높이에서 3px 덜 줄어든다.
+    await page.evaluate(() => localStorage.setItem('argus-squad', 'AAAAAAAAAAAAAAAAAAAAAA'));
+    await page.reload();
+    await expect(page.locator('#squad-status')).toHaveClass(/known/);
+    await expect(page.locator('#create')).toBeEnabled();
+    const lobby = () => page.evaluate(() => {
+      const intro = document.querySelector('.touch-intro')!;
+      return { height: document.getElementById('lobby')!.getBoundingClientRect().height, rows: Math.round(intro.getBoundingClientRect().height / parseFloat(getComputedStyle(intro).lineHeight)) };
+    });
+    const tight = await lobby();
+    await page.setViewportSize({ width: 320, height: 562 });
+    const loose = await lobby();
+    expect(tight.rows, '안내의 줄 수').toBe(loose.rows);
+    expect(loose.height - tight.height, '줄어든 높이').toBeGreaterThanOrEqual(29 - 3 * (3 - tight.rows));
+  } finally { await context.close(); }
+});
+
 test('a new operation fills the screen after the phone turned in the lobby', async ({ browser }) => {
   const context = await browser.newContext(phone);
   const page = await context.newPage();

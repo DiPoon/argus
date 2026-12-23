@@ -768,10 +768,11 @@ function renderToast() {
   const shown = toastSingle ? toastLines.slice(0, 1) : toastLines;
   if (shown.length > 0) toastTimer = window.setTimeout(renderToast, Math.min(...shown.map(line => line.left)));
 }
-// 착지하거나 쓰러질 때, 화면을 돌릴 때 한 줄씩 보일지가 바뀌면 남은 시간을 새로 맞춘다. updateUi가 스냅샷마다 부르고, resize는 연결이 끊겨
-// 스냅샷이 오지 않는 동안 화면을 돌린 때를 맡는다.
+// 착지하거나 쓰러질 때, 화면을 돌릴 때 한 줄씩 보일지가 바뀌면 남은 시간을 새로 맞춘다. updateUi가 스냅샷마다 부르고, 미디어 조건의 change는
+// 연결이 끊겨 스냅샷이 오지 않는 동안 화면을 돌린 때를 맡는다. 창의 resize로 듣지 않는다. WebKit과 Firefox는 resize 안에서 matches가 아직 돌리기
+// 전 값이라, 바뀐 것이 없다고 보고 지나갔다(이슈 #65, 2026-12-24 Playwright의 세 엔진으로 잼).
 function syncToast() { if (toastLines.length > 0 && singleToast() !== toastSingle) renderToast(); }
-window.addEventListener('resize', syncToast);
+singleToastScreen.addEventListener('change', syncToast);
 function clearInput() {
   keys.clear(); forgottenKeys.clear(); mouseButtons.clear(); pressedSinceSend = []; pointerBaseline = true;
   // 보내지 못하고 버린 누름(pressedSinceSend)의 기다리는 자리도 치우고 막힌 소리를 낸다(forgetUnsent). 남겨 두면 나중에 같은 슬롯을 누를 때
@@ -1298,7 +1299,10 @@ function leave() {
   for (const id of ['mission-mini', 'touch-mission', 'touch-extract', 'tutorial-guide']) setMarkup(id, '');
   $('tutorial-guide').hidden = true;
   document.body.classList.remove('operating', 'ended', 'skills-on', 'tutorial');
-  syncToast();
+  // 지난 방의 알림도 비운다. 로비에서는 작전 화면과 함께 숨을 뿐이라, 곧 다른 방에 들어가면 그 방의 일처럼 보였다(이슈 #66). 방에 들어가며 띄우는
+  // 알림(enter의 "있던 방으로 돌아왔습니다", "분대가 옮겨 간 작전" 등)은 나간 뒤에 띄우므로 지워지지 않는다.
+  toastLines.length = 0;
+  renderToast();
   setMenu(false);
   document.documentElement.classList.remove('touch-operating');
   status('투입 대기');

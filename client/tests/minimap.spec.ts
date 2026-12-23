@@ -413,13 +413,15 @@ const noticesOnPlayer = (page: Page) => page.evaluate(() => {
   const row = document.querySelector('.top-row')!.getBoundingClientRect();
   const playerTop = innerHeight / 2 - 45;
   const longest = ['작전 시작 · 보급 상자에서 마나를 채우고 시설 3곳을 파괴하세요', '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.', '아직 보지 못한 곳에는 투입할 수 없습니다.'];
+  // 가장 긴 안내다. 호출명 16자인 대원이 싸우다 나갔고 구경하는 사람이 있을 때 서버가 보낸다(Match.SeatFreedNotice).
+  const seat = '가나다라마바사아자차카타파하거너 작전에서 나감 · 구경 중인 대원이 투입할 수 있습니다';
   const at = (lines: string[]) => {
     toast.hidden = false;
     toast.innerHTML = lines.map(line => `<div>${line}</div>`).join('');
     const box = toast.getBoundingClientRect();
     return { gap: box.top - row.bottom, height: box.height, lineHeight: getComputedStyle(toast).lineHeight, over: box.bottom - playerTop };
   };
-  const shown = { twoRows: at(['앞줄<br>뒷줄']), one: at(longest.slice(0, 1)), three: at(longest) };
+  const shown = { twoRows: at(['앞줄<br>뒷줄']), one: at(longest.slice(0, 1)), seat: at([seat]), three: at(longest) };
   toast.hidden = saved[0]; toast.innerHTML = saved[1];
   return { ...shown, room: playerTop - row.bottom };
 });
@@ -583,7 +585,7 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
     // 짧은 화면(가로세로가 같거나 세로가 조금 긴 분할 화면·작은 창 360×360·390×400, 폭 400px 미만의 가로 화면 360×340·320×300)과
     // 세로 태블릿(600×900)도 본다(PR #40 리뷰 1·3·5). 문턱 양옆(높이 520·521px)도 둔다. 없으면 문턱을 몇 px 옮겨도
     // 통과했다(PR #40 재리뷰).
-    for (const [map, ratio] of ratios) for (const [width, height] of [[844, 390], [740, 360], [667, 375], [640, 360], [658, 320], [568, 320], [533, 320], [520, 300], [480, 320], [404, 360], [403, 360], [400, 360], [360, 340], [320, 300], [390, 844], [390, 664], [390, 521], [390, 520], [390, 400], [360, 360], [320, 568], [320, 533], [600, 900]]) {
+    for (const [map, ratio] of ratios) for (const [width, height] of [[844, 390], [740, 360], [667, 375], [640, 360], [658, 320], [640, 320], [601, 320], [568, 320], [533, 320], [520, 300], [480, 320], [404, 360], [403, 360], [400, 360], [360, 340], [320, 300], [390, 844], [390, 664], [390, 521], [390, 520], [390, 400], [360, 360], [320, 568], [320, 533], [600, 900]]) {
       await page.evaluate(ratio => {
         document.getElementById('test-ratio')?.remove();
         if (ratio === null) return;
@@ -612,7 +614,10 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
       // 알림이 쓸 수 있는 폭은 크기마다 정해진다. 위쪽 줄 묶음의 폭(화면 − 16)에서 미니맵 쪽(폭 600px 초과)과 기술 버튼 쪽(가로 화면이나
       // 높이 520px 이하에서 188px)을 빼고, 420px까지다. 하한만 보면 나중에 비우는 폭이 늘어도 잡지 못한다(PR #40 리뷰 4).
       const short = width > height || height <= 520;
-      const room = Math.min(420, width - 16 - (width > 600 ? minimap.width + 8 : 0) - (short ? 188 : 0));
+      // 높이 350px 이하에서는 미니맵 옆을 비우더라도 280px은 남긴다. 가로로 긴 맵의 601×320에서는 212px뿐이라 가장 긴 안내가 세 줄로 꺾여 대원에
+      // 걸쳤다(이슈 #65).
+      const beside = width > 600 ? Math.min(minimap.width + 8, height <= 350 ? width - 16 - 188 - 280 : Infinity) : 0;
+      const room = Math.min(420, width - 16 - beside - (short ? 188 : 0));
       expect(Math.abs(await toastRoom(page) - room), `${map} ${width}×${height} 알림 폭 ${room}`).toBeLessThanOrEqual(1);
       // 가로 화면과 높이 520px 이하의 화면에서는 알림이 아무리 넓어져도 기술 버튼 무리의 왼쪽에서 끝난다. 폭 600px 이하에서 알림이 미니맵을
       // 덮을 때도 기술 버튼 쪽은 그대로 비운다. 위의 겹침 확인만으로는 알림이 버튼보다 위에 있을 때 버튼 쪽으로 넘어온 것을 잡지 못한다.
@@ -634,15 +639,17 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
       }
       // 낮은 화면과 가로 화면의 알림은 하나든 셋이 밀렸든 대원 위에서 끝난다. 위쪽 줄과 대원 자리의 사이가 알림 두 줄(36px)보다 좁은 화면은 들어갈 자리가 없어
       // 위의 자리와 높이만 본다. 위쪽 줄이 두 줄로 꺾이는 화면(CI 실행기 글꼴의 533×320, 두 글꼴의 480×320, 폭 404px 이하)과 520×300이다.
+      // 가장 긴 안내(seat)는 폭 600px을 넘는 화면에서 본다. 그보다 좁은 화면의 자리는 이 이슈(#65)가 바꾸지 않았다.
       // 폭 533px을 넘는 가로 화면은 어느 글꼴에서도 자리가 있어야 하므로, 자리가 없다고 말없이 지나가지 않게 그것부터 본다.
       if (width > height || low) {
         if (width > 533) expect(notices.room, `${map} ${width}×${height} 위쪽 줄과 대원의 사이`).toBeGreaterThanOrEqual(36);
-        if (notices.room >= 36) expect(Math.max(notices.twoRows.over, notices.one.over, notices.three.over), `${map} ${width}×${height} 알림이 대원을 덮은 높이`).toBeLessThanOrEqual(0);
+        if (notices.room >= 36) expect(Math.max(notices.twoRows.over, notices.one.over, notices.three.over, width > 600 ? notices.seat.over : 0), `${map} ${width}×${height} 알림이 대원을 덮은 높이`).toBeLessThanOrEqual(0);
       }
       // 비킬지는 화면 폭으로 정한다. 미니맵 폭이 맵 비율(방마다 다름)에 따라 달라, 가로로 긴 맵이면 폭 600px 이하에서 옆 자리가 150px 안팎이다.
       const shifted = await page.locator('#toast').evaluate(toast => parseFloat(getComputedStyle(toast).marginLeft) > 0);
       expect(shifted, `${map} ${width}×${height} 알림이 미니맵 옆으로 비킴`).toBe(width > 600);
-      if (width > 600) expect(apart(minimap, toast), `${map} ${width}×${height} 미니맵과 알림`).toBe(true);
+      // 280px을 남기느라 미니맵 쪽을 덜 비운 화면은 긴 알림이 미니맵의 오른쪽을 잠시 덮는다. 폭은 위에서 보았다.
+      if (width > 600 && beside === minimap.width + 8) expect(apart(minimap, toast), `${map} ${width}×${height} 미니맵과 알림`).toBe(true);
       else expect(await page.evaluate(() => [getComputedStyle(document.getElementById('toast')!).zIndex, getComputedStyle(document.getElementById('minimap')!).zIndex])).toEqual(['1', '0']);
       // 미니맵은 누름을 받지 않는다. 조이스틱 자리(왼쪽 아래)와 겹치는 곳을 누르면 조이스틱이 생긴다. 세로 화면처럼 겹치지 않으면
       // 누를 곳이 없으므로 계산값만 본다.
@@ -812,13 +819,26 @@ test('a landscape phone shows waiting notices in turn and gives each its full ti
     expect(Date.now() - first).toBeGreaterThan(2800);
     await next(['넷']);
     // 한 줄씩 보이다 쓰러지면 남은 줄이 셋까지 함께 보이고, 함께 3.5초 뒤에 끝난다. 끝나는 때를 차례로 정해 두었을 때는 마지막 줄이 10초 넘게 남았다.
+    // 쓰러진 때부터 잰다. 세 줄이 보인 뒤부터 재면, 쓰러질 때 다시 맞추지 않아 세 줄이 3.5초 늦게 펼쳐져도 통과했다(이슈 #67).
     down = true;
-    await next(['다섯', '여섯', '일곱']);
     const fallen = Date.now();
+    await next(['다섯', '여섯', '일곱']);
     await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
     expect(Date.now() - fallen).toBeLessThan(5000);
+    // 쓰러져 있는 동안 쌓인 셋은 착지하면 하나씩 차례로 보인다. 착지할 때 다시 맞추지 않으면 가려진 두 줄의 시간도 함께 흘러, 첫 줄이 끝난 뒤
+    // 잠깐만 보이고 함께 사라진다(이슈 #67).
+    waiting.push('쌓임 하나', '쌓임 둘', '쌓임 셋');
+    await next(['쌓임 하나', '쌓임 둘', '쌓임 셋']);
     down = false;
     await expect(page.locator('body')).toHaveClass(/skills-on/);
+    await next(['쌓임 하나']);
+    await next(['쌓임 둘']);
+    const landed = Date.now();
+    await next(['쌓임 셋']);
+    expect(Date.now() - landed).toBeGreaterThan(1500);
+    const third = Date.now();
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
+    expect(Date.now() - third).toBeGreaterThan(1500);
     // 문턱(높이 520px)보다 1px 높은 화면은 함께 온 둘을 쌓아 보이고 함께 끝낸다. 스타일과 스크립트의 문턱이 어긋나면 여기나 아래가 깨진다.
     await page.setViewportSize({ width: 390, height: 521 });
     waiting.push('위', '아래');
@@ -835,6 +855,103 @@ test('a landscape phone shows waiting notices in turn and gives each its full ti
     const turned = Date.now();
     await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
     expect(Date.now() - turned).toBeGreaterThan(1500);
+  } finally { await context.close(); }
+});
+
+test('turning the phone while the connection is silent still shows stacked notices in turn, and waiting ones together', async ({ browser }) => {
+  // 이슈 #65: 스냅샷이 오지 않는 동안(연결이 끊김) 화면을 돌리면 updateUi가 아니라 미디어 조건의 change가 알림 방식을 맞춘다. 예전에는 창의
+  // resize로 들었는데, WebKit과 Firefox는 그 안에서 matches가 아직 돌리기 전 값이라 바로잡히지 않았다. Chromium은 새 값이라 예전 코드로도
+  // 통과하므로, 두 엔진의 차례를 흉내 낸다. 세 엔진에서 실제로 잰 것은 docs/verification.md에 있다.
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    // resize 안에서 읽은 matches는 돌리기 전 값이고, change가 올 때 새 값이 된다.
+    await page.addInitScript(() => {
+      const read = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches')!.get!;
+      const query = matchMedia('(max-height:520px)');
+      let old = read.call(query) as boolean, resizing = false;
+      window.addEventListener('resize', () => { resizing = true; }, { capture: true });
+      query.addEventListener('change', () => { resizing = false; old = read.call(query); });
+      Object.defineProperty(MediaQueryList.prototype, 'matches', { get(this: MediaQueryList) { return resizing && this.media === query.media ? old : read.call(this); } });
+    });
+    const wire = await relay(page);
+    await page.goto(quietRoom);
+    await page.locator('#create').tap();
+    await page.waitForFunction(() => document.fullscreenElement !== null);
+    await page.evaluate(() => document.exitFullscreen());
+    await deployAtCamp(page, true);
+    await expect(page.locator('body')).toHaveClass(/skills-on/, { timeout: 15000 });
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 10000 });
+    const shown = () => page.locator('#toast').evaluate(toast => toast.hidden ? [] : [...toast.children].filter(line => getComputedStyle(line).display !== 'none').map(line => line.textContent));
+    const next = (lines: string[]) => expect.poll(shown, { timeout: 6000, intervals: [50] }).toEqual(lines);
+    let id = 4_000_000;
+    // 안내 셋을 넣고, 그 스냅샷 뒤로는 화면에 넘기지 않고 붙잡아 둔다. 알림 방식을 맞출 스냅샷이 오지 않는다.
+    const pushThenSilence = (texts: string[]) => {
+      wire.change = data => {
+        if (texts.length === 0) return data;
+        queueMicrotask(() => { wire.holding = true; });
+        return { ...data, notices: [...data.notices, ...texts.splice(0).map(text => ({ id: id++, at: data.now, text }))] };
+      };
+    };
+    // 세로 → 가로: 셋이 쌓여 있다가 하나씩 차례로 보인다.
+    pushThenSilence(['하나', '둘', '셋']);
+    await next(['하나', '둘', '셋']);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await next(['하나']);
+    await next(['둘']);
+    const second = Date.now();
+    await next(['셋']);
+    expect(Date.now() - second, '둘째 줄이 보인 시간').toBeGreaterThan(1500);
+    const third = Date.now();
+    await next([]);
+    expect(Date.now() - third, '셋째 줄이 보인 시간').toBeGreaterThan(1500);
+    // 가로 → 세로: 하나씩 기다리던 셋이 함께 보이고, 돌린 때부터 3.5초쯤에 모두 끝난다.
+    wire.release();
+    await next([]);
+    pushThenSilence(['넷', '다섯', '여섯']);
+    await next(['넷']);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const turned = Date.now();
+    await next(['넷', '다섯', '여섯']);
+    await next([]);
+    expect(Date.now() - turned, '기다리던 줄이 남은 시간').toBeLessThan(5000);
+  } finally { await context.close(); }
+});
+
+test('leaving a room drops its notices so the next room shows only its own', async ({ browser }) => {
+  // 이슈 #66: 알림은 로비에서 작전 화면과 함께 숨을 뿐이라, 곧 다른 방에 들어가면 지난 방의 알림이 그 방의 일처럼 보였다.
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  try {
+    const wire = await relay(page);
+    await page.goto(quietRoom);
+    await page.locator('#create').tap();
+    await deployAtCamp(page, true);
+    await expect(page.locator('body')).toHaveClass(/skills-on/, { timeout: 15000 });
+    // 밀려 있는 줄까지 넷을 넣는다.
+    let id = 5_000_000;
+    const old = ['지난 가', '지난 나', '지난 다', '지난 라'], texts = [...old];
+    wire.change = data => ({ ...data, notices: [...data.notices, ...texts.splice(0).map(text => ({ id: id++, at: data.now, text }))] });
+    await expect.poll(() => page.locator('#toast').textContent()).toContain('지난 라');
+    // 화면이 그린 알림을 바뀔 때마다 적어, 저절로 사라지기 전에 한 번이라도 다시 보였는지 본다.
+    await page.locator('#touch-menu').tap();
+    await page.locator('#leave').tap();
+    await expect(page.locator('#lobby')).toBeVisible();
+    // 나간 순간 줄이 비었는지 한 번만 읽는다. 느린 기계에서 새 방에 들어가는 데 3.5초를 넘기면, 비우지 않아도 저절로 사라져 아래의 확인을 지난다.
+    expect(await page.locator('#toast div').allTextContents(), '나간 뒤에 남은 알림').toEqual([]);
+    const left = Date.now();
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { seenNotices: string[] }).seenNotices = seen;
+      const look = () => { for (const line of document.querySelectorAll('#toast:not([hidden]) div')) if (line.getClientRects().length > 0) seen.push(line.textContent!); requestAnimationFrame(look); };
+      look();
+    });
+    await page.locator('#create').tap();
+    // 새 방의 합류 안내가 보인다. 그때까지, 그리고 그때 지난 방의 글은 한 번도 보이지 않는다.
+    await expect.poll(() => page.locator('#toast').textContent(), { intervals: [50] }).toContain('합류');
+    const entered = Date.now() - left;
+    const seen = await page.evaluate(() => [...new Set((window as unknown as { seenNotices: string[] }).seenNotices)]);
+    expect(seen.filter(text => old.includes(text)), `나간 지 ${entered}ms 뒤의 새 방`).toEqual([]);
   } finally { await context.close(); }
 });
 
