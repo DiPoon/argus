@@ -402,6 +402,27 @@ const toastLines = (page: Page) => page.evaluate(() => {
   return texts;
 });
 
+// 알림이 화면 가운데의 대원과 이름표(위로 45px, 아래로 22px, 양옆 22px)를 덮는지 본다(이슈 #43). 카메라는 대원을 늘 화면 가운데에 둔다.
+// 알림 하나와 셋이 밀린 때를 잠시 넣어, 알림의 아래 끝이 대원 자리의 위 끝을 얼마나 넘는지(over, 0 이하면 닿지 않음) 잰다. 옆으로 비켜난 것은
+// 치지 않는다. 비키는 폭은 맵 비율에 달려 있다. 긴 안내가 몇 줄로 꺾이는지는 글꼴에 달려 있어, 줄을 직접 나눈 짧은 알림(twoRows, 가장 좁은 화면에서도
+// 두 줄)도 둔다. 위쪽 줄과의 사이(gap)와 상자의 높이, 위쪽 줄과 대원 자리의 사이(room)도 함께 돌려준다.
+const noticesOnPlayer = (page: Page) => page.evaluate(() => {
+  const toast = document.getElementById('toast')!;
+  const saved = [toast.hidden, toast.innerHTML] as const;
+  const row = document.querySelector('.top-row')!.getBoundingClientRect();
+  const playerTop = innerHeight / 2 - 45;
+  const longest = ['작전 시작 · 보급 상자에서 마나를 채우고 시설 3곳을 파괴하세요', '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.', '아직 보지 못한 곳에는 투입할 수 없습니다.'];
+  const at = (lines: string[]) => {
+    toast.hidden = false;
+    toast.innerHTML = lines.map(line => `<div>${line}</div>`).join('');
+    const box = toast.getBoundingClientRect();
+    return { gap: box.top - row.bottom, height: box.height, lineHeight: getComputedStyle(toast).lineHeight, over: box.bottom - playerTop };
+  };
+  const shown = { twoRows: at(['앞줄<br>뒷줄']), one: at(longest.slice(0, 1)), three: at(longest) };
+  toast.hidden = saved[0]; toast.innerHTML = saved[1];
+  return { ...shown, room: playerTop - row.bottom };
+});
+
 // 화면의 상자들이다. 숨은 요소는 크기가 0이라 빼고 본다.
 const boxes = (page: Page, selectors: string[]) => page.evaluate(selectors => selectors.flatMap(selector =>
   [...document.querySelectorAll<HTMLElement>(selector)].filter(element => element.getClientRects().length > 0).map(element => {
@@ -559,7 +580,7 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
     const ratios: [string, number | undefined][] = [['40×30칸', undefined], ['50×52칸', 50 / 52], ['70×38칸', 70 / 38]];
     // 가로 화면(넓은 것부터 높이 320px까지)과 세로 화면이다. 크기를 바꾸자마자 잰다. 자리와 크기는 CSS가 정하므로 프레임을 기다리지 않는다.
     // 짧은 화면(가로세로가 같거나 세로가 조금 긴 분할 화면·작은 창 360×360·390×400, 폭 400px 미만의 가로 화면 360×340·320×300)과
-    // 세로 태블릿(600×900)도 본다(PR #40 리뷰 1·3·5). 문턱 양옆(폭 403·404px, 높이 520·521px)도 둔다. 없으면 문턱을 몇 px 옮겨도
+    // 세로 태블릿(600×900)도 본다(PR #40 리뷰 1·3·5). 문턱 양옆(높이 520·521px)도 둔다. 없으면 문턱을 몇 px 옮겨도
     // 통과했다(PR #40 재리뷰).
     for (const [map, ratio] of ratios) for (const [width, height] of [[844, 390], [740, 360], [667, 375], [640, 360], [658, 320], [568, 320], [533, 320], [520, 300], [480, 320], [404, 360], [403, 360], [400, 360], [360, 340], [320, 300], [390, 844], [390, 664], [390, 521], [390, 520], [390, 400], [360, 360], [320, 568], [320, 533], [600, 900]]) {
       await page.evaluate(ratio => {
@@ -597,9 +618,26 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
       // 예전에는 폭 521px 이상만 비워 폭 520px 이하의 가로 화면에서(이슈 #27), 방향으로만 가려 짧은 세로 화면(360×360·390×400)에서(PR #40
       // 리뷰 1) 알림이 기술 버튼의 위쪽을 덮었다.
       if (short) expect(await toastReach(page), `${map} ${width}×${height} 알림의 오른쪽 끝`).toBeLessThanOrEqual(Math.min(...skills.map(skill => skill.left)) + .5);
-      // 그렇게 남는 폭이 200px에 못 미치는 화면(폭 403px 이하)은 가장 앞 알림 한 줄만 보인다(뒤의 줄은 차례로 보인다, 아래 검사). 셋이 좁은
-      // 기둥으로 꺾이면 320×300에서 화면 아래를 넘었다(PR #40 리뷰 3). 그 밖에는 셋을 모두 보인다.
-      expect(await toastLines(page), `${map} ${width}×${height} 보이는 알림 줄`).toEqual(short && width <= 403 ? ['첫째'] : ['첫째', '둘째', '셋째']);
+      // 높이 520px 이하의 화면은 가장 앞 알림 한 줄만 보인다(뒤의 줄은 차례로 보인다, 아래 검사). 셋이 쌓이면 대원을 덮고(이슈 #43), 좁은
+      // 화면에서는 기둥으로 꺾여 화면 아래를 넘었다(PR #40 리뷰 3). 그 밖에는 셋을 모두 보인다.
+      const low = height <= 520;
+      expect(await toastLines(page), `${map} ${width}×${height} 보이는 알림 줄`).toEqual(low ? ['첫째'] : ['첫째', '둘째', '셋째']);
+      const notices = await noticesOnPlayer(page);
+      if (low) {
+        // 위쪽 줄과의 사이 2px, 두 줄이 34px이다. 글꼴이 달라도 같다. 정한 줄 높이를 따로 보는 것은, 기본 검사 글꼴이 정하지 않아도 마침 14px이라서다.
+        expect(notices.twoRows.lineHeight, `${map} ${width}×${height} 알림의 줄 높이`).toBe('14px');
+        expect(Math.abs(notices.twoRows.gap - 2), `${map} ${width}×${height} 위쪽 줄과 알림의 사이`).toBeLessThan(.5);
+        expect(Math.abs(notices.twoRows.height - 34), `${map} ${width}×${height} 두 줄 알림의 높이`).toBeLessThan(.5);
+      } else {
+        expect(Math.abs(notices.twoRows.gap - 6), `${map} ${width}×${height} 위쪽 줄과 알림의 사이`).toBeLessThan(.5);
+      }
+      // 낮은 화면과 가로 화면의 알림은 하나든 셋이 밀렸든 대원 위에서 끝난다. 위쪽 줄과 대원 자리의 사이가 알림 두 줄(36px)보다 좁은 화면은 들어갈 자리가 없어
+      // 위의 자리와 높이만 본다. 위쪽 줄이 두 줄로 꺾이는 화면(CI 실행기 글꼴의 533×320, 두 글꼴의 480×320, 폭 404px 이하)과 520×300이다.
+      // 폭 533px을 넘는 가로 화면은 어느 글꼴에서도 자리가 있어야 하므로, 자리가 없다고 말없이 지나가지 않게 그것부터 본다.
+      if (width > height || low) {
+        if (width > 533) expect(notices.room, `${map} ${width}×${height} 위쪽 줄과 대원의 사이`).toBeGreaterThanOrEqual(36);
+        if (notices.room >= 36) expect(Math.max(notices.twoRows.over, notices.one.over, notices.three.over), `${map} ${width}×${height} 알림이 대원을 덮은 높이`).toBeLessThanOrEqual(0);
+      }
       // 비킬지는 화면 폭으로 정한다. 미니맵 폭이 맵 비율(방마다 다름)에 따라 달라, 가로로 긴 맵이면 폭 600px 이하에서 옆 자리가 150px 안팎이다.
       const shifted = await page.locator('#toast').evaluate(toast => parseFloat(getComputedStyle(toast).marginLeft) > 0);
       expect(shifted, `${map} ${width}×${height} 알림이 미니맵 옆으로 비킴`).toBe(width > 600);
@@ -688,7 +726,7 @@ test('on a phone the minimap sits at the left under the top row, keeps clear of 
 });
 
 test('a narrow phone shows notices that came together one after another, each for its own time', async ({ browser }) => {
-  // 폭 403px 이하에서 기술 버튼 쪽을 비우는 화면은 알림을 한 줄씩 보인다. 같은 스냅샷에 온 안내 둘 가운데 앞의 것이 먼저 보이고, 그것이
+  // 높이 520px 이하의 화면은 기술 버튼이 보이는 동안 알림을 한 줄씩 보인다. 같은 스냅샷에 온 안내 둘 가운데 앞의 것이 먼저 보이고, 그것이
   // 끝난 뒤 뒤의 것이 3.5초 동안 보인다. 예전에는 가장 새 줄만 보여 앞의 안내가 한 번도 보이지 않고 함께 끝났다(PR #40 재리뷰 가).
   const context = await browser.newContext({ viewport: { width: 400, height: 360 }, hasTouch: true, isMobile: true });
   const page = await context.newPage();
@@ -734,6 +772,68 @@ test('a narrow phone shows notices that came together one after another, each fo
     const copied = Date.now();
     await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
     expect(Date.now() - copied).toBeGreaterThan(2800);
+  } finally { await context.close(); }
+});
+
+test('a landscape phone shows waiting notices in turn and gives each its full time when the screen changes', async ({ browser }) => {
+  // 이슈 #43: 가로로 든 휴대폰도 알림을 한 줄씩 보인다. 줄의 시간은 보이는 동안에만 준다.
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  try {
+    const wire = await relay(page);
+    await page.goto(quietRoom);
+    await page.locator('#create').tap();
+    await page.waitForFunction(() => document.fullscreenElement !== null);
+    await page.evaluate(() => document.exitFullscreen());
+    await deployAtCamp(page, true);
+    await expect(page.locator('body')).toHaveClass(/skills-on/, { timeout: 15000 });
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 10000 });
+    let id = 3_000_000, down = false;
+    const waiting: string[] = [];
+    wire.change = data => ({
+      ...data,
+      notices: [...data.notices, ...waiting.splice(0).map(text => ({ id: id++, at: data.now, text }))],
+      players: down ? data.players.map(player => player.id === data.you ? { ...player, state: 'waiting' as const } : player) : data.players,
+    });
+    const shown = () => page.locator('#toast').evaluate(toast => toast.hidden ? [] : [...toast.children].filter(line => getComputedStyle(line).display !== 'none').map(line => line.textContent));
+    const next = (lines: string[]) => expect.poll(shown, { timeout: 6000, intervals: [50] }).toEqual(lines);
+    // 함께 온 것은 차례로 보인다. 여섯까지 기다리고, 넘치면 보이던 줄('하나')이 아니라 그다음 줄('둘')이 빠진다. 세 줄까지만 두었을 때는 '하나'가
+    // 곧바로 사라졌다.
+    // 알림 없이 1.5초를 둔 뒤에 넣는다. 비어 있던 시간을 새 줄이 이미 보인 시간으로 치면 '하나'가 그만큼 일찍 끝난다.
+    await page.waitForTimeout(1500);
+    waiting.push('하나', '둘', '셋');
+    await next(['하나']);
+    const first = Date.now();
+    waiting.push('넷', '다섯', '여섯', '일곱');
+    await expect.poll(() => page.locator('#toast div').count()).toBe(6);
+    expect(await shown()).toEqual(['하나']);
+    await next(['셋']);
+    expect(Date.now() - first).toBeGreaterThan(2800);
+    await next(['넷']);
+    // 한 줄씩 보이다 쓰러지면 남은 줄이 셋까지 함께 보이고, 함께 3.5초 뒤에 끝난다. 끝나는 때를 차례로 정해 두었을 때는 마지막 줄이 10초 넘게 남았다.
+    down = true;
+    await next(['다섯', '여섯', '일곱']);
+    const fallen = Date.now();
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
+    expect(Date.now() - fallen).toBeLessThan(5000);
+    down = false;
+    await expect(page.locator('body')).toHaveClass(/skills-on/);
+    // 문턱(높이 520px)보다 1px 높은 화면은 함께 온 둘을 쌓아 보이고 함께 끝낸다. 스타일과 스크립트의 문턱이 어긋나면 여기나 아래가 깨진다.
+    await page.setViewportSize({ width: 390, height: 521 });
+    waiting.push('위', '아래');
+    await next(['위', '아래']);
+    const stacked = Date.now();
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
+    expect(Date.now() - stacked).toBeLessThan(5000);
+    // 쌓아 보던 두 줄은 화면이 문턱까지 낮아지면 한 줄씩 보인다. 가려진 줄도 남은 시간만큼 마저 보인다.
+    waiting.push('앞', '뒤');
+    await next(['앞', '뒤']);
+    await page.setViewportSize({ width: 390, height: 520 });
+    await next(['앞']);
+    await next(['뒤']);
+    const turned = Date.now();
+    await expect(page.locator('#toast')).toBeHidden({ timeout: 6000 });
+    expect(Date.now() - turned).toBeGreaterThan(1500);
   } finally { await context.close(); }
 });
 

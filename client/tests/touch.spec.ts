@@ -338,17 +338,20 @@ test('the top row, notices and deploy buttons stay on screen and apart on short 
   const showNotice = async (name: string) => {
     await menu.tap();
     await page.getByRole('button', { name: /초대 링크 복사/ }).tap();
-    await expect(page.locator('#toast div').filter({ hasText: '초대 링크' }), name).toHaveText(copiedNotices.device);
+    // 낮은 화면은 알림을 한 줄씩 보인다(이슈 #43). 앞의 안내가 끝나 복사 알림이 보이는 첫 줄이 된 뒤에 잰다. toHaveText는 가려진 줄도 통과시킨다.
+    await expect(page.locator('#toast div').first(), name).toHaveText(copiedNotices.device, { timeout: 12000 });
     const widths = await page.evaluate(texts => texts.map(text => {
       const line = document.querySelector('#toast div')!;
       const probe = line.cloneNode(false) as HTMLElement;
-      probe.style.cssText += ';position:absolute;visibility:hidden;white-space:nowrap;width:auto;max-width:none';
+      // 한 줄씩 보이는 화면은 첫 줄 말고는 숨기므로(display:none) 재는 상자는 직접 보이게 한다. 숨은 채 재면 폭이 모두 0이라 늘 통과한다.
+      probe.style.cssText += ';display:block;position:absolute;visibility:hidden;white-space:nowrap;width:auto;max-width:none';
       probe.textContent = text;
       line.parentElement!.append(probe);
       const width = probe.getBoundingClientRect().width;
       probe.remove();
       return width;
     }), [copiedNotices.device, copiedNotices.network, copiedNotices.anywhere, squadCopiedNotices.anywhere]);
+    expect(widths[0], `${name}: 잰 폭`).toBeGreaterThan(0);
     expect(widths[1], `${name}: 같은 망 알림의 폭`).toBeLessThanOrEqual(widths[0]);
     expect(widths[2], `${name}: 어디서나 알림의 폭`).toBeLessThanOrEqual(widths[0]);
     // 분대의 작전에서 복사한 분대 링크의 알림이다(이슈 #46). 이 기기·같은 망 문구는 위와 같다.
