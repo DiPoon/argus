@@ -937,6 +937,8 @@ test('leaving a room drops its notices so the next room shows only its own', asy
     await page.locator('#touch-menu').tap();
     await page.locator('#leave').tap();
     await expect(page.locator('#lobby')).toBeVisible();
+    // 나간 순간 줄이 비었는지 한 번만 읽는다. 느린 기계에서 새 방에 들어가는 데 3.5초를 넘기면, 비우지 않아도 저절로 사라져 아래의 확인을 지난다.
+    expect(await page.locator('#toast div').allTextContents(), '나간 뒤에 남은 알림').toEqual([]);
     const left = Date.now();
     await page.evaluate(() => {
       const seen: string[] = [];
