@@ -390,11 +390,12 @@ const toastReach = (page: Page) => page.evaluate(() => {
   return right;
 });
 
-// 알림 세 줄을 잠시 넣어 보이는 줄을 고른다. 알림은 최대 세 줄이다. 한 줄만 보이는 화면에서는 보이는 줄 위에 줄 사이 여백이 없는지도 본다.
+// 알림 네 줄을 잠시 넣어 보이는 줄을 고른다. 쌓아 보이는 것은 셋까지다. 낮은 화면에서 여섯까지 기다리던 줄이, 화면이 높아져 스크립트가 줄이기 전에
+// 모두 펼쳐지면 320×568에서 기술 버튼에 닿았다(PR #63의 CI). 한 줄만 보이는 화면에서는 보이는 줄 위에 줄 사이 여백이 없는지도 본다.
 const toastLines = (page: Page) => page.evaluate(() => {
   const toast = document.getElementById('toast')!;
   const saved = toast.innerHTML;
-  toast.innerHTML = '<div>첫째</div><div>둘째</div><div>셋째</div>';
+  toast.innerHTML = '<div>첫째</div><div>둘째</div><div>셋째</div><div>넷째</div>';
   const shown = [...toast.children].filter(line => getComputedStyle(line).display !== 'none');
   const texts = shown.map(line => line.textContent);
   if (shown.length === 1 && getComputedStyle(shown[0]).marginTop !== '0px') texts.push(`위쪽 여백 ${getComputedStyle(shown[0]).marginTop}`);

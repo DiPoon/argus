@@ -1506,6 +1506,9 @@ body.touch .deploy-actions button { padding:10px 12px; white-space:nowrap }
    알림은 위쪽 줄 묶음(flex)의 항목이라 position:static 그대로도 z-index가 듣는다. relative로 바꾸면 PC용 top·left가 살아나 알림이 밀린다.
    폭은 PC처럼 글자만큼(max-content)으로 굳히지 않는다(auto). 그러면 양옆 여백(아래의 미니맵·기술 버튼 자리)을 뺀 자리 안에서 저절로 꺾인다. */
 body.touch .toast { position:static; z-index:1; transform:none; width:auto; max-width:min(420px,100%); padding:8px 14px }
+/* 쌓아 보이는 것은 셋까지다. 한 줄씩 보이는 낮은 화면에서는 여섯까지 기다리므로(main.ts의 renderToast), 화면이 높아진 순간 스크립트가 줄이기 전에
+   여섯이 펼쳐지지 않게 여기서도 막는다. 320×568에서는 여섯이면 기술 버튼에 닿는다. */
+body.touch .toast div:nth-child(n+4) { display:none }
 /* 터치 화면의 미니맵은 메뉴 버튼 줄 아래 왼쪽에 둔다. 위쪽 줄(.top-row) 안에 있어 줄이 꺾여 높아져도 그 아래 끝에 바로 붙는다.
    크기는 화면 높이의 30%·폭의 42% 안이다. 누름을 받지 않아, 조이스틱 자리와 겹친 부분(가로 화면에서는 미니맵의 대부분)을 누르면
    조이스틱이 생긴다. 위쪽 줄 묶음(z-index 25) 안이라 서랍과 조이스틱보다 위에 그려진다. 그래서 서랍을 연 동안에는 숨기고(World가 정한다),
