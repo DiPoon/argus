@@ -154,11 +154,13 @@ test('when the files are asked for again and no answer comes, the lobby says so 
 
 // 답 없이 멈춘 요청이다. 처음 연 화면의 요청은 풀어 줄 때까지 답하지 않고, 그 뒤의 요청(다시 받기, 새로 고친 화면)은 back이 참이면 받는다.
 async function stalled(page: Page, me: Awaited<ReturnType<typeof observe>>) {
-  let free = () => { };
-  const wire = { back: false, free: () => free() };
+  let free = () => { }, broken = false;
+  // cut은 멈춘 요청과 그 뒤의 요청을 실패시킨다(back을 참으로 하기 전까지).
+  const wire = { back: false, free: () => free(), cut: () => { broken = true; free(); } };
   const gate = new Promise<void>(resolve => { free = resolve; });
   await files(page, renderer, async (route, again) => {
-    if (!again && me.loads < 2) await gate; else if (!wire.back) return;
+    if (!again && me.loads < 2) await gate; else if (!wire.back && !broken) return;
+    if (broken && !wire.back) { await route.abort('connectionfailed').catch(() => { /* 떠난 화면의 요청이다. */ }); return; }
     await route.continue().catch(() => { /* 새로 고친 화면이 버린 요청이다. */ });
   });
   return wire;
@@ -204,10 +206,10 @@ test('files that arrive slowly are waited for while the member still has its pla
 });
 
 // 한 번 접속한 대원의 새로 고친 화면에서 그리기 파일이 답 없이 멈춘다. WebKit은 같은 탭에서 받은 파일을 다시 청하지 않으므로, 탭의 저장소를 옮긴 새 탭이다.
-async function reloadedMember(page: Page) {
+async function reloadedMember(page: Page, enter = '#create') {
   const me = await observe(page);
   await page.goto(quietRoom);
-  await page.locator('#create').click();
+  await page.locator(enter).click();
   await playing(page, me);
   const stored = await page.evaluate(() => ({ ...sessionStorage }));
   const fresh = await page.context().newPage();
@@ -215,7 +217,12 @@ async function reloadedMember(page: Page) {
   seen.entered.push(me.entered[0]);
   const wire = await stalled(fresh, seen);
   await page.close();
-  await fresh.addInitScript(values => { for (const [key, value] of Object.entries(values)) sessionStorage.setItem(key, value); }, stored);
+  // 처음 한 번만 넣는다. 새로 고칠 때마다 넣으면 화면이 참가 정보를 잃어도 검사가 통과한다.
+  await fresh.addInitScript(values => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', 'yes');
+    for (const [key, value] of Object.entries(values)) sessionStorage.setItem(key, value);
+  }, stored);
   // WebKit은 그리기 파일을 받을 때까지 load를 알리지 않는다.
   await fresh.goto(quietRoom, { waitUntil: 'commit' });
   await expect(fresh.locator('#toast')).toContainText(waiting, { timeout: 25_000 });
@@ -240,6 +247,53 @@ test('a member who had already connected gets in by refreshing again, as told, o
   await fresh.reload({ waitUntil: 'commit' });
   await playing(fresh, seen);
   expect(seen.loads).toBe(2);
+});
+
+// WebKit은 새로 고치기 시작하면 가져오던 파일을 끊고 실패로 알려, 새 화면의 답을 기다리는 동안 옛 화면이 로비로 간다(iOS의 Safari에는 beforeunload가 없어
+// 떠나는 중인지도 알 수 없다). 다른 엔진은 그러지 않으므로 새 화면의 답을 붙잡아 두고 파일을 직접 끊는다.
+for (const [name, enter] of [['an operation', '#create'], ['the training', '#lobby-tutorial']] as const) {
+  test(`${name} that fell back to the lobby while the page was being refreshed is opened by the new page`, async ({ page }) => {
+    const { fresh, seen, wire } = await reloadedMember(page, enter);
+    let answer = () => { };
+    const held = new Promise<void>(resolve => { answer = resolve; });
+    await fresh.route(url => url.pathname === '/', async route => { await held; await route.continue(); });
+    // Chromium은 넘어가는 중인 화면을 읽지 못하므로, 떠나는 화면이 로비로 간 것을 스스로 알리게 한다.
+    const left = fresh.waitForEvent('console', message => message.text() === 'back in the lobby');
+    await fresh.evaluate(() => {
+      const operation = document.querySelector('#operation') as HTMLElement;
+      new MutationObserver(() => { if (operation.hidden) console.log('back in the lobby'); }).observe(operation, { attributes: true });
+      setTimeout(() => location.reload(), 0);
+    });
+    await expect.poll(() => seen.loads).toBe(2);
+    wire.cut();
+    // 떠나는 화면이 로비로 갔다. 이때 참가 정보를 치운다.
+    await left;
+    wire.back = true;
+    answer();
+    await playing(fresh, seen);
+    await expect(fresh.locator('body')).toHaveClass(enter === '#create' ? /^(?!.*tutorial)/ : /tutorial/);
+  });
+}
+
+test('after the notice, refreshing goes back to the training, but not once a new squad was chosen', async ({ page }) => {
+  const { fresh, seen, wire } = await reloadedMember(page, '#lobby-tutorial');
+  wire.cut();
+  await expect(fresh.locator('#lobby-error')).toHaveText(offline);
+  const other = await fresh.context().newPage();
+  const stored = await fresh.evaluate(() => ({ ...sessionStorage }));
+  wire.back = true;
+  await fresh.reload({ waitUntil: 'commit' });
+  await playing(fresh, seen);
+  await expect(fresh.locator('body')).toHaveClass(/tutorial/);
+  // 같은 저장소의 탭이 로비에서 분대를 바꾼 뒤에는 새로 고쳐도 로비다. 분대 링크를 연 것과 같다.
+  await other.route('**/ws', route => route.abort());
+  await other.goto(quietRoom);
+  await other.evaluate(values => { for (const [key, value] of Object.entries(values)) sessionStorage.setItem(key, value); }, stored);
+  await other.evaluate(() => { location.hash = '#squad=' + 'A'.repeat(22); });
+  await expect.poll(() => other.evaluate(() => sessionStorage.getItem('argus-failed'))).toBeNull();
+  await other.reload();
+  await expect(other.locator('#lobby')).toBeVisible();
+  await expect(other.locator('#operation')).toBeHidden();
 });
 
 test('refreshing a stalled first entry by hand does not count as having connected, so the lobby notice comes as soon', async ({ page }) => {

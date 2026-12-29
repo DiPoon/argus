@@ -898,6 +898,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     // 들어갔다. 방금 나온 방의 대원으로 돌아갈 일은 이제 없다(돌아갔거나 다른 방이다). 훈련은 잠깐 들렀다 오는 방이라 남긴다. 지웠을 때는
     // 훈련에 다녀온 사람이 새 대원이 되어, 넷이던 작전이면 "가득 참"이었다(PR #48 16차 리뷰 2). 쓸 수 있는 시간은 leftEntry가 막는다.
     if (!tutorial) removeTab(leftKey);
+    removeTab(failedKey);
+    enteredAt = performance.now();
     // 훈련을 시작하면 마친 것으로 적는다. 중간에 나가거나 창을 닫아도 다음 방문은 로비다(로비의 훈련 버튼으로 다시 할 수 있다).
     // 이 탭이 있던 방으로 돌아갔으면 그 방이 훈련 방인지 이 탭의 기록대로 둔다.
     if (tutorial) { tutorialRoom = guest.room; markTutorialDone(); writeTab(tutorialRoomKey, guest.room); }
@@ -1069,17 +1071,30 @@ async function refetchGraphics() {
 const reopenedKey = 'argus-reopened';
 let reopened = readTab(reopenedKey);
 removeTab(reopenedKey);
-// 떠나는 화면이면 준비의 실패를 처리하지 않고 기다린다. WebKit은 새로 고치기 시작하면 가져오던 파일을 끊고 실패로 알린다. 떠나는 화면이 그 실패로 로비에
-// 가며 참가 정보를 치워, 멈춘 화면을 새로 고친 사람이 있던 방이 아니라 로비에 섰다. pagehide는 새 화면의 답이 온 뒤라 늦고, 그 실패보다 앞선 것은
-// beforeunload뿐이다(2026-12-29 Playwright의 세 엔진으로 잼). 새로 고침을 멈췄거나 뒤로 가기로 돌아와 화면이 남았으면 그 뒤에 처리한다.
-const pageLeaveMilliseconds = 20_000;
-let pageLeaving: Promise<void> | undefined;
-window.addEventListener('beforeunload', () => {
-  const stays = pageLeaving = new Promise<void>(resolve => {
-    window.setTimeout(resolve, pageLeaveMilliseconds);
-    window.addEventListener('pageshow', () => resolve(), { once: true });
-  }).then(() => { if (pageLeaving === stays) pageLeaving = undefined; });
-});
+// 그리기 파일을 받지 못해 로비로 보낸 대원과 그 방의 표시다. 그 뒤에 새로 고치면 로비가 아니라 그 방으로 돌아간다(안내가 새로 고치라고 한다). 남기지 않았을 때는
+// 훈련하던 사람이 훈련을 잃었다. WebKit은 새로 고치기 시작하면 가져오던 파일을 끊고 실패로 알려, 새 화면이 뜨기 전에 떠나는 화면이 이 길로 로비에 간다.
+// 떠나는 중인지를 알아내 막지는 않는다. pagehide는 새 화면의 답이 온 뒤라 늦고, iOS의 Safari에는 beforeunload가 없다(MDN 호환표, webkit.org/b/219102).
+const failedKey = 'argus-failed';
+// 서버가 그 자리를 갖고 있을 때까지만 쓴다. 접속해 본 대원은 이 화면이 열리기 전에 끊겼고, 접속한 적이 없으면 참가한 때(enteredAt)부터 15초다.
+const firstConnectMilliseconds = 15_000;
+let enteredAt = 0;
+function rememberFailed(entered: Guest) {
+  const connected = readTab(connectedKey) === memberKey(entered);
+  const until = performance.timeOrigin + (connected ? leftUsableMilliseconds : enteredAt + firstConnectMilliseconds);
+  return JSON.stringify({ guest: entered, tutorial: tutorialRoom === entered.room, squadRoom, until });
+}
+// 시작할 때 한 번, 다른 복구 정보를 읽기 전에 부른다. 있던 방의 복구 정보를 그대로 되살리므로 그 뒤는 새로 고친 탭과 같다.
+function restoreFailed() {
+  const text = readTab(failedKey);
+  removeTab(failedKey);
+  if (text === null || savedGuest()) return;
+  const failed = JSON.parse(text) as { guest: Guest; tutorial: boolean; squadRoom?: { room: string; squad: string }; until: number };
+  if (Date.now() >= failed.until) return;
+  writeTab(guestKey, JSON.stringify(failed.guest));
+  if (failed.tutorial) writeTab(tutorialRoomKey, failed.guest.room);
+  if (failed.squadRoom) writeTab(squadRoomKey, JSON.stringify(failed.squadRoom));
+  if (leftGuest()?.room === failed.guest.room) removeTab(leftKey);
+}
 // 준비를 기다리는 한도다. 답 없이 멈춘 요청은 오류도 나지 않아, 한도가 없으면 빈 작전 화면에 말없이 남았다. 서버가 한 번도 접속하지 않은 대원의 자리를
 // 비우는 15초(Rules.FirstConnectSeconds)보다 조금 길게 둔다. 짧으면 느린 망에서 아직 들어갈 수 있는 사람을 내보내고, 안내를 보고 곧바로 다시 누른
 // 사람이 같은 대원을 돌려받았다가 접속하는 사이에 잃는다(돌려줘도 그 15초는 새로 재지 않는다).
@@ -1136,7 +1151,6 @@ async function showOperation(entered: Guest | undefined, returning: boolean) {
     // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
     // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
     const made = await awaitGraphics(entered, returning);
-    if (!(made instanceof World)) while (pageLeaving) await pageLeaving;
     if (guest !== entered) return;
     if (!(made instanceof World)) {
       // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.
@@ -1148,7 +1162,9 @@ async function showOperation(entered: Guest | undefined, returning: boolean) {
       if (kept && reopened === null) { location.reload(); return; }
       removeTab(reopenedKey);
       reopened = null;
+      const failed = entered && made !== 'device' ? rememberFailed(entered) : undefined;
       leaveKeepingMember();
+      if (failed !== undefined) writeTab(failedKey, failed);
       showLobbyError(made === 'device' ? '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'
         : made === 'stuck' && !kept ? '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.'
         : '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 계속되면 페이지를 새로 고쳐 주세요.');
@@ -1428,7 +1444,6 @@ function leave() {
   closeReportNote();
   sentNote = undefined;
   removeTab(guestKey);
-  removeTab(connectedKey);
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
   tutorialRoom = undefined; tutorialHurts = undefined; tutorialSupplied = false; tutorialHurtUntil = 0; drillKinds.clear();
   $('tutorial-live').textContent = '';
@@ -1854,6 +1869,7 @@ $('new-squad').addEventListener('click', () => {
   newSquadArmedUntil = 0;
   newSquadMadeUntil = now + squadNoteMilliseconds;
   rememberSquad(newSquadSecret());
+  removeTab(failedKey);
   // 새 분대에는 아직 작전이 없다.
   squadOp = null;
   squadAskFailed = false;
@@ -2300,6 +2316,8 @@ function takeSquadLink(link: { secret?: string; malformed: boolean }) {
   const before = rememberedSquad();
   rememberSquad(link.secret);
   linkedSquad = link.secret;
+  // 분대를 새로 골랐다. 새로 고쳐도 받지 못했던 방으로 데려가지 않는다.
+  removeTab(failedKey);
   return before !== undefined && before !== link.secret;
 }
 // 열려 있는 탭의 주소창에 분대 주소를 붙여 넣으면 페이지를 다시 읽지 않고 # 뒤만 바뀐다(hashchange). 처음 열 때만 읽으면 아무 일도 없고
@@ -2336,6 +2354,7 @@ window.addEventListener('hashchange', () => {
   if (link.secret !== undefined || fromWelcome) void refreshSquad();
 });
 
+restoreFailed();
 const saved = savedGuest();
 const invite = readInvite(location.search);
 const squadInvite = readSquadLink(location.hash);
