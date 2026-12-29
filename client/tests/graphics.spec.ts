@@ -6,6 +6,7 @@ import { quietRoom } from './rooms';
 // 다시 누르면 같은 대원으로 들어간다. Chromium은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억하므로 다시 누르면 화면이 스스로 새로 고친다.
 const offline = '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 계속되면 페이지를 새로 고쳐 주세요.';
 const refresh = '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.';
+const waiting = '그래픽 파일을 아직 받지 못했습니다 · 계속되면 페이지를 새로 고쳐 주세요';
 const device = '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.';
 // 처음에 가져오는 렌더러와, 렌더러를 받은 뒤에야 가져오는 파일이다.
 const renderer = /\/assets\/\w+Renderer-.*\.js/, late = /\/assets\/browserAll-.*\.js/;
@@ -202,30 +203,57 @@ test('files that arrive slowly are waited for while the member still has its pla
   expect([me.loads, me.entered.length]).toEqual([1, 1]);
 });
 
-test('a member who had already connected and refreshed on a slow network is told, but not sent to the lobby', async ({ page }) => {
+// 한 번 접속한 대원의 새로 고친 화면에서 그리기 파일이 답 없이 멈춘다. WebKit은 같은 탭에서 받은 파일을 다시 청하지 않으므로, 탭의 저장소를 옮긴 새 탭이다.
+async function reloadedMember(page: Page) {
   const me = await observe(page);
   await page.goto(quietRoom);
   await page.locator('#create').click();
   await playing(page, me);
-  let free = () => { };
-  const gate = new Promise<void>(resolve => { free = resolve; });
-  // 받아 둔 파일을 쓰지 않게 한다. WebKit은 같은 탭에서 받은 파일을 다시 청하지 않으므로 새 탭처럼 연다.
-  const guest = await page.evaluate(() => sessionStorage.getItem('argus-guest')!);
+  const stored = await page.evaluate(() => ({ ...sessionStorage }));
   const fresh = await page.context().newPage();
   const seen = await observe(fresh);
   seen.entered.push(me.entered[0]);
-  await files(fresh, renderer, async route => { await gate; await route.continue(); });
+  const wire = await stalled(fresh, seen);
   await page.close();
-  await fresh.addInitScript(value => sessionStorage.setItem('argus-guest', value), guest);
+  await fresh.addInitScript(values => { for (const [key, value] of Object.entries(values)) sessionStorage.setItem(key, value); }, stored);
   // WebKit은 그리기 파일을 받을 때까지 load를 알리지 않는다.
   await fresh.goto(quietRoom, { waitUntil: 'commit' });
-  await expect(fresh.locator('#toast')).toContainText('그래픽 파일을 아직 받지 못했습니다 · 인터넷 연결을 확인해 주세요', { timeout: 25_000 });
+  await expect(fresh.locator('#toast')).toContainText(waiting, { timeout: 25_000 });
   await expect(fresh.locator('#operation')).toBeVisible();
-  await fresh.waitForTimeout(2000);
+  return { fresh, seen, wire };
+}
+
+test('a member who had already connected and refreshed on a slow network is told what to do, and gets in when the files arrive', async ({ page }) => {
+  const { fresh, seen, wire } = await reloadedMember(page);
+  // 알림은 사라졌다가 다시 뜬다. 빈 화면에 말없이 두지 않는다.
+  await expect(fresh.locator('#toast')).not.toContainText(waiting);
+  await expect(fresh.locator('#toast')).toContainText(waiting, { timeout: 12_000 });
   await expect(fresh.locator('#operation')).toBeVisible();
-  free();
+  wire.free();
   await playing(fresh, seen);
   expect(seen.loads).toBe(1);
+});
+
+test('a member who had already connected gets in by refreshing again, as told, once the network is back', async ({ page }) => {
+  const { fresh, seen, wire } = await reloadedMember(page);
+  wire.back = true;
+  await fresh.reload({ waitUntil: 'commit' });
+  await playing(fresh, seen);
+  expect(seen.loads).toBe(2);
+});
+
+test('refreshing a stalled first entry by hand does not count as having connected, so the lobby notice comes as soon', async ({ page }) => {
+  const me = await observe(page);
+  await stalled(page, me);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  await page.waitForTimeout(3000);
+  await page.reload({ waitUntil: 'commit' });
+  await expect(page.locator('#operation')).toBeVisible();
+  await expect(page.locator('#lobby-error')).toHaveText(offline, { timeout: 25_000 });
+  await expect(page.locator('#operation')).toBeHidden();
+  expect(me.loads).toBe(2);
 });
 
 test('leaving a stalled operation before the notice and pressing again does not wait for the stalled files either', async ({ page }) => {
