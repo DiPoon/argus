@@ -1141,7 +1141,7 @@ for (const ready of ['in the next room', 'in the lobby'] as const) test(`leaving
   expect(me.errors).toEqual([]);
 });
 
-test('an operation screen that cannot open goes back to the lobby and says so, and the next press opens it', async ({ page }) => {
+test('an operation screen that cannot open goes back to the lobby and says so, and joining that room again is the same member', async ({ page }) => {
   // 들어가기는 작전 화면이 열리기를 기다리지 않으므로, 여는 중의 예외를 여는 쪽이 알린다. 알리지 않으면 움직이지 않는 작전 화면에 갇힌다.
   await page.addInitScript(() => {
     const Plain = window.WebSocket;
@@ -1150,12 +1150,17 @@ test('an operation screen that cannot open goes back to the lobby and says so, a
   });
   const me = observe(page);
   await page.goto(quietRoom);
+  const made = page.waitForResponse(/\/api\/squads\/enter$/);
   await page.locator('#create').click();
+  const entry = await (await made).json() as { room: string; id: string };
   await expect(page.locator('#lobby-error')).toHaveText('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
   await expect(page.locator('#lobby-error')).toBeVisible();
   await expect(page.locator('#operation')).toBeHidden();
-  await page.locator('#create').click();
-  await expect.poll(() => me.player?.state).toBe('waiting');
+  // 그 방에 다시 참가하면 새 대원이 아니라 서버에 있는 그 대원이다.
+  await page.locator('#room-input').fill(entry.room);
+  await page.locator('#join').click();
+  await expect.poll(() => me.player?.id).toBe(entry.id);
+  expect(me.state!.players).toHaveLength(1);
   await expect(page.locator('#operation')).toBeVisible();
 });
 

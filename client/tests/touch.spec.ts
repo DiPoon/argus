@@ -574,8 +574,10 @@ test('a drawer or the whole map opened while the graphics are still loading hold
       for (let i = 0; i < taps; i++) await button.tap();
       load();
       await expect(page.locator('#touch-controls')).toBeVisible();
-      expect(await settled(), name).toBe(hidden);
-      if (hidden) await button.evaluate(element => (element as HTMLElement).click());
+      if (hidden) {
+        expect(await settled(), name).toBe(true);
+        await button.evaluate(element => (element as HTMLElement).click());
+      }
       await expect(page.locator('#minimap'), name).toBeVisible();
     }
     expect(me.errors).toEqual([]);

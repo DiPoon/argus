@@ -1021,7 +1021,7 @@ async function refreshSquad(delay = 0) {
 }
 
 // 그래픽(World)을 준비하는 중이거나 준비한 것이다. 처음 들어간 방에서 한 번만 만든다. 그리기 도구를 따로 받아 오므로 느린 망에서는 몇 초 걸린다.
-// 실패하면 비워(openOperation), 다음에 들어갈 때 다시 해 본다. 그리기는 작전 화면을 열 때 켠다(openOperation).
+// 실패하면 비워, 다음에 들어갈 때 다시 해 본다. 그리기는 작전 화면을 열 때 켠다(둘 다 showOperation).
 let preparing: Promise<World | undefined> | undefined;
 async function prepareWorld() {
   try {
@@ -1038,7 +1038,7 @@ async function openOperation() {
     // 여기서 받지 않으면 콘솔에만 남고, 아무것도 움직이지 않는 작전 화면에 갇힌다. enter는 이 일을 기다리지 않는다.
     console.error(error);
     if (guest !== entered) return;
-    leave();
+    leaveKeepingMember();
     showLobbyError('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
   }
 }
@@ -1052,7 +1052,7 @@ async function showOperation(entered: Guest | undefined) {
     const made = await (preparing ??= prepareWorld());
     if (!made) preparing = undefined;
     if (guest !== entered) return;
-    if (!made) { leave(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    if (!made) { leaveKeepingMember(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
     // 미니맵까지 갖춘 뒤에 넣는다. 만들다 실패하면 world가 비어 있어 다음에 들어갈 때 다시 한다.
     made.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
     world = made;
@@ -1253,7 +1253,7 @@ function setMenu(open: boolean) {
 }
 function closeMenu() { setMenu(false); }
 
-// 전체 지도를 켜고 끈다. 그래픽을 준비하는 사이에 누른 것은 적어 두었다가 준비가 끝나면 World에 전한다(openOperation).
+// 전체 지도를 켜고 끈다. 그래픽을 준비하는 사이에 누른 것은 적어 두었다가 준비가 끝나면 World에 전한다(showOperation).
 let overviewAwaits = false;
 function toggleOverview() {
   if (world) world.overview = !world.overview; else overviewAwaits = !overviewAwaits;
@@ -1782,11 +1782,17 @@ $('yield').addEventListener('click', () => {
 });
 // 작전에서 나간다. 진행 중인 작전이면 나간 대원의 참가 정보를 남겨, 같은 작전에 다시 들어갈 때 그 몸으로 돌아가게 한다(leftGuest).
 // 훈련 방은 남기지 않는다(로비의 훈련 버튼은 늘 새 훈련 방을 만든다). 끝난 작전에는 다시 들어갈 수 없다.
-$('leave').addEventListener('click', () => {
+// 진행 중인 작전에서 나오며 그 대원으로 돌아갈 참가 정보를 남긴다(leftEntry). "작전에서 나가기"와, 작전 화면을 열지 못해 로비로 돌아올 때 쓴다.
+// 뒤의 경우에 남기지 않으면, 새로 고쳤다가 열지 못한 사람이 다시 참가할 때 새 대원이 되어 제 몸이 자리를 쥔 분대에서 구경만 한다.
+function leaveKeepingMember() {
   const left = guest && tutorialRoom !== guest.room && !(snapshot?.room === guest.room && snapshot.phase === 'ended') ? guest : undefined;
   // 재접속을 기다리던 중이면 끊긴 때부터 센다(lostAt). 서버의 재접속 유예가 그때부터다.
   const at = lostAt ?? Date.now();
   const squad = left && squadRoom?.room === left.room ? squadRoom.squad : undefined;
+  leave();
+  if (left) writeTab(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at }));
+}
+$('leave').addEventListener('click', () => {
   // 결과 화면에서 나가면 받은 다음 작전을 로비에 남긴다(keepNext). 결과 카드의 버튼과 같은 판단이다. PC의 옆 패널은 결과 카드가 떠 있어도 보여,
   // 남기지 않았을 때는 방 코드로 들어온 사람이 이 버튼으로 나오면 받은 코드가 사라졌다(PR #48 11차 리뷰).
   const next = nextRoom, nextSquad = guest && squadRoom?.room === guest.room ? squadRoom.squad : undefined;
@@ -1796,9 +1802,8 @@ $('leave').addEventListener('click', () => {
   // 알림을 두 번 받아도 결과가 같고, 돌아갈 때 토큰을 새로 내므로 늦게 닿아도 다시 싸우는 대원을 떠난 것으로 적지 않는다(5차 리뷰 1).
   // 창을 닫은 것과 달리 사람이 나가겠다고 누른 경우라 이 버튼에서만 보낸다.
   const leaving = guest;
-  leave();
+  leaveKeepingMember();
   if (leaving) void fetch(`/api/rooms/${leaving.room}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: leaving.token }), keepalive: true }).catch(() => { /* 알리지 못하면 재접속 유예가 끝날 때 빠진다. */ });
-  if (left) writeTab(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at }));
   keepNext(next, nextSquad);
 });
 // 버그 제보는 누른 순간의 틱을 서버 기록에 찍는다. 내용은 그 뒤에 화면 안 입력란으로 받아 그 제보에 덧붙인다.
