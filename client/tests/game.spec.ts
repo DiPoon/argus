@@ -968,6 +968,34 @@ test('the bug report button stamps the moment at once and takes a note without f
   expect(me.errors).toEqual([]);
 });
 
+test('leaving while the graphics are still loading goes back to the lobby, and the next room opens', async ({ page }) => {
+  // 처음 들어간 방에서는 그리기 도구를 받아 온다. 그 사이에 나가기를 누르면 로비로 돌아가지 못했다(이슈 #73을 고치며 찾음).
+  const me = observe(page);
+  let load = () => { }, sockets = 0;
+  page.on('websocket', () => { sockets += 1; });
+  const gate = new Promise<void>(resolve => { load = resolve; });
+  await page.route(/Renderer.*\.js/, async route => { await gate; await route.continue(); });
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  const left = page.waitForRequest(/\/leave$/);
+  await page.locator('#leave').click();
+  await expect(page.locator('#lobby')).toBeVisible();
+  await left;
+  // 아직 받는 중인데 다시 들어간다. 받고 나면 그 방이 한 번만 열린다.
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  expect(me.state).toBeUndefined();
+  load();
+  await expect.poll(() => me.player?.state).toBe('waiting');
+  await expect(page.locator('#canvas-host canvas')).toHaveCount(1);
+  await page.locator('#camp').click();
+  await expect(page.locator('#deploy')).toBeEnabled();
+  // 나온 방이 기다리던 것은 접속하지 않는다.
+  expect(sockets).toBe(1);
+  expect(me.errors).toEqual([]);
+});
+
 test('the result card shows the kills the server counted for the squad, not the sum of those still on the roster', async ({ page }) => {
   // 이슈 #71: 먼저 나간 대원의 재접속 유예가 끝나면 명단에서 빠지는데, 결과 화면이 명단의 처치를 더해 분대 처치가 줄었다.
   const wire = await relay(page);

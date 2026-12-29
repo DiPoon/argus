@@ -869,7 +869,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
           rememberTutorialRoom(saved.room);
           rememberSquadRoom(saved.room);
           toast(`${inputCode} 방에는 들어갈 수 없어 있던 방으로 돌아왔습니다.`);
-          await openOperation();
+          void openOperation();
           return;
         }
       }
@@ -906,7 +906,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     // 바꿨다는 안내 뒤에 옛 분대의 작전에 말없이 들어갔다(PR #48 10차 리뷰 2). 작전 중에 링크를 붙여 넣었을 때와 같은 모양이다.
     if (squadEntry && rememberedSquad() !== rememberedAtPress) toast('들어가는 사이 분대가 바뀌었습니다 · 로비에서 시작하는 작전부터');
     // 초대는 여기서 치우지 않는다. 그 방의 첫 스냅샷을 받은 때 치운다(connect).
-    await openOperation();
+    // 그래픽 준비를 기다리지 않는다. 기다리면 그 사이에 나온 로비가 준비가 끝날 때까지 누름을 받지 않는다(connecting).
+    void openOperation();
   } catch (error) {
     const text = abort.signal.aborted ? '서버가 답하지 않습니다. 다시 눌러 주세요.' : error instanceof Error ? error.message : '서버에 연결할 수 없습니다.';
     // 첫 방문 화면에서 누른 훈련이면 그 화면에 알린다. 로비는 숨어 있다.
@@ -1011,13 +1012,30 @@ async function refreshSquad(delay = 0) {
   if (!$('lobby').hidden) squadTimer = window.setTimeout(() => void refreshSquad(), squadPollMilliseconds);
 }
 
+// 그래픽(World)을 준비하는 중이거나 준비한 것이다. 처음 들어간 방에서 한 번만 만든다. 그리기 도구를 따로 받아 오므로 느린 망에서는 몇 초 걸린다.
+// 실패하면 비워(openOperation), 다음에 들어갈 때 다시 해 본다. 그리기는 작전 화면을 열 때 켠다(openOperation).
+let preparing: Promise<World | undefined> | undefined;
+async function prepareWorld() {
+  try {
+    const made = new World();
+    await made.init($('canvas-host'));
+    made.app.ticker.stop();
+    return made;
+  } catch { return undefined; }
+}
 async function openOperation() {
+  const entered = guest;
   $('lobby').hidden = true; $('welcome').hidden = true; $('operation').hidden = false; document.body.classList.add('operating');
   // 당겨서 새로고침을 막는 규칙은 html에 있어야 한다(style.css). :has()를 쓰지 않으려고 html에도 붙인다.
   document.documentElement.classList.toggle('touch-operating', touchMode);
   if (!world) {
-    try { world = new World(); await world.init($('canvas-host')); }
-    catch { world = undefined; leave(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
+    // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
+    const made = await (preparing ??= prepareWorld());
+    if (!made) preparing = undefined;
+    if (guest !== entered) return;
+    if (!made) { leave(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    world = made;
     world.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
     const canvas = world.app.canvas;
     // 투입을 기다리는 동안 지도의 좌클릭은 투입 위치를 고른다. 서버처럼 분대가 본 칸의 빈 지면에만 투입한다.
