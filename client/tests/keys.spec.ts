@@ -1508,12 +1508,15 @@ test('in Chromium 160 or later, which sends keyups while Cmd is held, letting go
   // 판만 흉내 낸다(지금은 153이다).
   const me = watch(page);
   // 흉내 낸 값이 실제 Chromium이 주는 값과 같은 모양인지(이름과 숫자로만 된 판) 먼저 본다.
+  // 그 값은 보안 문맥(https, localhost)에서만 준다. 다른 PC에서 http로 연 주소에서 검사를 돌리면 없는 것이 맞다(이슈 #72).
   if (browserName === 'chromium') {
     await page.goto(quietRoom);
-    expect(await chromiumSeen(page)).toMatch(/^\d+$/);
+    if (await page.evaluate(() => isSecureContext)) expect(await chromiumSeen(page)).toMatch(/^\d+$/);
+    else expect(await chromiumSeen(page)).toBe(null);
   }
   await page.addInitScript(asChromium, '160');
   await page.goto(quietRoom);
+  expect(await chromiumSeen(page)).toBe('160');
   await land(page, () => me.player);
   const moveY = () => me.inputs.at(-1)?.moveY;
   const held = () => me.inputs.at(-1)?.held;
