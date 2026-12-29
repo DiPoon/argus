@@ -1066,6 +1066,27 @@ async function refetchGraphics() {
 const reopenedKey = 'argus-reopened';
 let reopened = readTab(reopenedKey);
 removeTab(reopenedKey);
+// 준비를 기다리는 한도다. 답 없이 멈춘 요청은 오류도 나지 않아, 한도가 없으면 빈 작전 화면에 말없이 남았다. 서버가 한 번도 접속하지 않은 대원의 자리를
+// 비우는 15초(Rules.FirstConnectSeconds)보다 조금 길게 둔다. 짧으면 느린 망에서 아직 들어갈 수 있는 사람을 내보내고, 안내를 보고 곧바로 다시 누른
+// 사람이 같은 대원을 돌려받았다가 접속하는 사이에 잃는다(돌려줘도 그 15초는 새로 재지 않는다).
+const prepareMilliseconds = 16_000;
+// 한도를 넘긴 준비가 아직 끝나지 않았다. 다시 누르면 그것만 기다리지 않는다.
+let overdue = false;
+// 준비한 것이나 실패한 까닭을 준다. 한도를 넘기면 late다. 그때도 받던 것은 버리지 않는다. 로비에 있는 동안 끝나면 다음에 들어갈 때 쓴다.
+async function awaitGraphics() {
+  if (!preparing) {
+    const started = preparing = prepareWorld();
+    overdue = false;
+    // 실패하면 기다리는 사람이 없어도 비운다. 남기면 망이 돌아온 뒤에 누른 사람이 지난 실패를 받는다.
+    void started.then(made => { overdue = false; if (!(made instanceof World)) preparing = undefined; });
+  }
+  let limit = 0;
+  const late = new Promise<'late'>(resolve => { limit = window.setTimeout(() => { overdue = true; resolve('late'); }, prepareMilliseconds); });
+  const ways: Promise<World | 'device' | 'offline' | 'stuck' | 'late'>[] = [preparing, late];
+  // 앞의 준비가 멈춰 있으면 따로 다시 받아 본다. 받을 수 있으면 새로 고쳐 연다. 받지 못하면 앞의 준비를 한도까지 더 기다린다.
+  if (overdue) ways.push(new Promise(resolve => { void refetchGraphics().then(back => { if (back) resolve('stuck'); }); }));
+  try { return await Promise.race(ways); } finally { window.clearTimeout(limit); }
+}
 async function openOperation() {
   const entered = guest;
   try { await showOperation(entered); }
@@ -1084,8 +1105,7 @@ async function showOperation(entered: Guest | undefined) {
   if (!world) {
     // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
     // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
-    const made = await (preparing ??= prepareWorld());
-    if (!(made instanceof World)) preparing = undefined;
+    const made = await awaitGraphics();
     if (guest !== entered) return;
     if (!(made instanceof World)) {
       // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.

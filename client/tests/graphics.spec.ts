@@ -13,7 +13,8 @@ const renderer = /\/assets\/\w+Renderer-.*\.js/, late = /\/assets\/browserAll-.*
 async function observe(page: Page) {
   const seen = { loads: 0, entered: [] as { room: string; id: string }[], snapshot: undefined as Snapshot | undefined, errors: [] as string[] };
   page.on('request', request => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) seen.loads += 1; });
-  page.on('pageerror', error => seen.errors.push(error.message));
+  // WebKit은 새로 고치며 그만둔 파일 요청도 페이지의 오류로 알린다.
+  page.on('pageerror', error => { if (!/\/assets\/.*due to access control checks/.test(error.message)) seen.errors.push(error.message); });
   page.on('websocket', ws => ws.on('framereceived', frame => { const data = JSON.parse(frame.payload.toString()); if (data.type === 'snapshot') seen.snapshot = data; }));
   // 참가의 답은 화면에 넘기기 전에 읽는다. 받은 뒤에 읽으면 화면이 곧바로 새로 고칠 때 답의 본문이 사라져 읽지 못한다.
   await page.route(/\/api\/(squads\/enter|rooms|rooms\/\w+\/join)$/, async route => {
@@ -148,6 +149,76 @@ test('when the files are asked for again and no answer comes, the lobby says so 
   await page.locator('#create').click();
   await playing(page, me);
   expect(new Set(me.entered.map(entry => entry.id)).size).toBe(1);
+});
+
+// 답 없이 멈춘 요청이다. 처음 연 화면의 요청은 풀어 줄 때까지 답하지 않고, 그 뒤의 요청(다시 받기, 새로 고친 화면)은 back이 참이면 받는다.
+async function stalled(page: Page, me: Awaited<ReturnType<typeof observe>>) {
+  let free = () => { };
+  const wire = { back: false, free: () => free() };
+  const gate = new Promise<void>(resolve => { free = resolve; });
+  await files(page, renderer, async (route, again) => {
+    if (!again && me.loads < 2) await gate; else if (!wire.back) return;
+    await route.continue().catch(() => { /* 새로 고친 화면이 버린 요청이다. */ });
+  });
+  return wire;
+}
+
+test("when the files never answer, the lobby says so once the member's place is gone, and pressing again does not wait for them", async ({ page }) => {
+  test.setTimeout(120_000);
+  const me = await observe(page);
+  const wire = await stalled(page, me);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  const from = Date.now();
+  await expect(page.locator('#lobby-error')).toHaveText(offline, { timeout: 25_000 });
+  await expect(page.locator('#operation')).toBeHidden();
+  // 서버가 자리를 비우는 15초보다 일찍 포기하지 않는다(누른 뒤 재기 시작할 때까지의 틈을 뺀다).
+  expect(Date.now() - from).toBeGreaterThan(14_500);
+  // 아직 답이 없으면 다시 눌러도 같은 글로 끝난다.
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  await expect(page.locator('#lobby-error')).toHaveText(offline, { timeout: 25_000 });
+  await expect(page.locator('#operation')).toBeHidden();
+  expect(me.loads).toBe(1);
+  // 망이 돌아오면 멈춘 요청은 그대로여도 곧 들어간다.
+  wire.back = true;
+  await page.locator('#create').click();
+  await expect(page.locator('#connection')).toContainText('분대 연결됨', { timeout: 6000 });
+  await playing(page, me);
+  expect(me.loads).toBe(2);
+});
+
+test('files that arrive slowly are waited for while the member still has its place', async ({ page }) => {
+  const me = await observe(page);
+  const wire = await stalled(page, me);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  await page.waitForTimeout(11_000);
+  await expect(page.locator('#operation')).toBeVisible();
+  wire.free();
+  await playing(page, me);
+  expect([me.loads, me.entered.length]).toEqual([1, 1]);
+});
+
+test('files that arrive after giving up leave the player in the lobby and are used by the next press', async ({ page }) => {
+  const me = await observe(page);
+  let sockets = 0;
+  page.on('websocket', () => { sockets += 1; });
+  const wire = await stalled(page, me);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#lobby-error')).toHaveText(offline, { timeout: 25_000 });
+  wire.free();
+  await expect(page.locator('#canvas-host canvas')).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await expect(page.locator('#lobby')).toBeVisible();
+  await expect(page.locator('#operation')).toBeHidden();
+  expect(sockets).toBe(0);
+  await page.locator('#create').click();
+  await playing(page, me);
+  expect([me.loads, sockets]).toEqual([1, 1]);
 });
 
 test('the notice of going back to the room the tab was in survives reopening the page', async ({ page }) => {
