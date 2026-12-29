@@ -202,6 +202,47 @@ test('files that arrive slowly are waited for while the member still has its pla
   expect([me.loads, me.entered.length]).toEqual([1, 1]);
 });
 
+test('a member who had already connected and refreshed on a slow network is told, but not sent to the lobby', async ({ page }) => {
+  const me = await observe(page);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await playing(page, me);
+  let free = () => { };
+  const gate = new Promise<void>(resolve => { free = resolve; });
+  // 받아 둔 파일을 쓰지 않게 한다. WebKit은 같은 탭에서 받은 파일을 다시 청하지 않으므로 새 탭처럼 연다.
+  const guest = await page.evaluate(() => sessionStorage.getItem('argus-guest')!);
+  const fresh = await page.context().newPage();
+  const seen = await observe(fresh);
+  seen.entered.push(me.entered[0]);
+  await files(fresh, renderer, async route => { await gate; await route.continue(); });
+  await page.close();
+  await fresh.addInitScript(value => sessionStorage.setItem('argus-guest', value), guest);
+  // WebKit은 그리기 파일을 받을 때까지 load를 알리지 않는다.
+  await fresh.goto(quietRoom, { waitUntil: 'commit' });
+  await expect(fresh.locator('#toast')).toContainText('그래픽 파일을 아직 받지 못했습니다 · 인터넷 연결을 확인해 주세요', { timeout: 25_000 });
+  await expect(fresh.locator('#operation')).toBeVisible();
+  await fresh.waitForTimeout(2000);
+  await expect(fresh.locator('#operation')).toBeVisible();
+  free();
+  await playing(fresh, seen);
+  expect(seen.loads).toBe(1);
+});
+
+test('leaving a stalled operation before the notice and pressing again does not wait for the stalled files either', async ({ page }) => {
+  const me = await observe(page);
+  const wire = await stalled(page, me);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#operation')).toBeVisible();
+  await page.waitForTimeout(6000);
+  await page.locator('#leave').click();
+  wire.back = true;
+  await page.locator('#create').click();
+  await expect(page.locator('#connection')).toContainText('분대 연결됨', { timeout: 6000 });
+  await playing(page, me);
+  expect(me.loads).toBe(2);
+});
+
 test('files that arrive after giving up leave the player in the lobby and are used by the next press', async ({ page }) => {
   const me = await observe(page);
   let sockets = 0;

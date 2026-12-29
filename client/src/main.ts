@@ -879,7 +879,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
           rememberTutorialRoom(saved.room);
           rememberSquadRoom(saved.room);
           toast(`${inputCode} 방에는 들어갈 수 없어 있던 방으로 돌아왔습니다.`);
-          void openOperation();
+          void openOperation(true);
           return;
         }
       }
@@ -1073,26 +1073,32 @@ removeTab(reopenedKey);
 // 비우는 15초(Rules.FirstConnectSeconds)보다 조금 길게 둔다. 짧으면 느린 망에서 아직 들어갈 수 있는 사람을 내보내고, 안내를 보고 곧바로 다시 누른
 // 사람이 같은 대원을 돌려받았다가 접속하는 사이에 잃는다(돌려줘도 그 15초는 새로 재지 않는다).
 const prepareMilliseconds = 16_000;
-// 한도를 넘긴 준비가 아직 끝나지 않았다. 다시 누르면 그것만 기다리지 않는다.
-let overdue = false;
+// 이 탭이 이미 접속했던 대원(새로 고친 탭)은 서버가 끊긴 뒤 120초(Rules.ReconnectSeconds) 기다린다. 16초에 내보내면 느린 망에서 새로 고친 사람이
+// 아직 들어갈 수 있는데 로비로 가고, 훈련은 처음부터 다시 해야 했다. 그때는 알리기만 하고 더 기다린다.
+const resumeMilliseconds = 60_000;
+// 아직 끝나지 않은 준비가 시작한 때다. 이만큼 지난 준비는 멈춘 것일 수 있어, 다시 누르면 그것만 기다리지 않는다.
+let pendingSince = Infinity;
+const stallMilliseconds = 5_000;
 // 준비한 것이나 실패한 까닭을 준다. 한도를 넘기면 late다. 그때도 받던 것은 버리지 않는다. 로비에 있는 동안 끝나면 다음에 들어갈 때 쓴다.
-async function awaitGraphics() {
+async function awaitGraphics(entered: Guest | undefined, resumed: boolean) {
   if (!preparing) {
     const started = preparing = prepareWorld();
-    overdue = false;
+    pendingSince = performance.now();
     // 실패하면 기다리는 사람이 없어도 비운다. 남기면 망이 돌아온 뒤에 누른 사람이 지난 실패를 받는다.
-    void started.then(made => { overdue = false; if (!(made instanceof World)) preparing = undefined; });
+    void started.then(made => { pendingSince = Infinity; if (!(made instanceof World)) preparing = undefined; });
   }
-  let limit = 0;
-  const late = new Promise<'late'>(resolve => { limit = window.setTimeout(() => { overdue = true; resolve('late'); }, prepareMilliseconds); });
+  let limit = 0, notice = 0;
+  const late = new Promise<'late'>(resolve => { limit = window.setTimeout(() => resolve('late'), resumed ? resumeMilliseconds : prepareMilliseconds); });
+  if (resumed) notice = window.setTimeout(() => { if (guest === entered) toast('그래픽 파일을 아직 받지 못했습니다 · 인터넷 연결을 확인해 주세요'); }, prepareMilliseconds);
   const ways: Promise<World | 'device' | 'offline' | 'stuck' | 'late'>[] = [preparing, late];
   // 앞의 준비가 멈춰 있으면 따로 다시 받아 본다. 받을 수 있으면 새로 고쳐 연다. 받지 못하면 앞의 준비를 한도까지 더 기다린다.
-  if (overdue) ways.push(new Promise(resolve => { void refetchGraphics().then(back => { if (back) resolve('stuck'); }); }));
-  try { return await Promise.race(ways); } finally { window.clearTimeout(limit); }
+  if (performance.now() - pendingSince > stallMilliseconds) ways.push(new Promise(resolve => { void refetchGraphics().then(back => { if (back) resolve('stuck'); }); }));
+  try { return await Promise.race(ways); } finally { window.clearTimeout(limit); window.clearTimeout(notice); }
 }
-async function openOperation() {
+// resumed는 이 탭이 이미 접속했던 대원으로 돌아가는 때다.
+async function openOperation(resumed = false) {
   const entered = guest;
-  try { await showOperation(entered); }
+  try { await showOperation(entered, resumed); }
   catch (error) {
     // 여기서 받지 않으면 콘솔에만 남고, 아무것도 움직이지 않는 작전 화면에 갇힌다. enter는 이 일을 기다리지 않는다.
     console.error(error);
@@ -1101,14 +1107,14 @@ async function openOperation() {
     showLobbyError('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
   }
 }
-async function showOperation(entered: Guest | undefined) {
+async function showOperation(entered: Guest | undefined, resumed: boolean) {
   $('lobby').hidden = true; $('welcome').hidden = true; $('operation').hidden = false; document.body.classList.add('operating');
   // 당겨서 새로고침을 막는 규칙은 html에 있어야 한다(style.css). :has()를 쓰지 않으려고 html에도 붙인다.
   document.documentElement.classList.toggle('touch-operating', touchMode);
   if (!world) {
     // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
     // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
-    const made = await awaitGraphics();
+    const made = await awaitGraphics(entered, resumed);
     if (guest !== entered) return;
     if (!(made instanceof World)) {
       // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.
@@ -2330,7 +2336,8 @@ if (saved && squadInvite.secret === undefined && (reopened !== null || invite.ro
     returned = carried.returned;
     for (const notice of carried.notices) toast(notice);
   }
-  void openOperation();
+  // 스스로 새로 고친 탭의 대원은 아직 접속한 적이 없을 수 있어 짧은 한도로 기다린다.
+  void openOperation(reopened === null);
 } else {
   // 다른 방의 초대 링크로 왔으면 있던 방으로 돌아가지 않고 초대받은 방의 참가를 보인다. 링크를 누른 사람은 그 방에 들어가려는 것이다.
   // 저장된 복구 정보는 지우지 않는다. 참가하지 않고 뒤로 가면 있던 방으로 돌아갈 수 있고, 참가하거나 새 작전을 시작하면 덮어쓴다.
