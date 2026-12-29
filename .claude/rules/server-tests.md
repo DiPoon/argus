@@ -9,7 +9,7 @@ paths:
 
 서버 검사는 xUnit이 아니라 `tests/Argus.Server.Tests/Program.cs`의 자체 콘솔 하네스다. 인자 없이 돌리면 `Main()`이 열일곱 개의 `Register` 호출로 모든 검사를 등록한 뒤 순서대로 실행한다. 이름으로 고르는 필터는 없고, `-- determinism`을 주면 결정론 검사(`DeterminismTests`, `FixedTests`, `ClientParityTests`, `GeneratorTests`)만 돌린다. `-- vectors`는 검사 대신 클라이언트 예측 대조 자료를 다시 쓴다. 전체가 빌드를 포함해 20초 안팎이면 끝나므로 보통 그대로 돌린다. 하나만 보려면 `Program.cs`의 `Register` 호출을 임시로 줄이거나 해당 `*Tests.cs`의 `Register`에서 `tests.Add` 줄을 임시로 주석 처리한다. **임시 수정을 되돌리고 전체를 다시 통과시킨 뒤 커밋한다.**
 
-검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `280/280 checks passed`다(2026-12-11. `-- determinism`은 26개, 약 13초).
+검사 하나는 `Register` 안의 `tests.Add(new TestCase("영어 문장으로 쓴 이름", 메서드))` 한 줄이고, 실패는 예외다. 출력은 검사마다 `PASS 이름`이나 `FAIL 이름`, 마지막 줄은 `281/281 checks passed`다(2026-12-11. `-- determinism`은 26개, 약 13초).
 
 ## 파일마다 다루는 것
 
@@ -24,7 +24,7 @@ paths:
 | `DeterminismTests.cs` | 7 | 시드 난수 고정값, 같은 시드 같은 상태, `TickClock`, 이식성(`PortabilityCheck`가 IL을 읽는다) | `determinism.md` |
 | `FixedTests.cs` | 9 | 고정소수점과 각도, 고정값 | `determinism.md` |
 | `ClientParityTests.cs` | 2 | 클라이언트 대조 자료가 지금 계산과 같은지. `-- vectors`가 이 파일의 `Write`로 자료를 다시 쓴다 | `prediction.md` |
-| `RecordingTests.cs` | 13 | 기록, 재생, 보관, 제보 | `recording.md` |
+| `RecordingTests.cs` | 14 | 기록, 재생, 보관, 제보 | `recording.md` |
 | `LayoutTests.cs` | 6 | 배치 검증, 맵 크기 | `mission.md` |
 | `GeneratorTests.cs` | 8 | 맵 생성 조건과 고정값(SHA-256) | `mission.md` |
 | `ExplorationTests.cs` | 8 | 분대가 본 칸, 바뀐 벽 보내기 | `authority.md` |
