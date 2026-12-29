@@ -10,21 +10,24 @@ const device = '그래픽 초기화에 실패했습니다. 브라우저의 하�
 // 처음에 가져오는 렌더러와, 렌더러를 받은 뒤에야 가져오는 파일이다.
 const renderer = /\/assets\/\w+Renderer-.*\.js/, late = /\/assets\/browserAll-.*\.js/;
 
-function observe(page: Page) {
+async function observe(page: Page) {
   const seen = { loads: 0, entered: [] as { room: string; id: string }[], snapshot: undefined as Snapshot | undefined, errors: [] as string[] };
   page.on('request', request => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) seen.loads += 1; });
   page.on('pageerror', error => seen.errors.push(error.message));
-  page.on('response', async response => {
-    if (/\/api\/(squads\/enter|rooms|rooms\/\w+\/join)$/.test(response.url()) && response.ok()) seen.entered.push(await response.json());
-  });
   page.on('websocket', ws => ws.on('framereceived', frame => { const data = JSON.parse(frame.payload.toString()); if (data.type === 'snapshot') seen.snapshot = data; }));
+  // 참가의 답은 화면에 넘기기 전에 읽는다. 받은 뒤에 읽으면 화면이 곧바로 새로 고칠 때 답의 본문이 사라져 읽지 못한다.
+  await page.route(/\/api\/(squads\/enter|rooms|rooms\/\w+\/join)$/, async route => {
+    const response = await route.fetch();
+    if (response.ok()) seen.entered.push(await response.json());
+    await route.fulfill({ response });
+  });
   return seen;
 }
 // 그리기 파일의 요청을 how가 정하는 대로 다룬다. 화면이 다시 받아 보는 요청(fetch)과 브라우저가 가져오는 요청을 가를 수 있다.
 async function files(page: Page, which: RegExp, how: (route: Route, again: boolean) => Promise<void> | void) {
   await page.route(which, route => how(route, route.request().resourceType() === 'fetch'));
 }
-async function playing(page: Page, me: ReturnType<typeof observe>) {
+async function playing(page: Page, me: Awaited<ReturnType<typeof observe>>) {
   await expect(page.locator('#connection')).toContainText('분대 연결됨');
   await expect(page.locator('#canvas-host canvas')).toHaveCount(1);
   await expect(page.locator('#operation')).toBeVisible();
@@ -36,7 +39,7 @@ async function playing(page: Page, me: ReturnType<typeof observe>) {
 
 for (const [name, which] of [['the renderer', renderer], ['a later file', late]] as const) {
   test(`when the network drops while ${name} is loading, the lobby says so, and pressing again once it is back opens the operation as the same member`, async ({ page }) => {
-    const me = observe(page);
+    const me = await observe(page);
     let down = true;
     await files(page, which, route => down ? route.abort('connectionfailed') : route.continue());
     await page.goto(quietRoom);
@@ -58,7 +61,7 @@ for (const [name, which] of [['the renderer', renderer], ['a later file', late]]
 }
 
 test('when the network is back right after the files failed, the operation opens by itself, even with another room\'s invite in the address', async ({ page }) => {
-  const me = observe(page);
+  const me = await observe(page);
   let down = true;
   await files(page, renderer, (route, again) => { if (again) down = false; return down ? route.abort('connectionfailed') : route.continue(); });
   // 초대를 두고 새 작전을 시작한 사람이다. 주소의 초대는 첫 스냅샷에서야 빠지므로, 새로 고친 탭이 그 초대의 로비를 보이면 들어가던 방을 잃는다.
@@ -73,7 +76,7 @@ test('when the network is back right after the files failed, the operation opens
 });
 
 test('files that are gone from a redeployed server are looked for again on a fresh page', async ({ page }) => {
-  const me = observe(page);
+  const me = await observe(page);
   // 새 판에서는 파일 이름이 모두 바뀐다. 처음 연 화면만 옛 이름의 스크립트와 옛 이름의 그리기 파일을 쓰게 한다. 옛 이름은 서버가 404로 답한다.
   await page.route(url => url.pathname === '/', async route => {
     // 새로 고친 화면은 서버의 것 그대로 둔다. 가운데서 만들어 준 문서에서는 Chromium의 WebSocket이 서버에 닿지 않았다.
@@ -94,7 +97,7 @@ test('files that are gone from a redeployed server are looked for again on a fre
 });
 
 test('files that keep failing to load reopen the page once per press, not over and over', async ({ page }) => {
-  const me = observe(page);
+  const me = await observe(page);
   await files(page, renderer, (route, again) => again ? route.continue() : route.abort('connectionfailed'));
   await page.goto(quietRoom);
   for (const loads of [2, 3]) {
@@ -107,9 +110,13 @@ test('files that keep failing to load reopen the page once per press, not over a
   }
 });
 
-test('a tab that cannot keep its member says to refresh instead of reopening the page by itself', async ({ page }) => {
-  const me = observe(page);
-  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { configurable: true, get: () => { throw new DOMException('denied', 'SecurityError'); } }));
+for (const broken of ['all of the storage', 'only the reopening mark'] as const) test(`a tab that cannot keep ${broken} says to refresh instead of reopening the page by itself`, async ({ page }) => {
+  const me = await observe(page);
+  await page.addInitScript(all => {
+    if (all) { Object.defineProperty(window, 'sessionStorage', { configurable: true, get: () => { throw new DOMException('denied', 'SecurityError'); } }); return; }
+    const plain = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { if (key === 'argus-reopened') throw new DOMException('full', 'QuotaExceededError'); plain.call(this, key, value); };
+  }, broken === 'all of the storage');
   await files(page, renderer, (route, again) => again ? route.continue() : route.abort('connectionfailed'));
   await page.goto(quietRoom);
   await page.locator('#create').click();
@@ -118,8 +125,48 @@ test('a tab that cannot keep its member says to refresh instead of reopening the
   expect(me.loads).toBe(1);
 });
 
+test('when the files are asked for again and no answer comes, the lobby says so before the server gives the member up', async ({ page }) => {
+  const me = await observe(page);
+  let down = true;
+  const used: (string | undefined)[] = [];
+  await page.exposeFunction('usedCache', (cache?: string) => { used.push(cache); });
+  await page.addInitScript(() => {
+    const plain = window.fetch;
+    window.fetch = (input, init) => { if (String(input).includes('/assets/')) void (window as unknown as { usedCache(cache?: string): void }).usedCache(init?.cache); return plain(input, init); };
+  });
+  await files(page, renderer, (route, again) => { if (!down) return route.continue(); if (!again) return route.abort('connectionfailed'); });
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#lobby-error')).toHaveText(offline, { timeout: 12000 });
+  await expect(page.locator('#operation')).toBeHidden();
+  // WebKit은 캐시를 거치지 않고 다시 받아야 실패를 잊는다. Playwright가 요청을 막으면 WebKit이 실패를 기억하지 않아, 부르는 방법으로 본다.
+  expect(used.length).toBeGreaterThan(0);
+  expect(new Set(used)).toEqual(new Set(['reload']));
+  down = false;
+  await page.locator('#create').click();
+  await playing(page, me);
+  expect(new Set(me.entered.map(entry => entry.id)).size).toBe(1);
+});
+
+test('the notice of going back to the room the tab was in survives reopening the page', async ({ page }) => {
+  const me = await observe(page);
+  // 있던 방의 대원은 화면을 거치지 않고 만든다. 화면으로 들어갔다 오면 WebKit은 그때 받은 그리기 파일을 다시 청하지 않아 실패하지 않는다.
+  const member = await (await page.request.post('/api/rooms', { data: { name: 'Back', layout: 'quiet' } })).json() as { room: string; id: string };
+  me.entered.push(member);
+  await page.goto(quietRoom);
+  await page.evaluate(guest => sessionStorage.setItem('argus-guest', JSON.stringify(guest)), member);
+  let down = true;
+  await files(page, renderer, (route, again) => { if (again) down = false; return down ? route.abort('connectionfailed') : route.continue(); });
+  me.loads = 0;
+  await page.goto(`${quietRoom}&room=ABCDEF`);
+  await page.locator('#join').click();
+  await expect.poll(() => me.loads).toBe(2);
+  await expect(page.locator('#toast')).toContainText('ABCDEF 방에는 들어갈 수 없어 있던 방으로 돌아왔습니다');
+  await playing(page, me);
+});
+
 test('leaving while the files are being tried again stays in the lobby, and the next press opens the operation', async ({ page }) => {
-  const me = observe(page);
+  const me = await observe(page);
   let release = () => { }, asked = false, down = true;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await files(page, renderer, async (route, again) => {
@@ -144,7 +191,7 @@ test('leaving while the files are being tried again stays in the lobby, and the 
 });
 
 test('a graphics device that cannot be used says so, and joining again is the same member', async ({ page }) => {
-  const me = observe(page);
+  const me = await observe(page);
   await page.addInitScript(() => {
     const plain = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = (() => null) as typeof plain;

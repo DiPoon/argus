@@ -1044,21 +1044,27 @@ async function prepareWorld() {
 // 가져오려던 그리기 파일을 다시 받아 본다. 모두 받을 수 있으면 참이다. Vite는 가져올 파일마다 modulepreload 링크를 문서에 남긴다.
 // 망이 돌아왔는지 보는 것이면서, WebKit이 기억한 실패를 지우는 일이다. WebKit은 받지 못한 파일을 같은 탭에서는 새로 고쳐도 다시 청하지 않고,
 // 캐시를 거치지 않고 한 번 받은 뒤 새로 고쳐야 다시 가져온다(2026-12-29 Playwright로 잼). 404는 서버가 새 판으로 바뀐 것이라 새로 고치면 풀린다.
+// 답하지 않는 망이면 받지 못한 것으로 친다. 제한이 없으면 안내 없이 빈 작전 화면에 남고, 나갔다 다시 눌러도 이 답을 기다렸다. 서버는 아직 한 번도
+// 접속하지 않은 대원의 자리를 15초(Rules.FirstConnectSeconds) 뒤에 비우므로, 새로 고쳐 접속할 틈이 남게 그보다 짧게 둔다.
+const refetchMilliseconds = 8_000;
 async function refetchGraphics() {
+  const abort = new AbortController();
+  const limit = window.setTimeout(() => abort.abort(), refetchMilliseconds);
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')];
   try {
     const answers = await Promise.all(links.map(async link => {
-      const response = await fetch(link.href, { cache: 'reload' });
+      const response = await fetch(link.href, { cache: 'reload', signal: abort.signal });
       await response.arrayBuffer();
       return response.ok || response.status === 404;
     }));
     return answers.every(Boolean);
-  } catch { return false; }
+  } catch { return false; } finally { window.clearTimeout(limit); }
 }
 // 그리기 파일을 다시 가져오려고 페이지를 새로 고쳤다는 표시다. 시작할 때 읽고 지운다. 새로 고친 뒤에도 실패하면 저절로 또 새로 고치지 않고 로비로
-// 돌아간다. 다시 누르면 한 번 더 해 본다.
+// 돌아간다. 다시 누르면 한 번 더 해 본다. 들어가며 띄운 알림도 함께 넘긴다. 넘기지 않으면 초대받은 방에 들어갈 수 없어 있던 방으로 돌아온 사람이
+// 까닭을 모른 채 다른 방에 있었다.
 const reopenedKey = 'argus-reopened';
-let reopened = readTab(reopenedKey) !== null;
+let reopened = readTab(reopenedKey);
 removeTab(reopenedKey);
 async function openOperation() {
   const entered = guest;
@@ -1085,10 +1091,12 @@ async function showOperation(entered: Guest | undefined) {
       // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.
       // 2026-12-29 Playwright로 잼). 받을 수 있게 됐으면 한 번 새로 고쳐, 새로 고친 탭처럼 참가 정보로 이 대원에게 돌아온다.
       // 참가 정보를 저장하지 못하는 탭은 새로 고치면 이 대원을 잃으므로 저절로 하지 않고 알리기만 한다.
-      const kept = made === 'stuck' && writeTab(guestKey, JSON.stringify(entered));
-      if (kept && !reopened && writeTab(reopenedKey, '1')) { location.reload(); return; }
+      passToastTime();
+      const kept = made === 'stuck' && writeTab(guestKey, JSON.stringify(entered))
+        && writeTab(reopenedKey, JSON.stringify({ returned, notices: toastLines.map(line => line.text) }));
+      if (kept && reopened === null) { location.reload(); return; }
       removeTab(reopenedKey);
-      reopened = false;
+      reopened = null;
       leaveKeepingMember();
       showLobbyError(made === 'device' ? '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'
         : made === 'stuck' && !kept ? '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.'
@@ -2284,7 +2292,7 @@ if (invite.room === undefined) showInvite();
 // 분대 주소를 열었으면 있던 방으로 저절로 돌아가지 않고 로비에서 분대의 작전을 보인다. 그 작전이 이 탭의 방이면 참가를 누를 때 돌아간다(enter).
 // 그리기 파일 때문에 스스로 새로 고친 탭(reopened)은 주소에 다른 방의 초대가 남아 있어도 들어가던 방으로 돌아간다. 초대를 두고 새 작전을 시작한
 // 사람이다. 초대는 새로 고치지 않았을 때처럼 첫 스냅샷에서 치운다.
-if (saved && squadInvite.secret === undefined && (reopened || invite.room === undefined || invite.room === saved.room)) {
+if (saved && squadInvite.secret === undefined && (reopened !== null || invite.room === undefined || invite.room === saved.room)) {
   // 이 탭이 들어가 있던 방으로 돌아간다. 그 방의 초대 링크를 다시 연 것이어도 이미 그 방의 대원이므로 새로 참가하지 않는다.
   // 그 방의 초대는 남겨 두었다가 첫 스냅샷에서 치운다. 복구 정보가 만료되어 들어가지 못하면(1008) 로비가 그 방의 참가를 보인다(PR #31 리뷰 1).
   guest = saved;
@@ -2294,6 +2302,11 @@ if (saved && squadInvite.secret === undefined && (reopened || invite.room === un
   // 모양이 틀린 분대 링크(메신저가 잘라 버린 링크)는 주소창에서 뺐다. 작전으로 돌아가므로 로비 대신 알림으로 알린다. 열린 탭에 붙여 넣었을 때와
   // 같다. 알리지 않았을 때는 링크가 말없이 사라져 받은 사람이 분대에 든 줄 알았다(PR #48 10차 리뷰 1).
   if (squadInvite.malformed) toast('분대 링크가 올바르지 않습니다. 링크를 다시 받아 주세요.');
+  if (reopened !== null) {
+    const carried = JSON.parse(reopened) as { returned: boolean; notices: string[] };
+    returned = carried.returned;
+    for (const notice of carried.notices) toast(notice);
+  }
   void openOperation();
 } else {
   // 다른 방의 초대 링크로 왔으면 있던 방으로 돌아가지 않고 초대받은 방의 참가를 보인다. 링크를 누른 사람은 그 방에 들어가려는 것이다.
