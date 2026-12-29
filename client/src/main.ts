@@ -1022,15 +1022,44 @@ async function refreshSquad(delay = 0) {
 
 // 그래픽(World)을 준비하는 중이거나 준비한 것이다. 처음 들어간 방에서 한 번만 만든다. 그리기 도구를 따로 받아 오므로 느린 망에서는 몇 초 걸린다.
 // 실패하면 비워, 다음에 들어갈 때 다시 해 본다. 그리기는 작전 화면을 열 때 켠다(둘 다 showOperation).
-let preparing: Promise<World | undefined> | undefined;
+// 실패는 셋으로 가른다(이슈 #76). device는 그래픽 장치를 쓸 수 없음, offline은 그리기 파일을 받지 못했고 지금도 받을 수 없음, stuck은 받지 못했지만
+// 지금은 받을 수 있음이다. 모두 하드웨어 가속을 확인하라고 알렸을 때는 망 때문인 줄 몰랐다.
+let preparing: Promise<World | 'device' | 'offline' | 'stuck'> | undefined;
 async function prepareWorld() {
+  // Vite는 나눠 둔 파일을 가져오지 못하면 던지기 전에 그 오류를 이 이벤트로 알린다. 오류의 글은 브라우저마다 달라 믿지 않는다.
+  let missing: unknown;
+  const missed = (event: Event) => { missing = (event as Event & { payload: unknown }).payload; };
+  window.addEventListener('vite:preloadError', missed);
   try {
     const made = new World();
     await made.init($('canvas-host'));
     made.app.ticker.stop();
     return made;
-  } catch { return undefined; }
+  } catch (error) {
+    console.error(error);
+    if (missing === undefined || error !== missing) return 'device';
+    return await refetchGraphics() ? 'stuck' : 'offline';
+  } finally { window.removeEventListener('vite:preloadError', missed); }
 }
+// 가져오려던 그리기 파일을 다시 받아 본다. 모두 받을 수 있으면 참이다. Vite는 가져올 파일마다 modulepreload 링크를 문서에 남긴다.
+// 망이 돌아왔는지 보는 것이면서, WebKit이 기억한 실패를 지우는 일이다. WebKit은 받지 못한 파일을 같은 탭에서는 새로 고쳐도 다시 청하지 않고,
+// 캐시를 거치지 않고 한 번 받은 뒤 새로 고쳐야 다시 가져온다(2026-12-29 Playwright로 잼). 404는 서버가 새 판으로 바뀐 것이라 새로 고치면 풀린다.
+async function refetchGraphics() {
+  const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]')];
+  try {
+    const answers = await Promise.all(links.map(async link => {
+      const response = await fetch(link.href, { cache: 'reload' });
+      await response.arrayBuffer();
+      return response.ok || response.status === 404;
+    }));
+    return answers.every(Boolean);
+  } catch { return false; }
+}
+// 그리기 파일을 다시 가져오려고 페이지를 새로 고쳤다는 표시다. 시작할 때 읽고 지운다. 새로 고친 뒤에도 실패하면 저절로 또 새로 고치지 않고 로비로
+// 돌아간다. 다시 누르면 한 번 더 해 본다.
+const reopenedKey = 'argus-reopened';
+let reopened = readTab(reopenedKey) !== null;
+removeTab(reopenedKey);
 async function openOperation() {
   const entered = guest;
   try { await showOperation(entered); }
@@ -1050,9 +1079,22 @@ async function showOperation(entered: Guest | undefined) {
     // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
     // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
     const made = await (preparing ??= prepareWorld());
-    if (!made) preparing = undefined;
+    if (!(made instanceof World)) preparing = undefined;
     if (guest !== entered) return;
-    if (!made) { leaveKeepingMember(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    if (!(made instanceof World)) {
+      // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.
+      // 2026-12-29 Playwright로 잼). 받을 수 있게 됐으면 한 번 새로 고쳐, 새로 고친 탭처럼 참가 정보로 이 대원에게 돌아온다.
+      // 참가 정보를 저장하지 못하는 탭은 새로 고치면 이 대원을 잃으므로 저절로 하지 않고 알리기만 한다.
+      const kept = made === 'stuck' && writeTab(guestKey, JSON.stringify(entered));
+      if (kept && !reopened && writeTab(reopenedKey, '1')) { location.reload(); return; }
+      removeTab(reopenedKey);
+      reopened = false;
+      leaveKeepingMember();
+      showLobbyError(made === 'device' ? '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'
+        : made === 'stuck' && !kept ? '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.'
+        : '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
+      return;
+    }
     // 미니맵까지 갖춘 뒤에 넣는다. 만들다 실패하면 world가 비어 있어 다음에 들어갈 때 다시 한다.
     made.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
     world = made;
@@ -2240,7 +2282,9 @@ if (takeSquadLink(squadInvite)) showSquadNote('받은 링크의 분대로 바꿨
 // 초대가 없거나 모양이 틀렸으면 주소의 ?room을 바로 뺀다.
 if (invite.room === undefined) showInvite();
 // 분대 주소를 열었으면 있던 방으로 저절로 돌아가지 않고 로비에서 분대의 작전을 보인다. 그 작전이 이 탭의 방이면 참가를 누를 때 돌아간다(enter).
-if (saved && squadInvite.secret === undefined && (invite.room === undefined || invite.room === saved.room)) {
+// 그리기 파일 때문에 스스로 새로 고친 탭(reopened)은 주소에 다른 방의 초대가 남아 있어도 들어가던 방으로 돌아간다. 초대를 두고 새 작전을 시작한
+// 사람이다. 초대는 새로 고치지 않았을 때처럼 첫 스냅샷에서 치운다.
+if (saved && squadInvite.secret === undefined && (reopened || invite.room === undefined || invite.room === saved.room)) {
   // 이 탭이 들어가 있던 방으로 돌아간다. 그 방의 초대 링크를 다시 연 것이어도 이미 그 방의 대원이므로 새로 참가하지 않는다.
   // 그 방의 초대는 남겨 두었다가 첫 스냅샷에서 치운다. 복구 정보가 만료되어 들어가지 못하면(1008) 로비가 그 방의 참가를 보인다(PR #31 리뷰 1).
   guest = saved;
