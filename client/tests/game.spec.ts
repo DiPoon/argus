@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Player, Snapshot } from '../src/types';
 import { quietRoom } from './rooms';
 import { relay } from './wire';
@@ -966,6 +967,132 @@ test('the bug report button stamps the moment at once and takes a note without f
   await page.getByRole('button', { name: '버그 제보' }).click();
   await expect(page.locator('#toast')).toContainText('5초에 한 번');
   expect(me.errors).toEqual([]);
+});
+
+// 제보 메시지가 오가는 것을 적고, 연결을 끊거나(offline) 서버의 답을 화면에 넘기지 않는(swallow) 가운데다.
+async function reportWire(page: Page) {
+  const wire = { offline: false, swallow: false, sent: [] as { type: string; tick?: number; text?: string }[], answers: [] as { type: string; tick?: number; message?: string }[], cut: () => { } };
+  await page.routeWebSocket(/\/ws$/, ws => {
+    if (wire.offline) { void ws.close(); return; }
+    const server = ws.connectToServer();
+    wire.cut = () => { wire.offline = true; void server.close(); void ws.close(); };
+    ws.onMessage(message => {
+      const data = JSON.parse(message.toString());
+      if (data.type.startsWith('report')) wire.sent.push(data);
+      server.send(message);
+    });
+    server.onMessage(message => {
+      const data = JSON.parse(message.toString());
+      if (/^(report|error)/.test(data.type)) { wire.answers.push(data); if (wire.swallow && data.type !== 'reported') return; }
+      ws.send(message);
+    });
+  });
+  return wire;
+}
+// 조용한 방에 들어가 버그 제보를 누르고 제보 틱을 돌려준다.
+async function openReport(page: Page, wire: Awaited<ReturnType<typeof reportWire>>) {
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#connection')).toContainText('분대 연결됨');
+  await page.locator('#report').click();
+  await expect(page.locator('#report-note')).toBeVisible();
+  return wire.answers.at(-1)!.tick!;
+}
+
+test('a bug report note sent while reconnecting stays, says so, and joins its report once after the reconnect', async ({ page }) => {
+  // 이슈 #69: 재접속 중에 Enter를 누르면 글이 사라지고 보내지지도 않았다.
+  const wire = await reportWire(page);
+  const tick = await openReport(page, wire);
+  const text = page.locator('#report-text');
+  await text.fill('적이 벽을 지나갔어요');
+  wire.cut();
+  await expect(page.locator('#connection')).toContainText('재접속 중');
+  await text.press('Enter');
+  await expect(page.locator('#toast')).toContainText('아직 보내지 못했습니다');
+  await expect(page.locator('#report-note label')).toContainText('다시 연결되면 저절로 덧붙입니다');
+  await expect(text).toHaveValue('적이 벽을 지나갔어요');
+  // 기다리는 동안 Enter를 거듭 눌러도 한 번만 나간다. 고칠 수도 없다.
+  await expect(text).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('!');
+  await expect(text).toHaveValue('적이 벽을 지나갔어요');
+  wire.offline = false;
+  await expect(page.locator('#toast')).toContainText('제보에 내용을 덧붙였습니다');
+  await expect(page.locator('#report-note')).toBeHidden();
+  const notes = () => wire.sent.filter(message => message.type === 'reportNote');
+  expect(notes()).toEqual([{ type: 'reportNote', tick, text: '적이 벽을 지나갔어요' }]);
+  expect(wire.answers.at(-1)).toEqual({ type: 'reportNoted', tick });
+  // 다시 끊겼다 붙어도 또 보내지 않고, 다음 제보의 입력란은 빈 채로 고칠 수 있다.
+  wire.cut();
+  await expect(page.locator('#connection')).toContainText('재접속 중');
+  wire.offline = false;
+  await expect(page.locator('#connection')).toContainText('분대 연결됨');
+  await expect(page.locator('#report-note')).toBeHidden();
+  await expect(async () => {
+    await page.locator('#report').click();
+    await expect(page.locator('#report-note')).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15000 });
+  await expect(text).toBeEditable();
+  await expect(text).toHaveValue('');
+  await expect(page.locator('#report-note label')).toContainText('무엇이 이상했나요?');
+  await expect(page.getByRole('button', { name: '덧붙이기' })).toBeEnabled();
+  expect(notes()).toHaveLength(1);
+});
+
+test('a waiting bug report note is dropped by Escape, by closing it, and by leaving the operation', async ({ page }) => {
+  const wire = await reportWire(page);
+  const text = page.locator('#report-text');
+  for (const way of ['Escape', 'close', 'leave'] as const) {
+    await openReport(page, wire);
+    await text.fill('그만둘 글');
+    wire.cut();
+    await expect(page.locator('#connection')).toContainText('재접속 중');
+    // 버튼으로 덧붙여도 포커스가 입력란에 남아 Esc가 듣는다.
+    await page.getByRole('button', { name: '덧붙이기' }).click();
+    await expect(page.locator('#report-note label')).toContainText('다시 연결되면');
+    if (way === 'Escape') await page.keyboard.press('Escape');
+    else if (way === 'close') await page.locator('#report-close').click();
+    else await page.locator('#leave').click();
+    await expect(page.locator('#report-note')).toBeHidden();
+    await expect(text).toHaveValue('');
+    wire.offline = false;
+    if (way === 'leave') {
+      await page.locator('#create').click();
+      await expect(page.locator('#connection')).toContainText('분대 연결됨');
+      await expect(page.locator('#report-note')).toBeHidden();
+    }
+    await expect(page.locator('#connection')).toContainText('분대 연결됨');
+    // 핑의 답까지 받으면 붙자마자 보낸 것이 있었다면 이미 적혔다.
+    await expect(page.locator('#performance')).toContainText('ms');
+    await page.waitForTimeout(300);
+    expect(wire.sent.filter(message => message.type === 'reportNote'), way).toEqual([]);
+    // 다음 차례는 새 방에서 한다(같은 대원은 5초에 한 번만 제보한다).
+    await page.evaluate(() => { sessionStorage.clear(); localStorage.removeItem('argus-squad'); });
+  }
+});
+
+test('a bug report note whose answer never came is sent again, and a repeat the server already has counts as done', async ({ page }) => {
+  // 보낸 직후 끊기면 닿았는지 알 수 없다. 글을 되살려 다시 보내고, 서버가 이미 받은 것이면 덧붙인 것으로 알린다.
+  const refusal = /const alreadyNotedText = '([^']+)'/.exec(readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8'))![1];
+  expect(readFileSync(new URL('../../server/Argus.Server/Networking/RoomHost.cs', import.meta.url), 'utf8')).toContain(`failure = "${refusal}";`);
+  const wire = await reportWire(page);
+  const tick = await openReport(page, wire);
+  wire.swallow = true;
+  await page.locator('#report-text').fill('한 번만');
+  await page.locator('#report-text').press('Enter');
+  await expect(page.locator('#report-note')).toBeHidden();
+  await expect.poll(() => wire.answers.at(-1)?.type).toBe('reportNoted');
+  wire.cut();
+  await expect(page.locator('#report-note')).toBeVisible();
+  await expect(page.locator('#report-text')).toHaveValue('한 번만');
+  await expect(page.locator('#report-note label')).toContainText('다시 연결되면');
+  wire.swallow = false;
+  wire.offline = false;
+  await expect(page.locator('#toast')).toContainText('제보에 내용을 덧붙였습니다');
+  expect(await page.locator('#toast').textContent()).not.toContain(refusal);
+  await expect(page.locator('#report-note')).toBeHidden();
+  expect(wire.answers.at(-1)).toEqual({ type: 'error', message: refusal });
+  expect(wire.sent.filter(message => message.type === 'reportNote')).toEqual([1, 2].map(() => ({ type: 'reportNote', tick, text: '한 번만' })));
 });
 
 test('leaving while the graphics are still loading goes back to the lobby, and the next room opens', async ({ page }) => {

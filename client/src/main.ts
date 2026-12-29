@@ -466,6 +466,14 @@ const mouseButtons = new Set<number>();
 let lastNotice = 0;
 // 내용을 덧붙일 버그 제보의 틱이다. 입력란을 닫으면 비운다.
 let reportTick: number | null = null;
+// 입력란의 글을 덧붙이기로 했는데 연결이 끊겨 보내지 못했다(이슈 #69). 입력란을 열어 둔 채 다시 연결되면 한 번 보낸다. 닫으면 보내지 않는다.
+let noteWaits = false;
+// 보냈지만 서버가 아직 답하지 않은 제보 내용이다. 답을 받기 전에 끊기면 닿았는지 알 수 없으므로 입력란에 되살려 다시 보낸다. 닿았던 것이면
+// 서버가 두 번째를 거절한다(alreadyNotedText). at은 보낸 때다(performance.now).
+let sentNote: { tick: number; text: string; at: number } | undefined;
+// 서버가 이미 내용을 덧붙인 제보라고 거절할 때의 글이다(서버 RoomHost.ReportNote). 다시 보낸 글에 이 답이 오면 앞에 보낸 것이 닿은 것이다.
+// 서버의 글자를 바꾸면 함께 고친다. game.spec이 두 파일의 글자가 같은지 본다.
+const alreadyNotedText = '이미 내용을 덧붙인 제보입니다.';
 let toastTimer = 0;
 // 알림 줄마다 3.5초 동안 보이고 최대 세 줄까지 쌓인다(낮은 터치 화면은 한 줄씩, singleToast). 안내가 몰려 와도 앞의 것이 곧바로 지워지지 않는다.
 // left는 그 줄을 앞으로 더 보일 밀리초다.
@@ -1091,11 +1099,21 @@ function connect() {
   status('연결 중');
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
   socket = ws;
-  ws.addEventListener('open', () => { ws.send(JSON.stringify({ type: 'hello', room: guest!.room, token: guest!.token })); });
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify({ type: 'hello', room: guest!.room, token: guest!.token }));
+    // 끊긴 동안 덧붙이기로 한 제보 내용을 보낸다. 서버는 메시지를 차례로 처리하므로 첫 스냅샷을 기다리지 않아도 이 대원의 글로 받는다.
+    if (noteWaits && reportTick !== null) sendReportNote(reportTick, $<HTMLInputElement>('report-text').value);
+  });
   ws.addEventListener('message', event => {
     if (socket !== ws) return;
     const message = JSON.parse(event.data);
-    if (message.type === 'pong') { ping = Math.round(performance.now() - message.sent); return; }
+    if (message.type === 'pong') {
+      ping = Math.round(performance.now() - message.sent);
+      // 서버는 차례로 답하므로, 제보 내용보다 나중에 보낸 ping의 답이 왔으면 그 내용의 답(거절 포함)은 이미 왔다. 더 쥐고 있지 않는다.
+      if (sentNote && message.sent > sentNote.at) sentNote = undefined;
+      return;
+    }
+    if (message.type === 'error' && sentNote && message.message === alreadyNotedText) { sentNote = undefined; toast(reportNotedNotice, false); return; }
     if (message.type === 'error') { deployRequested = false; yieldRequested = false; toast(message.message); updateUi(); return; }
     // 서버가 제보를 이 방의 기록에 남겼다. 방 코드와 틱을 알려 주면 그 순간을 그대로 다시 돌려 볼 수 있다.
     // 내용을 적을 입력란을 연다. 싸우는 중일 수 있으므로 키보드를 빼앗지 않도록 입력란으로 커서를 옮기지는 않는다.
@@ -1105,7 +1123,7 @@ function connect() {
       $('report-note').hidden = false;
       return;
     }
-    if (message.type === 'reportNoted') { toast('제보에 내용을 덧붙였습니다.', false); return; }
+    if (message.type === 'reportNoted') { sentNote = undefined; toast(reportNotedNotice, false); return; }
     // 분대가 다음 작전을 시작했다(이슈 #46). 끝난 작전의 연결로만 오고, 방 코드만 담는다(분대 주소는 오지 않는다). 결과 화면의 버튼이 한 번 눌러 따라가게 한다.
     // 저절로 끌고 가지 않는다. 결과를 보던 사람이 장비를 바꾸거나 쉬어 갈 수 있다.
     if (message.type === 'next') {
@@ -1200,6 +1218,8 @@ function connect() {
     }
     if (event.code === 4001) { leave(); showLobbyError('같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'); return; }
     status('재접속 중');
+    // 답을 받지 못한 제보 내용은 닿았는지 알 수 없다. 입력란에 되살려 두고 다시 연결되면 보낸다.
+    if (sentNote) waitToSendNote(sentNote.tick, sentNote.text);
     if (lostAt === undefined) lostAt = Date.now();
     // 결과 화면에서는 이어질 임무가 없다. 끝난 방이 닫히면(끝난 지 5분, 이슈 #50) 서버가 1000으로 닫아 이 알림 뒤에 1008로 로비에 간다.
     toast(snapshot?.room === guest.room && snapshot.phase === 'ended' ? '연결을 복구하고 있습니다.' : '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
@@ -1282,6 +1302,7 @@ function leave() {
   deployRequested = false;
   yieldRequested = false;
   closeReportNote();
+  sentNote = undefined;
   removeTab(guestKey);
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
   tutorialRoom = undefined; tutorialHurts = undefined; tutorialSupplied = false; tutorialHurtUntil = 0; drillKinds.clear();
@@ -1766,17 +1787,44 @@ $('report').addEventListener('click', () => {
 $('report-note').addEventListener('submit', event => {
   event.preventDefault();
   const text = Array.from($<HTMLInputElement>('report-text').value.trim()).slice(0, 200).join('');
-  if (text && reportTick !== null) send({ type: 'reportNote', tick: reportTick, text });
-  closeReportNote();
+  if (!text || reportTick === null) { closeReportNote(); return; }
+  if (sendReportNote(reportTick, text)) return;
+  waitToSendNote(reportTick, text);
+  toast('아직 보내지 못했습니다 · 다시 연결되면 제보에 덧붙입니다');
+  // 덧붙이기 버튼을 눌렀으면 그 버튼이 막혀 포커스를 잃는다. 입력란에 두어 Esc로 그만둘 수 있게 한다. 읽기 전용이라 휴대폰의 자판은 뜨지 않는다.
+  $('report-text').focus();
 });
 $('report-close').addEventListener('click', () => closeReportNote());
 $('report-text').addEventListener('keydown', event => { if (event.key === 'Escape') closeReportNote(); });
+const reportNotedNotice = '제보에 내용을 덧붙였습니다.';
+const reportLabel = document.querySelector<HTMLElement>('#report-note label')!, reportQuestion = reportLabel.textContent!;
+// 제보 내용을 보내고 입력란을 닫는다. 연결이 없어 보내지 못했으면 거짓이고 입력란은 그대로다.
+function sendReportNote(tick: number, text: string) {
+  if (!send({ type: 'reportNote', tick, text })) return false;
+  closeReportNote();
+  sentNote = { tick, text, at: performance.now() };
+  return true;
+}
+// 연결이 없는 동안 제보 내용을 입력란에 둔 채 다시 연결되기를 기다린다. 고치다 만 글이 저절로 나가지 않게 그동안은 고칠 수 없다.
+function waitToSendNote(tick: number, text: string) {
+  sentNote = undefined;
+  reportTick = tick;
+  showReportNote(text, true);
+}
 function closeReportNote() {
-  const input = $<HTMLInputElement>('report-text');
-  input.blur();
-  input.value = '';
-  $('report-note').hidden = true;
+  $('report-text').blur();
   reportTick = null;
+  showReportNote('', false);
+  $('report-note').hidden = true;
+}
+function showReportNote(text: string, waits: boolean) {
+  noteWaits = waits;
+  const input = $<HTMLInputElement>('report-text');
+  input.value = text;
+  input.readOnly = waits;
+  document.querySelector<HTMLButtonElement>('#report-note [type="submit"]')!.disabled = waits;
+  reportLabel.textContent = waits ? '아직 보내지 못했습니다. 다시 연결되면 저절로 덧붙입니다. 닫으면 보내지 않습니다.' : reportQuestion;
+  $('report-note').hidden = false;
 }
 // 결과 카드가 막는 동안의 누름이다. 아직 싸우던 손이므로 더 막는다(holdResult).
 $('result').addEventListener('pointerdown', () => {
