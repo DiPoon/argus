@@ -406,6 +406,59 @@ test('without the clipboard API the link is copied through a selection, and a co
   expect(await page.locator('textarea').count()).toBe(0);
 });
 
+test('a copy that ends after leaving says nothing in the next room and does not start the fallback copy', async ({ page, browser }) => {
+  // 이슈 #73: A 방에서 시작한 복사가 B 방에 들어간 뒤 실패하면 B 방의 화면에 A의 초대 코드가 떴다.
+  const context = await browser.newContext();
+  try {
+    const host = await context.newPage();
+    const next = await openRoom(host, 'Next');
+    await page.addInitScript(() => {
+      const state = { settle: [] as ((ok: boolean) => void)[], fallbacks: 0, notices: [] as string[] };
+      Object.assign(window, { copying: state });
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: () => new Promise<void>((resolve, reject) => state.settle.push(ok => ok ? resolve() : reject(new DOMException('denied', 'NotAllowedError')))),
+      } });
+      document.execCommand = () => { state.fallbacks += 1; return false; };
+    });
+    const state = () => page.evaluate(() => { const { settle, fallbacks } = (window as unknown as { copying: { settle: unknown[]; fallbacks: number } }).copying; return [settle.length, fallbacks]; });
+    // 결과를 정하고, 그 뒤의 처리가 끝난 다음의 알림을 읽는다.
+    const settle = (ok: boolean) => page.evaluate(async ok => {
+      const copying = (window as unknown as { copying: { settle: ((ok: boolean) => void)[] } }).copying;
+      copying.settle.pop()!(ok);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return document.getElementById('toast')!.textContent!;
+    }, ok);
+    const copy = page.getByRole('button', { name: /초대 링크 복사/ });
+    let pressed = 0;
+    for (const ok of [false, true]) for (const where of ['lobby', 'room'] as const) {
+      const scene = `${ok ? '성공' : '실패'}, ${where}`;
+      const code = await openRoom(page, 'Late');
+      await copy.click();
+      pressed = (await state())[0];
+      expect(pressed, scene).toBe(1);
+      await page.locator('#leave').click();
+      await expect(page.locator('#lobby')).toBeVisible();
+      if (where === 'room') {
+        await page.locator('#room-input').fill(next);
+        await page.locator('#join').click();
+        await expect(page.locator('#room-code')).toHaveText(next);
+      }
+      const shown = await settle(ok);
+      expect(shown, scene).not.toContain(code);
+      expect(shown, scene).not.toMatch(/복사/);
+      expect((await state())[1], `${scene}: 대체 복사`).toBe(0);
+      if (where === 'room') await page.locator('#leave').click();
+    }
+    // 같은 방에 머물렀으면 늦게 끝나도 알린다.
+    const code = await openRoom(page, 'Late');
+    await copy.click();
+    expect(await settle(false)).toContain(`복사하지 못했습니다. 초대 코드: ${code}`);
+    expect((await state())[1]).toBe(1);
+    await copy.click();
+    expect(await settle(true)).toMatch(/링크를 복사했습니다/);
+  } finally { await context.close(); }
+});
+
 test('on a phone the invited lobby still fits one screen, and a tap on the first button joins', async ({ browser }) => {
   const host = await browser.newContext();
   const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });

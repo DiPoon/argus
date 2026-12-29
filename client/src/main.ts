@@ -1632,10 +1632,12 @@ function focusCallsign() {
 }
 // 글을 클립보드에 넣는다. navigator.clipboard는 보안 문맥(https, localhost)에만 있다. 사설 주소로 연 화면(같은 공유기의 휴대폰)에는
 // 없으므로, 그때와 권한이 없어 실패했을 때는 화면 밖의 입력란을 골라 복사한다. 입력란은 읽기 전용이라 휴대폰에서 자판이 뜨지 않는다.
-async function copyText(text: string): Promise<boolean> {
+// still이 거짓이면(누른 방에서 나갔으면) 그 방법을 시작하지 않는다. 다른 방에서 뒤늦게 지난 방의 링크를 복사하고 포커스를 옮기지 않게 한다(이슈 #73).
+async function copyText(text: string, still: () => boolean): Promise<boolean> {
   try {
     if (navigator.clipboard) { await navigator.clipboard.writeText(text); return true; }
   } catch { /* 아래 방법으로 한 번 더 해 본다. */ }
+  if (!still()) return false;
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const holder = document.createElement('textarea');
   holder.value = text;
@@ -1659,9 +1661,13 @@ async function copyText(text: string): Promise<boolean> {
 // 그 뒤로도 같은 링크로 분대의 작전에 들어온다. 방 코드로 들어간 방이면 예전처럼 그 방의 초대 링크다. 그 사람은 분대 주소를 모르고 서버도 알려 주지 않는다.
 $('copy-code').addEventListener('click', async () => {
   if (!guest) return;
-  const room = guest.room;
+  const pressed = guest, room = guest.room;
   const squad = squadRoom?.room === room ? squadRoom.squad : undefined;
-  const copied = await copyText(squad ? squadLink(location.origin, location.pathname, squad) : inviteLink(location.origin, location.pathname, room));
+  // 권한 창을 띄워 두면 결과가 한참 뒤에 온다. 그 사이에 나갔으면 알리지 않는다. 알렸을 때는 다음 방의 화면에 지난 방의 초대 코드가 떴다(이슈 #73).
+  // 방 코드가 아니라 참가(guest)로 견준다. 같은 방에 다시 들어왔어도 나갈 때 비운 알림이 되살아나지 않는다.
+  const still = () => guest === pressed;
+  const copied = await copyText(squad ? squadLink(location.origin, location.pathname, squad) : inviteLink(location.origin, location.pathname, room), still);
+  if (!still()) return;
   toast(copied ? (squad ? squadCopiedNotices : copiedNotices)[linkReach(location.hostname)] : `복사하지 못했습니다. 초대 코드: ${room}`);
 });
 // 아무도 없는 분대의 작전에 그대로 들어간다(바꾸지 않는다).
