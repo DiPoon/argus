@@ -1108,6 +1108,8 @@ for (const ready of ['in the next room', 'in the lobby'] as const) test(`leaving
   await page.goto(quietRoom);
   await page.locator('#create').click();
   await expect(page.locator('#operation')).toBeVisible();
+  // 준비하는 동안 켠 전체 지도는 나온 방의 것이다. 다음 방으로 넘어가지 않는다(아래에서 착지한 뒤의 미니맵으로 본다).
+  await page.keyboard.press('m');
   const left = page.waitForRequest(/\/leave$/);
   await page.locator('#leave').click();
   await expect(page.locator('#lobby')).toBeVisible();
@@ -1133,7 +1135,28 @@ for (const ready of ['in the next room', 'in the lobby'] as const) test(`leaving
   await expect(page.locator('#deploy')).toBeEnabled();
   // 나온 방이 기다리던 것은 접속하지 않는다.
   expect(sockets).toBe(1);
+  await page.locator('#deploy').click();
+  await expect.poll(() => me.player?.state, { timeout: 10000 }).toBe('alive');
+  await expect(page.locator('#minimap')).toBeVisible();
   expect(me.errors).toEqual([]);
+});
+
+test('an operation screen that cannot open goes back to the lobby and says so, and the next press opens it', async ({ page }) => {
+  // 들어가기는 작전 화면이 열리기를 기다리지 않으므로, 여는 중의 예외를 여는 쪽이 알린다. 알리지 않으면 움직이지 않는 작전 화면에 갇힌다.
+  await page.addInitScript(() => {
+    const Plain = window.WebSocket;
+    let broken = true;
+    window.WebSocket = new Proxy(Plain, { construct(target, args) { if (broken) { broken = false; throw new Error('접속을 만들 수 없음'); } return Reflect.construct(target, args); } });
+  });
+  const me = observe(page);
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#lobby-error')).toHaveText('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
+  await expect(page.locator('#lobby-error')).toBeVisible();
+  await expect(page.locator('#operation')).toBeHidden();
+  await page.locator('#create').click();
+  await expect.poll(() => me.player?.state).toBe('waiting');
+  await expect(page.locator('#operation')).toBeVisible();
 });
 
 test('the result card shows the kills the server counted for the squad, not the sum of those still on the roster', async ({ page }) => {

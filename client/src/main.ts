@@ -704,7 +704,7 @@ function syncButtons(buttons: number, onMap: boolean, fresh = false) {
 function pressButton(button: number) {
   const action = keySettings.actionOf(mouseInput(button));
   if (!action || mouseButtons.has(button)) return;
-  if (action === 'map') { if (world) world.overview = !world.overview; return; }
+  if (action === 'map') { toggleOverview(); return; }
   const slot = slotOf(action);
   if (slot > 0) {
     if (me()?.state !== 'alive') return;
@@ -1033,6 +1033,16 @@ async function prepareWorld() {
 }
 async function openOperation() {
   const entered = guest;
+  try { await showOperation(entered); }
+  catch (error) {
+    // 여기서 받지 않으면 콘솔에만 남고, 아무것도 움직이지 않는 작전 화면에 갇힌다. enter는 이 일을 기다리지 않는다.
+    console.error(error);
+    if (guest !== entered) return;
+    leave();
+    showLobbyError('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
+  }
+}
+async function showOperation(entered: Guest | undefined) {
   $('lobby').hidden = true; $('welcome').hidden = true; $('operation').hidden = false; document.body.classList.add('operating');
   // 당겨서 새로고침을 막는 규칙은 html에 있어야 한다(style.css). :has()를 쓰지 않으려고 html에도 붙인다.
   document.documentElement.classList.toggle('touch-operating', touchMode);
@@ -1043,8 +1053,14 @@ async function openOperation() {
     if (!made) preparing = undefined;
     if (guest !== entered) return;
     if (!made) { leave(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    // 미니맵까지 갖춘 뒤에 넣는다. 만들다 실패하면 world가 비어 있어 다음에 들어갈 때 다시 한다.
+    made.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
     world = made;
-    world.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
+    // 준비하는 사이에 한 조작을 전한다. 스냅샷 없이도 되는 조작은 서랍과 전체 지도 둘이다. 전하지 않았을 때는 그 사이에 연 서랍을 미니맵이 덮었다
+    // (PR #75 마지막 확인). **스냅샷 없이 world를 바꾸는 조작을 더하면 여기서도 맞춘다.**
+    world.menuOpen = document.body.classList.contains('menu-open');
+    world.overview = overviewAwaits;
+    overviewAwaits = false;
     const canvas = world.app.canvas;
     // 투입을 기다리는 동안 지도의 좌클릭은 투입 위치를 고른다. 서버처럼 분대가 본 칸의 빈 지면에만 투입한다.
     const choosesLanding = () => me()?.state === 'waiting' && snapshot?.phase !== 'ended';
@@ -1237,6 +1253,12 @@ function setMenu(open: boolean) {
 }
 function closeMenu() { setMenu(false); }
 
+// 전체 지도를 켜고 끈다. 그래픽을 준비하는 사이에 누른 것은 적어 두었다가 준비가 끝나면 World에 전한다(openOperation).
+let overviewAwaits = false;
+function toggleOverview() {
+  if (world) world.overview = !world.overview; else overviewAwaits = !overviewAwaits;
+}
+
 // 임무 목표 수다. 합의한 임무 규칙(docs/requirements.md)이 시설 3곳 파괴, 선택 보급품 2개 회수이고, 생성기(MissionGenerator.FacilityCount)와
 // 서버의 시작 안내도 같은 수를 쓴다. 스냅샷에는 분대가 본 시설과 보급만 오므로 s.facilities.length로는 전체 수를 알 수 없다.
 const facilityGoal = 3, supplyGoal = 2;
@@ -1323,6 +1345,7 @@ function leave() {
   // 지난 방의 지도와 미니맵을 비운다(World.reset). 비우지 않으면 다음 방의 첫 스냅샷이 오기 전에 지난 방이 그려진다.
   // 미니맵이 숨으므로 알림도 제자리로 돌아온다.
   if (world) { world.app.ticker.stop(); world.reset(); }
+  overviewAwaits = false;
   $('operation').hidden = true; $('lobby').hidden = false; $('welcome').hidden = true; $('result').hidden = true; $('touch-controls').hidden = true;
   resultAction = undefined;
   lobbyHeldUntil = performance.now() + lobbyHoldMilliseconds;
@@ -2017,7 +2040,7 @@ window.addEventListener('keydown', event => {
   if (pressed > 0 && (me()?.state !== 'alive' || revived)) staleKeys.add(event.code);
   else if (pressed > 0 && !event.repeat) staleKeys.delete(event.code);
   if (event.repeat || fakeShift) return;
-  if (action === 'map' && world) world.overview = !world.overview;
+  if (action === 'map' && guest) toggleOverview();
 });
 window.addEventListener('keyup', event => {
   keys.delete(event.code);
@@ -2100,7 +2123,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.touch-skill'
 }
 $('touch-controls').addEventListener('contextmenu', event => event.preventDefault());
 $('touch-menu').addEventListener('click', () => setMenu(!document.body.classList.contains('menu-open')));
-$('touch-map').addEventListener('click', () => { if (world) world.overview = !world.overview; });
+$('touch-map').addEventListener('click', toggleOverview);
 // 안드로이드 크롬은 전체 화면으로 주소창을 숨기고 가로로 고정할 수 있다. 아이폰 사파리는 페이지 전체 화면을 지원하지 않아 버튼을 숨긴다.
 // 전체 화면은 누름(사용자 동작) 안에서만 켤 수 있다. 터치 기기에서 작전을 시작하거나 참가하는 누름에서도 켠다.
 function enterFullscreen() {

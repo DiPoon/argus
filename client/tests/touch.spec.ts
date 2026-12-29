@@ -534,6 +534,54 @@ test('the kind slot names in the touch lobby break only between words', async ({
   } finally { await context.close(); }
 });
 
+test('a drawer or the whole map opened while the graphics are still loading holds once the operation shows', async ({ browser }) => {
+  // PR #75 마지막 확인: 그래픽을 받는 동안 연 서랍을 미니맵이 덮었고, 그 사이에 누른 지도는 버려졌다. 투입을 기다리는 동안에는 미니맵이 원래
+  // 숨어 있으므로 살아 있을 때 본다. 미니맵은 서랍이 열렸거나 전체 지도면 숨는다.
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  const me = observe(page);
+  let gate: Promise<void> | undefined, load = () => { };
+  const hold = () => { gate = new Promise<void>(resolve => { load = resolve; }); };
+  await page.route(/Renderer.*\.js/, async route => { await gate; await route.continue(); });
+  // 미니맵이 다음 프레임들에도 숨어 있는지 본다.
+  const settled = () => page.evaluate(() => new Promise<boolean>(resolve => window.setTimeout(() => resolve(document.getElementById('minimap')!.hidden), 500)));
+  const menu = page.getByRole('button', { name: '☰ 메뉴' }), map = page.locator('#touch-map');
+  try {
+    // 처음 들어간 방에서 서랍을 연 채 착지한다.
+    hold();
+    await page.goto(quietRoom);
+    await page.getByRole('button', { name: '새 작전 시작' }).tap();
+    await expect(page.locator('#operation')).toBeVisible();
+    await menu.tap();
+    load();
+    await expect.poll(() => me.player?.state).toBe('waiting');
+    await expect(page.locator('body')).toHaveClass(/\bmenu-open\b/);
+    await expect(async () => {
+      await page.locator('#camp').dispatchEvent('click');
+      await expect(page.locator('#deploy')).toBeEnabled({ timeout: 500 });
+    }).toPass();
+    await page.locator('#deploy').dispatchEvent('click');
+    await expect.poll(() => me.player?.state, { timeout: 10000 }).toBe('alive');
+    expect(await settled(), '착지한 뒤의 서랍').toBe(true);
+    await page.evaluate(() => (document.getElementById('touch-menu') as HTMLElement).click());
+    await expect(page.locator('body')).not.toHaveClass(/\bmenu-open\b/);
+    await expect(page.locator('#minimap')).toBeVisible();
+    // 살아 있는 채 새로 고친다. 준비하는 동안 연 서랍과 누른 지도가 남고, 다시 누르면 풀린다. 두 번 누른 지도는 켜지지 않는다.
+    for (const [name, button, taps, hidden] of [['서랍', menu, 1, true], ['지도', map, 1, true], ['두 번 누른 지도', map, 2, false]] as const) {
+      hold();
+      await page.reload();
+      await expect(page.locator('#operation')).toBeVisible();
+      for (let i = 0; i < taps; i++) await button.tap();
+      load();
+      await expect(page.locator('#touch-controls')).toBeVisible();
+      expect(await settled(), name).toBe(hidden);
+      if (hidden) await button.evaluate(element => (element as HTMLElement).click());
+      await expect(page.locator('#minimap'), name).toBeVisible();
+    }
+    expect(me.errors).toEqual([]);
+  } finally { load(); await context.close(); }
+});
+
 test('a new operation fills the screen after the phone turned in the lobby', async ({ browser }) => {
   const context = await browser.newContext(phone);
   const page = await context.newPage();
