@@ -849,6 +849,8 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     const mine = left?.guest ?? savedGuest();
     const token = mine && !tutorial ? mine.token : undefined;
     limit = window.setTimeout(() => abort.abort(), enterMilliseconds);
+    // 요청이 나가지 못했거나 답이 도중에 끊겼으면 우리 글로 알린다. 그대로 두면 브라우저마다 다른 영어 오류("Failed to fetch")가 보였다.
+    const unreachable = (): never => { throw new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); };
     const response = await fetch(inputCode ? `/api/rooms/${inputCode}/join` : squadEntry ? '/api/squads/enter' : '/api/rooms', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
       body: JSON.stringify({
@@ -862,7 +864,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
         // 운영 서버는 거절한다(HTTP 403). 조작을 보는 브라우저 검사가 적이 없는 방(quiet)을 이렇게 만든다.
         ...(tutorial ? { layout: 'tutorial' } : !inputCode && testLayout ? { layout: testLayout } : {}),
       }),
-    });
+    }).catch(unreachable);
     if (!response.ok) {
       const message = await response.json().catch(() => null);
       // 초대받은 방에 들어갈 수 없다는 답이다(방이 없거나, 가득 찼거나, 끝났다). 초대를 치워 새 작전 시작이 다시 주된 버튼이 되게 한다.
@@ -883,7 +885,7 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
       }
       throw new Error(message?.error ?? '잠시 뒤 다시 참가해 주세요.');
     }
-    guest = await response.json() as Guest;
+    guest = await response.json().catch(unreachable) as Guest;
     // 저장하지 못해도 작전은 연다. 서버에는 이미 대원이 있어, 여기서 멈추면 다시 누를 때마다 대원이 하나씩 늘었다(이슈 #70).
     if (!writeTab(guestKey, JSON.stringify(guest))) toast('참가 정보를 저장하지 못했습니다 · 새로 고치면 이 대원으로 돌아오지 못합니다');
     // 서버가 남겨 둔 그 대원을 돌려줬다. 방금 나온 작전의 몸이면 로비에서 고친 호출명은 쓰지 않고, 장비는 투입하기 전일 때만 쓴다.
@@ -1045,7 +1047,8 @@ async function prepareWorld() {
 // 망이 돌아왔는지 보는 것이면서, WebKit이 기억한 실패를 지우는 일이다. WebKit은 받지 못한 파일을 같은 탭에서는 새로 고쳐도 다시 청하지 않고,
 // 캐시를 거치지 않고 한 번 받은 뒤 새로 고쳐야 다시 가져온다(2026-12-29 Playwright로 잼). 404는 서버가 새 판으로 바뀐 것이라 새로 고치면 풀린다.
 // 답하지 않는 망이면 받지 못한 것으로 친다. 제한이 없으면 안내 없이 빈 작전 화면에 남고, 나갔다 다시 눌러도 이 답을 기다렸다. 서버는 아직 한 번도
-// 접속하지 않은 대원의 자리를 15초(Rules.FirstConnectSeconds) 뒤에 비우므로, 새로 고쳐 접속할 틈이 남게 그보다 짧게 둔다.
+// 접속하지 않은 대원의 자리를 15초(Rules.FirstConnectSeconds) 뒤에 비운다. 처음 받기가 곧 실패했으면 그 안에 새로 고쳐 같은 대원으로 들어간다. 실패하기까지
+// 걸린 시간은 여기서 세지 않는다. 합쳐 15초를 넘기면 새로 고친 뒤 참가 정보가 만료됐다는 안내를 보고 한 번 더 누른다.
 const refetchMilliseconds = 8_000;
 async function refetchGraphics() {
   const abort = new AbortController();

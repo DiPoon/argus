@@ -1141,6 +1141,33 @@ for (const ready of ['in the next room', 'in the lobby'] as const) test(`leaving
   expect(me.errors).toEqual([]);
 });
 
+test('an entry that never reaches the server says to check the connection, not the browser\'s own error, and the server\'s own words stay', async ({ page }) => {
+  // 이슈 #76: 그래픽 파일을 받지 못했다는 안내를 읽고 망이 돌아오기 전에 다시 누르면 "Failed to fetch" 같은 브라우저의 영어 오류가 보였다.
+  const text = '서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+  let answer: 'none' | 'broken' | 'server' = 'none';
+  await page.route(/\/api\/(squads\/enter|rooms|rooms\/\w+\/join)$/, route =>
+    answer === 'none' ? route.abort('connectionfailed') : answer === 'broken' ? route.fulfill({ status: 200, contentType: 'application/json', body: '{"room":' }) : route.continue());
+  await page.goto(quietRoom);
+  for (const kind of ['none', 'broken'] as const) {
+    answer = kind;
+    await page.locator('#room-input').fill('');
+    await page.locator('#create').click();
+    await expect(page.locator('#lobby-error')).toHaveText(text);
+    await page.locator('#room-input').fill('ABCDEF');
+    await page.locator('#join').click();
+    // 누르면 글을 먼저 비우고, 답을 받은 뒤 버튼이 풀린다.
+    await expect(page.locator('#join')).toBeEnabled();
+    await expect(page.locator('#lobby-error')).toHaveText(text);
+  }
+  // 서버가 준 까닭은 그대로 보인다.
+  answer = 'server';
+  const refused = page.waitForResponse(/\/api\/rooms\/ABCDEF\/join$/);
+  await page.locator('#join').click();
+  const { error } = await (await refused).json() as { error: string };
+  expect(error).not.toBe(text);
+  await expect(page.locator('#lobby-error')).toHaveText(error);
+});
+
 test('an operation screen that cannot open goes back to the lobby and says so, and joining that room again is the same member', async ({ page }) => {
   // 들어가기는 작전 화면이 열리기를 기다리지 않으므로, 여는 중의 예외를 여는 쪽이 알린다. 알리지 않으면 움직이지 않는 작전 화면에 갇힌다.
   await page.addInitScript(() => {
