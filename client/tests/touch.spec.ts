@@ -503,6 +503,37 @@ test('the smallest upright phone shows the whole lobby without scrolling the pag
   } finally { await context.close(); }
 });
 
+test('the kind slot names in the touch lobby break only between words', async ({ browser }) => {
+  // 이슈 #74: 좁은 화면에서 "1번 타격 칸"이 "타/격 칸"으로 꺾였다. 검사 글꼴은 실제 한글 글꼴보다 좁아 꺾이지 않으므로 글자를 키운 것도 함께 본다.
+  const context = await browser.newContext({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    await page.goto(quietRoom);
+    const names = page.locator('.touch-gear .kind-slot legend strong');
+    await expect(names).toHaveText(['1번 타격 칸', '2번 방어 칸', '3번 잡기 칸']);
+    let broken = 0;
+    for (const size of [10, 11, 12, 13]) for (const [width, height] of [[320, 533], [340, 600], [360, 640], [375, 667], [390, 844], [412, 915], [480, 320], [533, 320], [568, 320], [640, 360]]) {
+      await page.setViewportSize({ width, height });
+      // 낱말마다 첫 글자와 끝 글자가 같은 줄에 있는지 본다.
+      const words = await names.evaluateAll((elements, size) => elements.flatMap(element => {
+        (element.parentElement as HTMLElement).style.fontSize = `${size}px`;
+        const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT), found: { word: string; split: boolean; top: number }[] = [];
+        for (let node = walk.nextNode() as Text | null; node; node = walk.nextNode() as Text | null) for (const match of node.data.matchAll(/\S+/g)) {
+          const top = (index: number) => { const range = document.createRange(); range.setStart(node!, index); range.setEnd(node!, index + 1); return range.getClientRects()[0].top; };
+          const first = top(match.index), last = top(match.index + match[0].length - 1);
+          found.push({ word: match[0], split: Math.abs(first - last) > 3, top: first });
+        }
+        return found;
+      }), size);
+      expect(words.map(entry => entry.word), `${width}×${height} ${size}px`).toEqual(['1번', '타격', '칸', '2번', '방어', '칸', '3번', '잡기', '칸']);
+      expect(words.filter(entry => entry.split), `${width}×${height} ${size}px`).toEqual([]);
+      if (Math.abs(words[0].top - words[2].top) > 3) broken += 1;
+    }
+    // 두 줄로 꺾이는 크기가 정말 있어야 위의 확인이 뜻이 있다.
+    expect(broken).toBeGreaterThan(0);
+  } finally { await context.close(); }
+});
+
 test('a new operation fills the screen after the phone turned in the lobby', async ({ browser }) => {
   const context = await browser.newContext(phone);
   const page = await context.newPage();
