@@ -27,6 +27,8 @@ internal static class LifecycleTests
         tests.Add(new TestCase("Facilities must be destroyed before extraction can finish", Extraction));
         tests.Add(new TestCase("Guest tokens, replacement and reconnect preserve identity and resources", Reconnect));
         tests.Add(new TestCase("Disconnected slots expire and cannot keep a solo mission alive", Expiry));
+        tests.Add(new TestCase("The squad's kills keep those of a member whose reconnect grace ran out, during the mission or on the result screen", SquadKillsOutliveMembers));
+        tests.Add(new TestCase("The state summary tells apart rooms that differ only in the squad's kills", SquadKillsInStateHash));
         tests.Add(new TestCase("Snapshots omit hidden enemy actions and effects and share teammate sight", Visibility));
         tests.Add(new TestCase("Deployment never discloses hidden occupancy; a blocked arrival lands nearby without overlap", BlockedDeployment));
         tests.Add(new TestCase("A broadcast serializes the shared part once and matches a snapshot built for one recipient", SharedSnapshot));
@@ -467,6 +469,77 @@ internal static class LifecycleTests
         Advance(f.Match, 1.1);
         Equal(f.Match.Players.Count, 0);
         Equal(f.Match.Result, "failure");
+    }
+
+    // 결과 화면의 분대 처치다(이슈 #71). 명단의 처치를 더하던 때는 나간 대원의 유예가 끝나는 순간 그 대원의 처치가 빠졌다.
+    private static void SquadKillsOutliveMembers()
+    {
+        // 작전이 끝난 뒤 A가 나가는 장면과, 작전 도중에 A가 빠지고 그 뒤에 작전이 끝나는 장면이다.
+        bool[] leavesAfterEnd = new bool[] { true, false };
+        for (int i = 0; i < leavesAfterEnd.Length; i++)
+        {
+            Pad pad = new Pad();
+            Match match = pad.F.Match;
+            Player first = pad.F.Player;
+            Player second = Ally(pad.F, "scout");
+            Equal(SquadKillsSent(match, second), 0);
+            Target(pad.F);
+            pad.Tap(1);
+            Advance(match, 1);
+            Equal(first.Kills, 1);
+            Equal(SquadKillsSent(match, second), 1);
+            if (leavesAfterEnd[i])
+            {
+                EndByWipe(match);
+            }
+            match.Leave(first);
+            match.Disconnect(first);
+            // 유예의 마지막 틱까지는 명단에 있다. 그때 다시 보는 값도 같다.
+            StepUntil(match, match.Tick + Rules.ToTicks(match.Rules.ReconnectSeconds));
+            Check(match.Players.Contains(first), "유예가 끝나기 전에 명단에서 빠졌습니다");
+            Equal(SquadKillsSent(match, first), 1);
+            match.Step();
+            Check(!match.Players.Contains(first), "유예가 끝났는데 명단에 남아 있습니다");
+            Equal(SquadKillsSent(match, second), 1);
+            if (!leavesAfterEnd[i])
+            {
+                // 남은 대원의 처치는 이어서 더해지고, 뒤늦게 들어온 사람도 같은 수를 받는다.
+                Player late = match.Join("late", "late")!;
+                Equal(SquadKillsSent(match, late), 1);
+                EndByWipe(match);
+                Equal(SquadKillsSent(match, late), 1);
+            }
+            Equal(match.Phase, "ended");
+            Equal(SquadKillsSent(match, second), 1);
+        }
+    }
+
+    // 그 대원이 받는 스냅샷의 분대 처치다. 실제로 보내는 JSON에서 읽는다.
+    private static int SquadKillsSent(Match match, Player recipient)
+    {
+        using JsonDocument json = JsonDocument.Parse(Snapshot.Create(match, recipient, RoomHost.Json));
+        return json.RootElement.GetProperty("squadKills").GetInt32();
+    }
+
+    // 살아 있는 대원을 모두 쓰러진 것으로 만들어 작전을 실패로 끝낸다.
+    private static void EndByWipe(Match match)
+    {
+        for (int i = 0; i < match.Players.Count; i++)
+        {
+            match.Players[i].State = "waiting";
+        }
+        match.Step();
+        Equal(match.Phase, "ended");
+    }
+
+    private static void SquadKillsInStateHash()
+    {
+        Fixture one = new Fixture();
+        Fixture other = new Fixture();
+        Equal(one.Match.StateHash(), other.Match.StateHash());
+        // 처치한 대원이 빠진 뒤에는 이 값만 다를 수 있다. 바깥에서 바꾸는 길이 없는 값이라 검사에서만 직접 넣는다.
+        typeof(Match).GetProperty(nameof(Match.SquadKills))!.SetValue(other.Match, 1);
+        Check(one.Match.StateHash() != other.Match.StateHash(), "분대 처치만 다른데 상태 요약이 같습니다");
     }
 
     private static void Visibility()

@@ -59,6 +59,8 @@ export interface Snapshot {
   walls: string; mapRevision: number;
   // 투입 자리의 수다(이슈 #47). 방에는 이보다 많은 사람이 들고, 자리 없는 사람은 구경한다.
   seats: number;
+  // 작전이 시작된 뒤 분대가 처치한 적의 수다. 나간 대원의 처치도 들어 있어 결과 화면은 명단의 kills를 더하지 않고 이것을 쓴다(이슈 #71).
+  squadKills: number;
   // 탈출 지점은 분대가 그 칸을 보기 전까지 null이다. 시설과 보급도 본 칸에 있는 것만 온다(protocol v5).
   extraction: (Position & { progress: number; duration: number; unlocked: boolean }) | null;
   map: { width: number; height: number; cell: number; columns: number; rows: number; campX: number; campY: number };

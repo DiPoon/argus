@@ -1563,7 +1563,9 @@ function updateUi() {
   // 종료 카드가 보이는 동안이다. CSS가 :has() 없이 이 상태를 고른다(임무 진행과 알림 숨김).
   document.body.classList.toggle('ended', ended);
   if (ended) {
-    const success = s.result === 'success', kills = s.players.reduce((sum, member) => sum + member.kills, 0);
+    const success = s.result === 'success';
+    // 분대 처치는 서버가 세는 누적 값이다. 명단의 kills를 더하면 나간 대원의 유예가 끝날 때 그 대원의 처치가 빠졌다(이슈 #71).
+    const kills = s.squadKills;
     // 훈련이 끝나면 로비로 간다. 실전에서 달라지는 것(섞여 오는 적, 시설, 엘리트)을 한 줄로 알린다.
     setText('result-kicker', tutorial ? 'TRAINING' : firstTexts.get('result-kicker')!);
     // 분대 주소로 들어간 방이면 다음 작전 버튼이 곧바로 분대의 다음 작전에 들어간다(있으면 참가, 없으면 시작, 이슈 #46). 호출명과 장비는 그대로다.

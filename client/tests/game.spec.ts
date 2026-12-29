@@ -968,6 +968,15 @@ test('the bug report button stamps the moment at once and takes a note without f
   expect(me.errors).toEqual([]);
 });
 
+test('the result card shows the kills the server counted for the squad, not the sum of those still on the roster', async ({ page }) => {
+  // 이슈 #71: 먼저 나간 대원의 재접속 유예가 끝나면 명단에서 빠지는데, 결과 화면이 명단의 처치를 더해 분대 처치가 줄었다.
+  const wire = await relay(page);
+  wire.change = data => ({ ...data, phase: 'ended', result: 'success', squadKills: 3, players: data.players.map(player => ({ ...player, kills: 1 })) });
+  await page.goto(quietRoom);
+  await page.locator('#create').click();
+  await expect(page.locator('#result-stats')).toContainText('3분대 처치');
+});
+
 test('a client that closes first gets a clean close back', async ({ page, request }) => {
   const guest = await (await request.post('/api/rooms', { data: { name: 'Closer' } })).json();
   // 실제 사용자처럼 브라우저의 WebSocket으로 잰다. 검사 프로그램(Node)의 WebSocket은 압축된 마지막 스냅샷을 푸는 사이에 서버가
