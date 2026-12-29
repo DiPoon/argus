@@ -59,6 +59,7 @@ public static class Snapshot
         // 벽 자체는 수신자별 부분이 담는다. 판 번호는 매번 보내 클라이언트가 바뀐 것을 알게 한다.
         // 벽이 부서지거나 분대가 본 칸이 늘면 바뀐다.
         message.MapRevision = match.WallsRevision;
+        message.SquadKills = match.SquadKills;
         for (int i = 0; i < match.Players.Count; i++)
         {
             message.Players.Add(CreatePlayer(match, match.Players[i]));

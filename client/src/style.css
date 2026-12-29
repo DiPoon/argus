@@ -1657,6 +1657,9 @@ body { --touch-skills-edge-w:104px }
 .touch-gear-note b { color:var(--lime); font-weight:500 }
 .touch-gear .equipment-options { margin:0; gap:5px }
 .touch-gear .kind-slot { margin-top:0; grid-template-columns:1fr }
+/* 칸 이름표("1번 타격 칸")는 낱말 사이에서만 꺾는다. 폭 320~375px 세로 화면과 533·568px 가로 화면의 한글 글꼴에서 "타/격 칸"으로 꺾였다(이슈 #74).
+   이름표에만 준다. 옆의 상성 글("잡기를 파훼")에도 주면 480×320에서 이름표가 세 줄이 되어 로비가 길어진다. */
+.touch-gear .kind-slot legend strong { word-break:keep-all }
 .touch-gear .field-label { font-size:10px }
 .touch-gear .equipment-options label>span { padding:8px }
 .touch-gear .equipment-options b { font-size:12px }

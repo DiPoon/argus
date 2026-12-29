@@ -36,6 +36,9 @@ public sealed partial class Match
     public string? Result { get; private set; }
     // 대원이 방에서 빠질 때마다 늘어난다. 방 관리 쪽이 토큰 정리가 필요한지 알 때 쓴다.
     public int Departures { get; private set; }
+    // 작전이 시작된 뒤 분대가 처치한 적의 수다. 대원마다 세는 값(Player.Kills)을 더해 구하지 않는다. 재접속 유예가 끝나 명단에서 빠진 대원의
+    // 처치가 결과 화면에서 사라졌다(이슈 #71).
+    public int SquadKills { get; private set; }
     // 진행을 다시 돌릴 수 있도록 바깥 요청을 적는 곳이다. 없으면 적지 않는다.
     // 바깥에서 상태를 바꾸는 공개 메서드는 모두 스스로 적는다. 그런 메서드를 새로 만들면 기록도 함께 넣는다.
     public IMatchRecorder? Recorder { get; set; }
@@ -1185,6 +1188,7 @@ public sealed partial class Match
         if (enemy.Hp == 0)
         {
             owner.Kills++;
+            SquadKills++;
         }
         if (effect != null)
         {

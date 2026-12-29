@@ -10,6 +10,7 @@ import { copiedNotices, inviteLink, linkReach, normalizeRoomCode, readInvite, sq
 import { codesOf, keyInput, mouseButtonOf, mouseInput, ro, sendsMetaKeyups, slotAction, slotOf, withRo, type Action } from './keys';
 import { KeySettings } from './keysettings';
 import { newSquadSecret, readSquadLink, rememberSquad, rememberedSquad, squadKey, squadLink, withoutSquadLink } from './squad';
+import { readTab, removeTab, writeTab } from './tabstore';
 import { affinityNames, applyWallChanges, skillNames, type Affinity, type Guest, type Player, type Snapshot, type SnapshotWire, type Skill, type SquadOperation, type SquadStatus } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -312,13 +313,14 @@ function recallLobby() {
 recallLobby();
 $('lobby').addEventListener('input', rememberLobby);
 
-// 이 탭의 복구 정보다(탭별 sessionStorage, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없으면 지운다.
+// 이 탭의 복구 정보다(탭별 저장소 tabstore.ts, 방에 들어갈 때 적고 나갈 때 지운다). 읽을 수 없는 글이면 지운다.
+const guestKey = 'argus-guest';
 function savedGuest(): Guest | undefined {
   try {
-    const saved = sessionStorage.getItem('argus-guest');
+    const saved = readTab(guestKey);
     const value = saved ? JSON.parse(saved) as Guest : undefined;
     if (value?.room && value.token) return value;
-  } catch { sessionStorage.removeItem('argus-guest'); }
+  } catch { removeTab(guestKey); }
   return undefined;
 }
 // 진행 중인 작전에서 "작전에서 나가기"로 나온 이 탭의 대원이다(PR #48 리뷰 3). 끊긴 몸은 재접속 유예(서버 Rules.ReconnectSeconds, 120초) 동안
@@ -332,12 +334,12 @@ const leftKey = 'argus-left';
 const leftUsableMilliseconds = 110_000;
 function leftEntry(): { guest: Guest; squad?: string } | undefined {
   try {
-    const value = JSON.parse(sessionStorage.getItem(leftKey) ?? 'null') as { guest?: Guest; squad?: unknown; at?: unknown } | null;
+    const value = JSON.parse(readTab(leftKey) ?? 'null') as { guest?: Guest; squad?: unknown; at?: unknown } | null;
     if (value?.guest?.room && value.guest.token && typeof value.at === 'number' && Date.now() - value.at < leftUsableMilliseconds) {
       return { guest: value.guest, ...(typeof value.squad === 'string' ? { squad: value.squad } : {}) };
     }
   } catch { /* 아래에서 지운다. */ }
-  sessionStorage.removeItem(leftKey);
+  removeTab(leftKey);
   return undefined;
 }
 const leftGuest = () => leftEntry()?.guest;
@@ -369,7 +371,7 @@ const tutorialRoomKey = 'argus-tutorial-room';
 let tutorialRoom: string | undefined;
 // 복구 정보로 돌아가는 방이 이 탭이 만든 훈련 방이면 기억한다. 처음 열 때와, 초대받은 방이 409라 있던 방으로 돌아갈 때 함께 쓴다.
 // 409 길에서 정하지 않으면 훈련 방에 돌아가도 작전 화면(시설 0/3, 초대 링크)이 나왔다(PR #41 리뷰 3).
-const rememberTutorialRoom = (room: string) => { tutorialRoom = sessionStorage.getItem(tutorialRoomKey) === room ? room : undefined; };
+const rememberTutorialRoom = (room: string) => { tutorialRoom = readTab(tutorialRoomKey) === room ? room : undefined; };
 // 분대 주소(이슈 #46)다. 로비가 이 브라우저가 기억하는 분대(squad.ts)의 지금 작전을 보이고, 주된 버튼이 "있으면 참가, 없으면 시작"이다.
 // squadOp가 undefined면 아직 모른다(처음 열었거나 방에서 막 나왔다), null이면 진행 중인 작전이 없다.
 let squadOp: SquadOperation | null | undefined;
@@ -385,7 +387,7 @@ const squadRoomKey = 'argus-squad-room';
 let squadRoom: { room: string; squad: string } | undefined;
 const rememberSquadRoom = (room: string) => {
   try {
-    const value = JSON.parse(sessionStorage.getItem(squadRoomKey) ?? 'null') as { room?: unknown; squad?: unknown } | null;
+    const value = JSON.parse(readTab(squadRoomKey) ?? 'null') as { room?: unknown; squad?: unknown } | null;
     squadRoom = value?.room === room && typeof value.squad === 'string' ? { room, squad: value.squad } : undefined;
   } catch { squadRoom = undefined; }
 };
@@ -464,6 +466,14 @@ const mouseButtons = new Set<number>();
 let lastNotice = 0;
 // 내용을 덧붙일 버그 제보의 틱이다. 입력란을 닫으면 비운다.
 let reportTick: number | null = null;
+// 입력란의 글을 덧붙이기로 했는데 연결이 끊겨 보내지 못했다(이슈 #69). 입력란을 열어 둔 채 다시 연결되면 한 번 보낸다. 닫으면 보내지 않는다.
+let noteWaits = false;
+// 보냈지만 서버가 아직 답하지 않은 제보 내용이다. 답을 받기 전에 끊기면 닿았는지 알 수 없으므로 입력란에 되살려 다시 보낸다. 닿았던 것이면
+// 서버가 두 번째를 거절한다(alreadyNotedText). at은 보낸 때다(performance.now).
+let sentNote: { tick: number; text: string; at: number } | undefined;
+// 서버가 이미 내용을 덧붙인 제보라고 거절할 때의 글이다(서버 RoomHost.ReportNote). 다시 보낸 글에 이 답이 오면 앞에 보낸 것이 닿은 것이다.
+// 서버의 글자를 바꾸면 함께 고친다. game.spec이 두 파일의 글자가 같은지 본다.
+const alreadyNotedText = '이미 내용을 덧붙인 제보입니다.';
 let toastTimer = 0;
 // 알림 줄마다 3.5초 동안 보이고 최대 세 줄까지 쌓인다(낮은 터치 화면은 한 줄씩, singleToast). 안내가 몰려 와도 앞의 것이 곧바로 지워지지 않는다.
 // left는 그 줄을 앞으로 더 보일 밀리초다.
@@ -694,7 +704,7 @@ function syncButtons(buttons: number, onMap: boolean, fresh = false) {
 function pressButton(button: number) {
   const action = keySettings.actionOf(mouseInput(button));
   if (!action || mouseButtons.has(button)) return;
-  if (action === 'map') { if (world) world.overview = !world.overview; return; }
+  if (action === 'map') { toggleOverview(); return; }
   const slot = slotOf(action);
   if (slot > 0) {
     if (me()?.state !== 'alive') return;
@@ -867,14 +877,15 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
           rememberTutorialRoom(saved.room);
           rememberSquadRoom(saved.room);
           toast(`${inputCode} 방에는 들어갈 수 없어 있던 방으로 돌아왔습니다.`);
-          await openOperation();
+          void openOperation();
           return;
         }
       }
       throw new Error(message?.error ?? '잠시 뒤 다시 참가해 주세요.');
     }
     guest = await response.json() as Guest;
-    sessionStorage.setItem('argus-guest', JSON.stringify(guest));
+    // 저장하지 못해도 작전은 연다. 서버에는 이미 대원이 있어, 여기서 멈추면 다시 누를 때마다 대원이 하나씩 늘었다(이슈 #70).
+    if (!writeTab(guestKey, JSON.stringify(guest))) toast('참가 정보를 저장하지 못했습니다 · 새로 고치면 이 대원으로 돌아오지 못합니다');
     // 서버가 남겨 둔 그 대원을 돌려줬다. 방금 나온 작전의 몸이면 로비에서 고친 호출명은 쓰지 않고, 장비는 투입하기 전일 때만 쓴다.
     // 투입했는지는 첫 스냅샷에서 보고 그때 알린다(returned).
     // 서버는 돌려줄 때 토큰을 새로 내므로(옛 토큰의 늦은 HTTP 나가기가 다시 싸우는 대원을 떠난 것으로 적지 않게, 5차 리뷰 1) 대원 id로 가린다.
@@ -884,26 +895,27 @@ async function enter(code?: string, tutorial = false, replace?: string, squadSec
     if (inputCode !== undefined && guest.room !== inputCode) toast(`분대가 옮겨 간 작전 ${guest.room}에 들어왔습니다`);
     // 들어갔다. 방금 나온 방의 대원으로 돌아갈 일은 이제 없다(돌아갔거나 다른 방이다). 훈련은 잠깐 들렀다 오는 방이라 남긴다. 지웠을 때는
     // 훈련에 다녀온 사람이 새 대원이 되어, 넷이던 작전이면 "가득 참"이었다(PR #48 16차 리뷰 2). 쓸 수 있는 시간은 leftEntry가 막는다.
-    if (!tutorial) sessionStorage.removeItem(leftKey);
+    if (!tutorial) removeTab(leftKey);
     // 훈련을 시작하면 마친 것으로 적는다. 중간에 나가거나 창을 닫아도 다음 방문은 로비다(로비의 훈련 버튼으로 다시 할 수 있다).
     // 이 탭이 있던 방으로 돌아갔으면 그 방이 훈련 방인지 이 탭의 기록대로 둔다.
-    if (tutorial) { tutorialRoom = guest.room; markTutorialDone(); sessionStorage.setItem(tutorialRoomKey, guest.room); }
+    if (tutorial) { tutorialRoom = guest.room; markTutorialDone(); writeTab(tutorialRoomKey, guest.room); }
     else if (back) rememberTutorialRoom(guest.room);
-    else { tutorialRoom = undefined; sessionStorage.removeItem(tutorialRoomKey); }
+    else { tutorialRoom = undefined; removeTab(tutorialRoomKey); }
     // 분대 주소로 들어간 방이면 그때 쓴 분대를 적는다. 방 코드로 들어간 방에서는 분대 주소를 복사하지 않는다(그 분대의 것이 아닐 수 있다).
     // 다만 분대 주소로 들어갔다 나온 몸에 방 코드로 돌아갔으면 그 분대의 방이다(나간 기록의 squad, 3차 리뷰 4). 있던 방으로 돌아갔으면 이 탭의 기록대로 둔다.
     if (squadEntry) squadRoom = { room: guest.room, squad: squad! };
     else if (back && left?.squad !== undefined) squadRoom = { room: guest.room, squad: left.squad };
     else if (back) rememberSquadRoom(guest.room);
     else squadRoom = undefined;
-    if (squadRoom) sessionStorage.setItem(squadRoomKey, JSON.stringify(squadRoom)); else sessionStorage.removeItem(squadRoomKey);
+    if (squadRoom) writeTab(squadRoomKey, JSON.stringify(squadRoom)); else removeTab(squadRoomKey);
     squadNote = '';
     // 답을 기다리는 사이 분대가 바뀌었다(주소창에 붙여 넣은 링크, 다른 탭). 요청은 누른 때의 분대로 나갔으므로 이 작전은 그 분대의 것이고,
     // 초대 링크 복사와 결과 화면의 다음 작전도 그 분대를 쓴다. 로비에는 바꿨다는 안내가 떴으므로 작전 화면에서도 알린다. 알리지 않았을 때는
     // 바꿨다는 안내 뒤에 옛 분대의 작전에 말없이 들어갔다(PR #48 10차 리뷰 2). 작전 중에 링크를 붙여 넣었을 때와 같은 모양이다.
     if (squadEntry && rememberedSquad() !== rememberedAtPress) toast('들어가는 사이 분대가 바뀌었습니다 · 로비에서 시작하는 작전부터');
     // 초대는 여기서 치우지 않는다. 그 방의 첫 스냅샷을 받은 때 치운다(connect).
-    await openOperation();
+    // 그래픽 준비를 기다리지 않는다. 기다리면 그 사이에 나온 로비가 준비가 끝날 때까지 누름을 받지 않는다(connecting).
+    void openOperation();
   } catch (error) {
     const text = abort.signal.aborted ? '서버가 답하지 않습니다. 다시 눌러 주세요.' : error instanceof Error ? error.message : '서버에 연결할 수 없습니다.';
     // 첫 방문 화면에서 누른 훈련이면 그 화면에 알린다. 로비는 숨어 있다.
@@ -1008,14 +1020,47 @@ async function refreshSquad(delay = 0) {
   if (!$('lobby').hidden) squadTimer = window.setTimeout(() => void refreshSquad(), squadPollMilliseconds);
 }
 
+// 그래픽(World)을 준비하는 중이거나 준비한 것이다. 처음 들어간 방에서 한 번만 만든다. 그리기 도구를 따로 받아 오므로 느린 망에서는 몇 초 걸린다.
+// 실패하면 비워, 다음에 들어갈 때 다시 해 본다. 그리기는 작전 화면을 열 때 켠다(둘 다 showOperation).
+let preparing: Promise<World | undefined> | undefined;
+async function prepareWorld() {
+  try {
+    const made = new World();
+    await made.init($('canvas-host'));
+    made.app.ticker.stop();
+    return made;
+  } catch { return undefined; }
+}
 async function openOperation() {
+  const entered = guest;
+  try { await showOperation(entered); }
+  catch (error) {
+    // 여기서 받지 않으면 콘솔에만 남고, 아무것도 움직이지 않는 작전 화면에 갇힌다. enter는 이 일을 기다리지 않는다.
+    console.error(error);
+    if (guest !== entered) return;
+    leaveKeepingMember();
+    showLobbyError('작전 화면을 열지 못했습니다. 다시 눌러 주세요.');
+  }
+}
+async function showOperation(entered: Guest | undefined) {
   $('lobby').hidden = true; $('welcome').hidden = true; $('operation').hidden = false; document.body.classList.add('operating');
   // 당겨서 새로고침을 막는 규칙은 html에 있어야 한다(style.css). :has()를 쓰지 않으려고 html에도 붙인다.
   document.documentElement.classList.toggle('touch-operating', touchMode);
   if (!world) {
-    try { world = new World(); await world.init($('canvas-host')); }
-    catch { world = undefined; leave(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
-    world.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
+    // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
+    // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
+    const made = await (preparing ??= prepareWorld());
+    if (!made) preparing = undefined;
+    if (guest !== entered) return;
+    if (!made) { leaveKeepingMember(); showLobbyError('그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'); return; }
+    // 미니맵까지 갖춘 뒤에 넣는다. 만들다 실패하면 world가 비어 있어 다음에 들어갈 때 다시 한다.
+    made.minimap = new Minimap($<HTMLCanvasElement>('minimap'));
+    world = made;
+    // 준비하는 사이에 한 조작을 전한다. 스냅샷 없이도 되는 조작은 서랍과 전체 지도 둘이다. 전하지 않았을 때는 그 사이에 연 서랍을 미니맵이 덮었다
+    // (PR #75 마지막 확인). **스냅샷 없이 world를 바꾸는 조작을 더하면 여기서도 맞춘다.**
+    world.menuOpen = document.body.classList.contains('menu-open');
+    world.overview = overviewAwaits;
+    overviewAwaits = false;
     const canvas = world.app.canvas;
     // 투입을 기다리는 동안 지도의 좌클릭은 투입 위치를 고른다. 서버처럼 분대가 본 칸의 빈 지면에만 투입한다.
     const choosesLanding = () => me()?.state === 'waiting' && snapshot?.phase !== 'ended';
@@ -1070,11 +1115,21 @@ function connect() {
   status('연결 중');
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
   socket = ws;
-  ws.addEventListener('open', () => { ws.send(JSON.stringify({ type: 'hello', room: guest!.room, token: guest!.token })); });
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify({ type: 'hello', room: guest!.room, token: guest!.token }));
+    // 끊긴 동안 덧붙이기로 한 제보 내용을 보낸다. 서버는 메시지를 차례로 처리하므로 첫 스냅샷을 기다리지 않아도 이 대원의 글로 받는다.
+    if (noteWaits && reportTick !== null) sendReportNote(reportTick, $<HTMLInputElement>('report-text').value);
+  });
   ws.addEventListener('message', event => {
     if (socket !== ws) return;
     const message = JSON.parse(event.data);
-    if (message.type === 'pong') { ping = Math.round(performance.now() - message.sent); return; }
+    if (message.type === 'pong') {
+      ping = Math.round(performance.now() - message.sent);
+      // 서버는 차례로 답하므로, 제보 내용보다 나중에 보낸 ping의 답이 왔으면 그 내용의 답(거절 포함)은 이미 왔다. 더 쥐고 있지 않는다.
+      if (sentNote && message.sent > sentNote.at) sentNote = undefined;
+      return;
+    }
+    if (message.type === 'error' && sentNote && message.message === alreadyNotedText) { sentNote = undefined; toast(reportNotedNotice, false); return; }
     if (message.type === 'error') { deployRequested = false; yieldRequested = false; toast(message.message); updateUi(); return; }
     // 서버가 제보를 이 방의 기록에 남겼다. 방 코드와 틱을 알려 주면 그 순간을 그대로 다시 돌려 볼 수 있다.
     // 내용을 적을 입력란을 연다. 싸우는 중일 수 있으므로 키보드를 빼앗지 않도록 입력란으로 커서를 옮기지는 않는다.
@@ -1084,7 +1139,7 @@ function connect() {
       $('report-note').hidden = false;
       return;
     }
-    if (message.type === 'reportNoted') { toast('제보에 내용을 덧붙였습니다.', false); return; }
+    if (message.type === 'reportNoted') { sentNote = undefined; toast(reportNotedNotice, false); return; }
     // 분대가 다음 작전을 시작했다(이슈 #46). 끝난 작전의 연결로만 오고, 방 코드만 담는다(분대 주소는 오지 않는다). 결과 화면의 버튼이 한 번 눌러 따라가게 한다.
     // 저절로 끌고 가지 않는다. 결과를 보던 사람이 장비를 바꾸거나 쉬어 갈 수 있다.
     if (message.type === 'next') {
@@ -1179,6 +1234,8 @@ function connect() {
     }
     if (event.code === 4001) { leave(); showLobbyError('같은 대원이 다른 창에서 접속했습니다. 이 창에서는 별도 대원으로 참가할 수 있습니다.'); return; }
     status('재접속 중');
+    // 답을 받지 못한 제보 내용은 닿았는지 알 수 없다. 입력란에 되살려 두고 다시 연결되면 보낸다.
+    if (sentNote) waitToSendNote(sentNote.tick, sentNote.text);
     if (lostAt === undefined) lostAt = Date.now();
     // 결과 화면에서는 이어질 임무가 없다. 끝난 방이 닫히면(끝난 지 5분, 이슈 #50) 서버가 1000으로 닫아 이 알림 뒤에 1008로 로비에 간다.
     toast(snapshot?.room === guest.room && snapshot.phase === 'ended' ? '연결을 복구하고 있습니다.' : '연결을 복구하고 있습니다. 캐릭터와 임무는 계속 진행됩니다.');
@@ -1195,6 +1252,12 @@ function setMenu(open: boolean) {
   if (open) world.minimap?.show(false);
 }
 function closeMenu() { setMenu(false); }
+
+// 전체 지도를 켜고 끈다. 그래픽을 준비하는 사이에 누른 것은 적어 두었다가 준비가 끝나면 World에 전한다(showOperation).
+let overviewAwaits = false;
+function toggleOverview() {
+  if (world) world.overview = !world.overview; else overviewAwaits = !overviewAwaits;
+}
 
 // 임무 목표 수다. 합의한 임무 규칙(docs/requirements.md)이 시설 3곳 파괴, 선택 보급품 2개 회수이고, 생성기(MissionGenerator.FacilityCount)와
 // 서버의 시작 안내도 같은 수를 쓴다. 스냅샷에는 분대가 본 시설과 보급만 오므로 s.facilities.length로는 전체 수를 알 수 없다.
@@ -1261,14 +1324,15 @@ function leave() {
   deployRequested = false;
   yieldRequested = false;
   closeReportNote();
-  sessionStorage.removeItem('argus-guest');
+  sentNote = undefined;
+  removeTab(guestKey);
   // 훈련 상태도 비운다. 다음 방이 훈련이면 enter가 다시 정한다.
   tutorialRoom = undefined; tutorialHurts = undefined; tutorialSupplied = false; tutorialHurtUntil = 0; drillKinds.clear();
   $('tutorial-live').textContent = '';
-  sessionStorage.removeItem(tutorialRoomKey);
+  removeTab(tutorialRoomKey);
   // 분대의 방이었다는 표시와 받은 다음 작전도 비운다. 분대의 작전은 방금 바뀌었을 수 있으니(내가 나가 아무도 없게 됨) 다시 물을 때까지 모른다.
   squadRoom = undefined; nextRoom = undefined; squadOp = undefined; lostAt = undefined; returned = false;
-  sessionStorage.removeItem(squadRoomKey);
+  removeTab(squadRoomKey);
   $('result-next').hidden = true; $('result-lobby').hidden = true;
   window.clearTimeout(reconnectTimer);
   // 작전 화면을 일부러 떠난다고 서버에 알린 뒤 닫는다. 서버는 이 알림을 받은 대원만 떠난 것으로 친다. 연결이 끊긴 것만으로 떠난 것으로 치면
@@ -1281,6 +1345,7 @@ function leave() {
   // 지난 방의 지도와 미니맵을 비운다(World.reset). 비우지 않으면 다음 방의 첫 스냅샷이 오기 전에 지난 방이 그려진다.
   // 미니맵이 숨으므로 알림도 제자리로 돌아온다.
   if (world) { world.app.ticker.stop(); world.reset(); }
+  overviewAwaits = false;
   $('operation').hidden = true; $('lobby').hidden = false; $('welcome').hidden = true; $('result').hidden = true; $('touch-controls').hidden = true;
   resultAction = undefined;
   lobbyHeldUntil = performance.now() + lobbyHoldMilliseconds;
@@ -1563,7 +1628,9 @@ function updateUi() {
   // 종료 카드가 보이는 동안이다. CSS가 :has() 없이 이 상태를 고른다(임무 진행과 알림 숨김).
   document.body.classList.toggle('ended', ended);
   if (ended) {
-    const success = s.result === 'success', kills = s.players.reduce((sum, member) => sum + member.kills, 0);
+    const success = s.result === 'success';
+    // 분대 처치는 서버가 세는 누적 값이다. 명단의 kills를 더하면 나간 대원의 유예가 끝날 때 그 대원의 처치가 빠졌다(이슈 #71).
+    const kills = s.squadKills;
     // 훈련이 끝나면 로비로 간다. 실전에서 달라지는 것(섞여 오는 적, 시설, 엘리트)을 한 줄로 알린다.
     setText('result-kicker', tutorial ? 'TRAINING' : firstTexts.get('result-kicker')!);
     // 분대 주소로 들어간 방이면 다음 작전 버튼이 곧바로 분대의 다음 작전에 들어간다(있으면 참가, 없으면 시작, 이슈 #46). 호출명과 장비는 그대로다.
@@ -1627,10 +1694,12 @@ function focusCallsign() {
 }
 // 글을 클립보드에 넣는다. navigator.clipboard는 보안 문맥(https, localhost)에만 있다. 사설 주소로 연 화면(같은 공유기의 휴대폰)에는
 // 없으므로, 그때와 권한이 없어 실패했을 때는 화면 밖의 입력란을 골라 복사한다. 입력란은 읽기 전용이라 휴대폰에서 자판이 뜨지 않는다.
-async function copyText(text: string): Promise<boolean> {
+// still이 거짓이면(누른 방에서 나갔으면) 그 방법을 시작하지 않는다. 다른 방에서 뒤늦게 지난 방의 링크를 복사하고 포커스를 옮기지 않게 한다(이슈 #73).
+async function copyText(text: string, still: () => boolean): Promise<boolean> {
   try {
     if (navigator.clipboard) { await navigator.clipboard.writeText(text); return true; }
   } catch { /* 아래 방법으로 한 번 더 해 본다. */ }
+  if (!still()) return false;
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const holder = document.createElement('textarea');
   holder.value = text;
@@ -1654,9 +1723,13 @@ async function copyText(text: string): Promise<boolean> {
 // 그 뒤로도 같은 링크로 분대의 작전에 들어온다. 방 코드로 들어간 방이면 예전처럼 그 방의 초대 링크다. 그 사람은 분대 주소를 모르고 서버도 알려 주지 않는다.
 $('copy-code').addEventListener('click', async () => {
   if (!guest) return;
-  const room = guest.room;
+  const pressed = guest, room = guest.room;
   const squad = squadRoom?.room === room ? squadRoom.squad : undefined;
-  const copied = await copyText(squad ? squadLink(location.origin, location.pathname, squad) : inviteLink(location.origin, location.pathname, room));
+  // 권한 창을 띄워 두면 결과가 한참 뒤에 온다. 그 사이에 나갔으면 알리지 않는다. 알렸을 때는 다음 방의 화면에 지난 방의 초대 코드가 떴다(이슈 #73).
+  // 방 코드가 아니라 참가(guest)로 견준다. 같은 방에 다시 들어왔어도 나갈 때 비운 알림이 되살아나지 않는다.
+  const still = () => guest === pressed;
+  const copied = await copyText(squad ? squadLink(location.origin, location.pathname, squad) : inviteLink(location.origin, location.pathname, room), still);
+  if (!still()) return;
   toast(copied ? (squad ? squadCopiedNotices : copiedNotices)[linkReach(location.hostname)] : `복사하지 못했습니다. 초대 코드: ${room}`);
 });
 // 아무도 없는 분대의 작전에 그대로 들어간다(바꾸지 않는다).
@@ -1709,11 +1782,17 @@ $('yield').addEventListener('click', () => {
 });
 // 작전에서 나간다. 진행 중인 작전이면 나간 대원의 참가 정보를 남겨, 같은 작전에 다시 들어갈 때 그 몸으로 돌아가게 한다(leftGuest).
 // 훈련 방은 남기지 않는다(로비의 훈련 버튼은 늘 새 훈련 방을 만든다). 끝난 작전에는 다시 들어갈 수 없다.
-$('leave').addEventListener('click', () => {
+// 진행 중인 작전에서 나오며 그 대원으로 돌아갈 참가 정보를 남긴다(leftEntry). "작전에서 나가기"와, 작전 화면을 열지 못해 로비로 돌아올 때 쓴다.
+// 뒤의 경우에 남기지 않으면, 새로 고쳤다가 열지 못한 사람이 다시 참가할 때 새 대원이 되어 제 몸이 자리를 쥔 분대에서 구경만 한다.
+function leaveKeepingMember() {
   const left = guest && tutorialRoom !== guest.room && !(snapshot?.room === guest.room && snapshot.phase === 'ended') ? guest : undefined;
   // 재접속을 기다리던 중이면 끊긴 때부터 센다(lostAt). 서버의 재접속 유예가 그때부터다.
   const at = lostAt ?? Date.now();
   const squad = left && squadRoom?.room === left.room ? squadRoom.squad : undefined;
+  leave();
+  if (left) writeTab(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at }));
+}
+$('leave').addEventListener('click', () => {
   // 결과 화면에서 나가면 받은 다음 작전을 로비에 남긴다(keepNext). 결과 카드의 버튼과 같은 판단이다. PC의 옆 패널은 결과 카드가 떠 있어도 보여,
   // 남기지 않았을 때는 방 코드로 들어온 사람이 이 버튼으로 나오면 받은 코드가 사라졌다(PR #48 11차 리뷰).
   const next = nextRoom, nextSquad = guest && squadRoom?.room === guest.room ? squadRoom.squad : undefined;
@@ -1723,9 +1802,8 @@ $('leave').addEventListener('click', () => {
   // 알림을 두 번 받아도 결과가 같고, 돌아갈 때 토큰을 새로 내므로 늦게 닿아도 다시 싸우는 대원을 떠난 것으로 적지 않는다(5차 리뷰 1).
   // 창을 닫은 것과 달리 사람이 나가겠다고 누른 경우라 이 버튼에서만 보낸다.
   const leaving = guest;
-  leave();
+  leaveKeepingMember();
   if (leaving) void fetch(`/api/rooms/${leaving.room}/leave`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: leaving.token }), keepalive: true }).catch(() => { /* 알리지 못하면 재접속 유예가 끝날 때 빠진다. */ });
-  if (left) sessionStorage.setItem(leftKey, JSON.stringify({ guest: left, ...(squad ? { squad } : {}), at }));
   keepNext(next, nextSquad);
 });
 // 버그 제보는 누른 순간의 틱을 서버 기록에 찍는다. 내용은 그 뒤에 화면 안 입력란으로 받아 그 제보에 덧붙인다.
@@ -1737,17 +1815,44 @@ $('report').addEventListener('click', () => {
 $('report-note').addEventListener('submit', event => {
   event.preventDefault();
   const text = Array.from($<HTMLInputElement>('report-text').value.trim()).slice(0, 200).join('');
-  if (text && reportTick !== null) send({ type: 'reportNote', tick: reportTick, text });
-  closeReportNote();
+  if (!text || reportTick === null) { closeReportNote(); return; }
+  if (sendReportNote(reportTick, text)) return;
+  waitToSendNote(reportTick, text);
+  toast('아직 보내지 못했습니다 · 다시 연결되면 제보에 덧붙입니다');
+  // 덧붙이기 버튼을 눌렀으면 그 버튼이 막혀 포커스를 잃는다. 입력란에 두어 Esc로 그만둘 수 있게 한다. 읽기 전용이라 휴대폰의 자판은 뜨지 않는다.
+  $('report-text').focus();
 });
 $('report-close').addEventListener('click', () => closeReportNote());
 $('report-text').addEventListener('keydown', event => { if (event.key === 'Escape') closeReportNote(); });
+const reportNotedNotice = '제보에 내용을 덧붙였습니다.';
+const reportLabel = document.querySelector<HTMLElement>('#report-note label')!, reportQuestion = reportLabel.textContent!;
+// 제보 내용을 보내고 입력란을 닫는다. 연결이 없어 보내지 못했으면 거짓이고 입력란은 그대로다.
+function sendReportNote(tick: number, text: string) {
+  if (!send({ type: 'reportNote', tick, text })) return false;
+  closeReportNote();
+  sentNote = { tick, text, at: performance.now() };
+  return true;
+}
+// 연결이 없는 동안 제보 내용을 입력란에 둔 채 다시 연결되기를 기다린다. 고치다 만 글이 저절로 나가지 않게 그동안은 고칠 수 없다.
+function waitToSendNote(tick: number, text: string) {
+  sentNote = undefined;
+  reportTick = tick;
+  showReportNote(text, true);
+}
 function closeReportNote() {
-  const input = $<HTMLInputElement>('report-text');
-  input.blur();
-  input.value = '';
-  $('report-note').hidden = true;
+  $('report-text').blur();
   reportTick = null;
+  showReportNote('', false);
+  $('report-note').hidden = true;
+}
+function showReportNote(text: string, waits: boolean) {
+  noteWaits = waits;
+  const input = $<HTMLInputElement>('report-text');
+  input.value = text;
+  input.readOnly = waits;
+  document.querySelector<HTMLButtonElement>('#report-note [type="submit"]')!.disabled = waits;
+  reportLabel.textContent = waits ? '아직 보내지 못했습니다. 다시 연결되면 저절로 덧붙입니다. 닫으면 보내지 않습니다.' : reportQuestion;
+  $('report-note').hidden = false;
 }
 // 결과 카드가 막는 동안의 누름이다. 아직 싸우던 손이므로 더 막는다(holdResult).
 $('result').addEventListener('pointerdown', () => {
@@ -1940,7 +2045,7 @@ window.addEventListener('keydown', event => {
   if (pressed > 0 && (me()?.state !== 'alive' || revived)) staleKeys.add(event.code);
   else if (pressed > 0 && !event.repeat) staleKeys.delete(event.code);
   if (event.repeat || fakeShift) return;
-  if (action === 'map' && world) world.overview = !world.overview;
+  if (action === 'map' && guest) toggleOverview();
 });
 window.addEventListener('keyup', event => {
   keys.delete(event.code);
@@ -2023,7 +2128,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.touch-skill'
 }
 $('touch-controls').addEventListener('contextmenu', event => event.preventDefault());
 $('touch-menu').addEventListener('click', () => setMenu(!document.body.classList.contains('menu-open')));
-$('touch-map').addEventListener('click', () => { if (world) world.overview = !world.overview; });
+$('touch-map').addEventListener('click', toggleOverview);
 // 안드로이드 크롬은 전체 화면으로 주소창을 숨기고 가로로 고정할 수 있다. 아이폰 사파리는 페이지 전체 화면을 지원하지 않아 버튼을 숨긴다.
 // 전체 화면은 누름(사용자 동작) 안에서만 켤 수 있다. 터치 기기에서 작전을 시작하거나 참가하는 누름에서도 켠다.
 function enterFullscreen() {

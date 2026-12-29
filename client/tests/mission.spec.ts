@@ -206,7 +206,10 @@ test('a squad counters enemies and completes the mission using only public gamep
     await expect.poll(() => clients[0].snapshot?.facilities.filter(facility => facility.hp === 0).length, { timeout: 30000 }).toBe(3);
     await expect.poll(() => clients[0].snapshot?.result, { timeout: 45000 }).toBe('success');
     expect(clients[0].snapshot!.extraction!.progress).toBeGreaterThanOrEqual(clients[0].snapshot!.extraction!.duration);
-    expect(clients[0].snapshot!.players.reduce((kills, player) => kills + player.kills, 0)).toBeGreaterThan(0);
+    // 아무도 명단에서 빠지지 않은 작전이라 분대 처치는 대원마다의 처치를 더한 값이다(이슈 #71).
+    const kills = clients[0].snapshot!.players.reduce((sum, player) => sum + player.kills, 0);
+    expect(kills).toBeGreaterThan(0);
+    expect(clients[0].snapshot!.squadKills).toBe(kills);
     expect(effects.has('break')).toBe(true);
     expect(usedSlots.has(1)).toBe(true);
   } finally {

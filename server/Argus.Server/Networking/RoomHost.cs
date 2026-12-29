@@ -1700,14 +1700,16 @@ public sealed class RoomHost : BackgroundService
         {
             return false;
         }
-        if (!room.ReportTicks.TryGetValue(player.Id, out long last) || last != tick)
-        {
-            failure = "내용을 덧붙일 제보를 찾지 못했습니다.";
-            return false;
-        }
+        // 마지막 제보인지보다 먼저 본다. 답을 받기 전에 끊긴 화면은 같은 글을 다시 보내는데, 그 사이 새 제보가 닿았으면 이미 덧붙인 글에
+        // 제보를 찾지 못했다고 답했다(이슈 #69).
         if (room.NotedTicks.TryGetValue(player.Id, out long noted) && noted == tick)
         {
             failure = "이미 내용을 덧붙인 제보입니다.";
+            return false;
+        }
+        if (!room.ReportTicks.TryGetValue(player.Id, out long last) || last != tick)
+        {
+            failure = "내용을 덧붙일 제보를 찾지 못했습니다.";
             return false;
         }
         string cleaned = CleanText(text, MaxReportLength, "");

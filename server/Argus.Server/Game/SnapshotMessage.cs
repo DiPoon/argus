@@ -19,6 +19,8 @@ public sealed class SnapshotMessage
     public int MapRevision { get; set; }
     // 투입 자리의 수다(Rules.Seats, 이슈 #47). 대원마다 가진 자리의 번호는 players의 seat다.
     public int Seats { get; set; } = Rules.Seats;
+    // 작전이 시작된 뒤 분대가 처치한 적의 수다(Match.SquadKills). 나간 대원의 처치도 들어 있어, 명단의 kills를 더한 값보다 클 수 있다(이슈 #71).
+    public int SquadKills { get; set; }
     public List<PlayerSnapshot> Players { get; set; } = new List<PlayerSnapshot>();
     public List<EnemySnapshot> Enemies { get; set; } = new List<EnemySnapshot>();
     public List<EffectSnapshot> Effects { get; set; } = new List<EffectSnapshot>();

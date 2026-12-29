@@ -22,6 +22,7 @@ internal static class RecordingTests
         tests.Add(new TestCase("The recording check tells reproduced, unfinished, diverged, unreadable and other-version recordings apart", CheckOutcomes));
         tests.Add(new TestCase("A folder check fails on diverged or unreadable recordings, and with --strict also on unfinished or skipped ones", FolderVerdicts));
         tests.Add(new TestCase("Names and report notes keep whole characters and drop control characters", CleanTexts));
+        tests.Add(new TestCase("A repeated report note is told it was already added even after a newer report, and one that never arrived is told its report is gone", RepeatedNote));
     }
 
     // 기록을 메모리에 모은다. 서버에서는 파일에 쓰는 쪽이 같은 자리에 들어간다.
@@ -632,6 +633,54 @@ internal static class RecordingTests
             RecordingContent content = RecordingReader.Read(Directory.GetFiles(folder, "*" + RecordingFormat.Extension)[0]);
             List<ReplayReport> reports = MatchReplay.Reports(content.Records);
             Equal(reports[0].Note, new string('x', 199));
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    // 답을 받기 전에 연결이 끊기면 화면은 제보 내용을 다시 보낸다(이슈 #69). 그 사이 새 제보가 닿았어도, 앞의 글이 이미 덧붙었으면 그렇다고
+    // 답해야 화면이 덧붙인 것으로 알린다. 닿지 못했던 글은 더 새 제보가 있어 덧붙일 수 없다.
+    private static void RepeatedNote()
+    {
+        string folder = TemporaryFolder();
+        try
+        {
+            RecordingStore store = new RecordingStore(folder, 200, NullLogger<RecordingStore>.Instance);
+            using RoomHost host = NewHost(store);
+            Guest guest = host.Create(new EntryRequest("pilot"))!;
+            (Room room, Player player, Peer peer) = host.Attach(guest.Room, guest.Token)!.Value;
+            lock (room.Gate)
+            {
+                long interval = Rules.ToTicks(6);
+                string failure;
+                // 첫 제보는 내용이 닿았다.
+                long first = host.Report(room, player, "", out failure)!.Value;
+                Check(host.ReportNote(room, player, first, "첫 글", out failure), failure);
+                StepUntil(room.Match, room.Match.Tick + interval);
+                long second = host.Report(room, player, "", out failure)!.Value;
+                Check(!host.ReportNote(room, player, first, "첫 글", out failure), "같은 글을 두 번 덧붙였습니다");
+                Equal(failure, "이미 내용을 덧붙인 제보입니다.");
+                // 둘째 제보의 내용은 닿지 못했고 셋째 제보만 닿았다.
+                StepUntil(room.Match, room.Match.Tick + interval);
+                long third = host.Report(room, player, "", out failure)!.Value;
+                Check(!host.ReportNote(room, player, second, "둘째 글", out failure), "마지막이 아닌 제보에 내용을 덧붙였습니다");
+                Equal(failure, "내용을 덧붙일 제보를 찾지 못했습니다.");
+                // 거절이 마지막 제보의 자리를 쓰지 않는다.
+                Check(host.ReportNote(room, player, third, "셋째 글", out failure), failure);
+            }
+            host.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+            RecordingContent content = RecordingReader.Read(Directory.GetFiles(folder, "*" + RecordingFormat.Extension)[0]);
+            int notes = 0;
+            for (int i = 0; i < content.Records.Count; i++)
+            {
+                if (content.Records[i].Type == "reportNote")
+                {
+                    notes++;
+                }
+            }
+            Equal(notes, 2);
         }
         finally
         {

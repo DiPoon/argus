@@ -77,7 +77,7 @@ function snapshot(): Snapshot {
   });
   return {
     type: 'snapshot', version: 6, room: 'ROOM01', you: 'pilot', now: 10, elapsed: 5, phase: 'active', result: null,
-    walls: Buffer.from(walls).toString('base64'), mapRevision: 0, seats: 4,
+    walls: Buffer.from(walls).toString('base64'), mapRevision: 0, seats: 4, squadKills: 0,
     extraction: { x: 1080, y: 1130, progress: 0, duration: 20, unlocked: false },
     map: { width: 1920, height: 1440, cell: 48, columns: 40, rows: 30, campX: 300, campY: 730 },
     rules: { deploy: 5, speed: 180, playerRadius: 13, guardHalfAngle: Math.PI / 3, maxAuraSeconds: 1, skills: [] },

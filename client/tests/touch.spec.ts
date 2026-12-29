@@ -503,6 +503,87 @@ test('the smallest upright phone shows the whole lobby without scrolling the pag
   } finally { await context.close(); }
 });
 
+test('the kind slot names in the touch lobby break only between words', async ({ browser }) => {
+  // 이슈 #74: 좁은 화면에서 "1번 타격 칸"이 "타/격 칸"으로 꺾였다. 검사 글꼴은 실제 한글 글꼴보다 좁아 꺾이지 않으므로 글자를 키운 것도 함께 본다.
+  const context = await browser.newContext({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    await page.goto(quietRoom);
+    const names = page.locator('.touch-gear .kind-slot legend strong');
+    await expect(names).toHaveText(['1번 타격 칸', '2번 방어 칸', '3번 잡기 칸']);
+    let broken = 0;
+    for (const size of [10, 11, 12, 13]) for (const [width, height] of [[320, 533], [340, 600], [360, 640], [375, 667], [390, 844], [412, 915], [480, 320], [533, 320], [568, 320], [640, 360]]) {
+      await page.setViewportSize({ width, height });
+      // 낱말마다 첫 글자와 끝 글자가 같은 줄에 있는지 본다.
+      const words = await names.evaluateAll((elements, size) => elements.flatMap(element => {
+        (element.parentElement as HTMLElement).style.fontSize = `${size}px`;
+        const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT), found: { word: string; split: boolean; top: number }[] = [];
+        for (let node = walk.nextNode() as Text | null; node; node = walk.nextNode() as Text | null) for (const match of node.data.matchAll(/\S+/g)) {
+          const top = (index: number) => { const range = document.createRange(); range.setStart(node!, index); range.setEnd(node!, index + 1); return range.getClientRects()[0].top; };
+          const first = top(match.index), last = top(match.index + match[0].length - 1);
+          found.push({ word: match[0], split: Math.abs(first - last) > 3, top: first });
+        }
+        return found;
+      }), size);
+      expect(words.map(entry => entry.word), `${width}×${height} ${size}px`).toEqual(['1번', '타격', '칸', '2번', '방어', '칸', '3번', '잡기', '칸']);
+      expect(words.filter(entry => entry.split), `${width}×${height} ${size}px`).toEqual([]);
+      if (Math.abs(words[0].top - words[2].top) > 3) broken += 1;
+    }
+    // 두 줄로 꺾이는 크기가 정말 있어야 위의 확인이 뜻이 있다.
+    expect(broken).toBeGreaterThan(0);
+  } finally { await context.close(); }
+});
+
+test('a drawer or the whole map opened while the graphics are still loading holds once the operation shows', async ({ browser }) => {
+  // PR #75 마지막 확인: 그래픽을 받는 동안 연 서랍을 미니맵이 덮었고, 그 사이에 누른 지도는 버려졌다. 투입을 기다리는 동안에는 미니맵이 원래
+  // 숨어 있으므로 살아 있을 때 본다. 미니맵은 서랍이 열렸거나 전체 지도면 숨는다.
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  const me = observe(page);
+  let gate: Promise<void> | undefined, load = () => { };
+  const hold = () => { gate = new Promise<void>(resolve => { load = resolve; }); };
+  await page.route(/Renderer.*\.js/, async route => { await gate; await route.continue(); });
+  // 미니맵이 다음 프레임들에도 숨어 있는지 본다.
+  const settled = () => page.evaluate(() => new Promise<boolean>(resolve => window.setTimeout(() => resolve(document.getElementById('minimap')!.hidden), 500)));
+  const menu = page.getByRole('button', { name: '☰ 메뉴' }), map = page.locator('#touch-map');
+  try {
+    // 처음 들어간 방에서 서랍을 연 채 착지한다.
+    hold();
+    await page.goto(quietRoom);
+    await page.getByRole('button', { name: '새 작전 시작' }).tap();
+    await expect(page.locator('#operation')).toBeVisible();
+    await menu.tap();
+    load();
+    await expect.poll(() => me.player?.state).toBe('waiting');
+    await expect(page.locator('body')).toHaveClass(/\bmenu-open\b/);
+    await expect(async () => {
+      await page.locator('#camp').dispatchEvent('click');
+      await expect(page.locator('#deploy')).toBeEnabled({ timeout: 500 });
+    }).toPass();
+    await page.locator('#deploy').dispatchEvent('click');
+    await expect.poll(() => me.player?.state, { timeout: 10000 }).toBe('alive');
+    expect(await settled(), '착지한 뒤의 서랍').toBe(true);
+    await page.evaluate(() => (document.getElementById('touch-menu') as HTMLElement).click());
+    await expect(page.locator('body')).not.toHaveClass(/\bmenu-open\b/);
+    await expect(page.locator('#minimap')).toBeVisible();
+    // 살아 있는 채 새로 고친다. 준비하는 동안 연 서랍과 누른 지도가 남고, 다시 누르면 풀린다. 두 번 누른 지도는 켜지지 않는다.
+    for (const [name, button, taps, hidden] of [['서랍', menu, 1, true], ['지도', map, 1, true], ['두 번 누른 지도', map, 2, false]] as const) {
+      hold();
+      await page.reload();
+      await expect(page.locator('#operation')).toBeVisible();
+      for (let i = 0; i < taps; i++) await button.tap();
+      load();
+      await expect(page.locator('#touch-controls')).toBeVisible();
+      if (hidden) {
+        expect(await settled(), name).toBe(true);
+        await button.evaluate(element => (element as HTMLElement).click());
+      }
+      await expect(page.locator('#minimap'), name).toBeVisible();
+    }
+    expect(me.errors).toEqual([]);
+  } finally { load(); await context.close(); }
+});
+
 test('a new operation fills the screen after the phone turned in the lobby', async ({ browser }) => {
   const context = await browser.newContext(phone);
   const page = await context.newPage();

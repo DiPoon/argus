@@ -26,6 +26,7 @@ public sealed partial class Match
         hasher.AddBytes(_publicTiles);
         hasher.AddInt(WallsRevision);
         hasher.AddInt(Departures);
+        hasher.AddInt(SquadKills);
         hasher.AddLong(_nextSpawnTick);
         hasher.AddInt(_nextId);
         hasher.AddInt(_nextNoticeId);
