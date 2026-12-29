@@ -4,7 +4,7 @@ import { quietRoom } from './rooms';
 
 // 그래픽을 준비하지 못한 때(이슈 #76, main.ts의 prepareWorld·showOperation). 그리기 파일을 받지 못한 것과 그래픽 장치를 쓸 수 없는 것을 갈라 알리고,
 // 다시 누르면 같은 대원으로 들어간다. Chromium은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억하므로 다시 누르면 화면이 스스로 새로 고친다.
-const offline = '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+const offline = '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 계속되면 페이지를 새로 고쳐 주세요.';
 const refresh = '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.';
 const device = '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.';
 // 처음에 가져오는 렌더러와, 렌더러를 받은 뒤에야 가져오는 파일이다.
@@ -54,6 +54,8 @@ for (const [name, which] of [['the renderer', renderer], ['a later file', late]]
     expect(me.loads).toBe(1);
     down = false;
     await page.locator('#create').click();
+    // 스스로 새로 고친 탭에서도 나왔던 대원으로 돌아왔다고 알린다.
+    await expect(page.locator('#toast')).toContainText('나갔던 대원으로 돌아왔습니다');
     await playing(page, me);
     // 누를 때마다 서버가 돌려준 대원이 같다.
     expect(new Set(me.entered.map(entry => entry.id)).size).toBe(1);

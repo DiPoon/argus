@@ -1100,7 +1100,7 @@ async function showOperation(entered: Guest | undefined) {
       leaveKeepingMember();
       showLobbyError(made === 'device' ? '그래픽 초기화에 실패했습니다. 브라우저의 하드웨어 가속을 확인해 주세요.'
         : made === 'stuck' && !kept ? '그래픽 파일을 받지 못했습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요.'
-        : '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
+        : '그래픽 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 계속되면 페이지를 새로 고쳐 주세요.');
       return;
     }
     // 미니맵까지 갖춘 뒤에 넣는다. 만들다 실패하면 world가 비어 있어 다음에 들어갈 때 다시 한다.
