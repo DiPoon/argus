@@ -294,6 +294,12 @@ test('after the notice, refreshing goes back to the training, but not once a new
   await other.reload();
   await expect(other.locator('#lobby')).toBeVisible();
   await expect(other.locator('#operation')).toBeHidden();
+  // "새 분대"(두 번 눌러 만든다)도 같다.
+  await other.evaluate(value => sessionStorage.setItem('argus-failed', value), stored['argus-failed']);
+  await other.locator('#new-squad').click();
+  await other.waitForTimeout(900);
+  await other.locator('#new-squad').click();
+  await expect.poll(() => other.evaluate(() => sessionStorage.getItem('argus-failed'))).toBeNull();
 });
 
 test('refreshing a stalled first entry by hand does not count as having connected, so the lobby notice comes as soon', async ({ page }) => {

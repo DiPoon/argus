@@ -1075,7 +1075,8 @@ removeTab(reopenedKey);
 // 훈련하던 사람이 훈련을 잃었다. WebKit은 새로 고치기 시작하면 가져오던 파일을 끊고 실패로 알려, 새 화면이 뜨기 전에 떠나는 화면이 이 길로 로비에 간다.
 // 떠나는 중인지를 알아내 막지는 않는다. pagehide는 새 화면의 답이 온 뒤라 늦고, iOS의 Safari에는 beforeunload가 없다(MDN 호환표, webkit.org/b/219102).
 const failedKey = 'argus-failed';
-// 서버가 그 자리를 갖고 있을 때까지만 쓴다. 접속해 본 대원은 이 화면이 열리기 전에 끊겼고, 접속한 적이 없으면 참가한 때(enteredAt)부터 15초다.
+// 서버가 그 자리를 갖고 있을 만한 동안만 쓴다. 접속해 본 대원은 이 화면이 열리기 전에 끊겼으므로 열린 때부터, 접속한 적이 없으면 참가한 때(enteredAt,
+// 새로 고친 화면이면 열린 때)부터 센다. 거듭 새로 고치면 다시 세는 어림이다. 이미 빠진 자리면 보통의 새로 고침처럼 만료를 알리고 로비에 선다.
 const firstConnectMilliseconds = 15_000;
 let enteredAt = 0;
 function rememberFailed(entered: Guest) {
