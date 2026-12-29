@@ -1136,7 +1136,7 @@ async function showOperation(entered: Guest | undefined, returning: boolean) {
     // 준비가 끝난 뒤에만 world에 넣는다. 먼저 넣었을 때는 준비하는 사이에 나가기를 누르면 leave가 아직 없는 것(ticker)을 만지다 멈춰, 로비로
     // 돌아가지 못하고 나간 것도 서버에 알리지 못했다. 그 사이에 나갔으면 여기서 그친다. 다른 방에 들어갔으면 그 방이 같은 준비를 기다린다.
     const made = await awaitGraphics(entered, returning);
-    if (!(made instanceof World)) await pageLeaving;
+    if (!(made instanceof World)) while (pageLeaving) await pageLeaving;
     if (guest !== entered) return;
     if (!(made instanceof World)) {
       // Chromium과 WebKit은 가져오지 못한 파일을 페이지가 살아 있는 동안 기억해, 망이 돌아와도 다시 누르기로는 풀리지 않는다(Firefox는 다시 받는다.
