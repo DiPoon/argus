@@ -971,7 +971,7 @@ test('the bug report button stamps the moment at once and takes a note without f
 
 // 제보 메시지가 오가는 것을 적고, 연결을 끊거나(offline) 서버의 답을 화면에 넘기지 않는(swallow) 가운데다.
 async function reportWire(page: Page) {
-  const wire = { offline: false, swallow: false, sent: [] as { type: string; tick?: number; text?: string }[], answers: [] as { type: string; tick?: number; message?: string }[], cut: () => { } };
+  const wire = { offline: false, swallow: false, pongs: 0, sent: [] as { type: string; tick?: number; text?: string }[], answers: [] as { type: string; tick?: number; message?: string }[], cut: () => { } };
   await page.routeWebSocket(/\/ws$/, ws => {
     if (wire.offline) { void ws.close(); return; }
     const server = ws.connectToServer();
@@ -983,7 +983,10 @@ async function reportWire(page: Page) {
     });
     server.onMessage(message => {
       const data = JSON.parse(message.toString());
-      if (/^(report|error)/.test(data.type)) { wire.answers.push(data); if (wire.swallow && data.type !== 'reported') return; }
+      if (/^(report|error)/.test(data.type)) wire.answers.push(data);
+      if (data.type === 'pong') wire.pongs += 1;
+      // 서버는 차례로 답하므로 제보의 답이 오지 않았으면 그 뒤의 핑의 답도 오지 않은 것이다. 핑의 답만 넘기면 화면이 답을 받은 것으로 본다.
+      if (wire.swallow && /^(reportNoted|error|pong)$/.test(data.type)) return;
       ws.send(message);
     });
   });
@@ -1055,6 +1058,7 @@ test('a waiting bug report note is dropped by Escape, by closing it, and by leav
     else await page.locator('#leave').click();
     await expect(page.locator('#report-note')).toBeHidden();
     await expect(text).toHaveValue('');
+    const pongs = wire.pongs;
     wire.offline = false;
     if (way === 'leave') {
       await page.locator('#create').click();
@@ -1062,9 +1066,8 @@ test('a waiting bug report note is dropped by Escape, by closing it, and by leav
       await expect(page.locator('#report-note')).toBeHidden();
     }
     await expect(page.locator('#connection')).toContainText('분대 연결됨');
-    // 핑의 답까지 받으면 붙자마자 보낸 것이 있었다면 이미 적혔다.
-    await expect(page.locator('#performance')).toContainText('ms');
-    await page.waitForTimeout(300);
+    // 다시 붙은 뒤의 핑에 답이 왔으면, 붙자마자 보낸 것이 있었다면 이미 적혔다.
+    await expect.poll(() => wire.pongs).toBeGreaterThan(pongs);
     expect(wire.sent.filter(message => message.type === 'reportNote'), way).toEqual([]);
     // 다음 차례는 새 방에서 한다(같은 대원은 5초에 한 번만 제보한다).
     await page.evaluate(() => { sessionStorage.clear(); localStorage.removeItem('argus-squad'); });
@@ -1095,7 +1098,7 @@ test('a bug report note whose answer never came is sent again, and a repeat the 
   expect(wire.sent.filter(message => message.type === 'reportNote')).toEqual([1, 2].map(() => ({ type: 'reportNote', tick, text: '한 번만' })));
 });
 
-test('leaving while the graphics are still loading goes back to the lobby, and the next room opens', async ({ page }) => {
+for (const ready of ['in the next room', 'in the lobby'] as const) test(`leaving while the graphics are still loading goes back to the lobby, and the next room opens when they are ready ${ready}`, async ({ page }) => {
   // 처음 들어간 방에서는 그리기 도구를 받아 온다. 그 사이에 나가기를 누르면 로비로 돌아가지 못했다(이슈 #73을 고치며 찾음).
   const me = observe(page);
   let load = () => { }, sockets = 0;
@@ -1109,13 +1112,23 @@ test('leaving while the graphics are still loading goes back to the lobby, and t
   await page.locator('#leave').click();
   await expect(page.locator('#lobby')).toBeVisible();
   await left;
-  // 아직 받는 중인데 다시 들어간다. 받고 나면 그 방이 한 번만 열린다.
+  // 로비에 있는 동안 다 받으면 숨은 작전 화면(크기 0)에서 준비가 끝난다. 아직 받는 중에 다시 들어가면 받고 나서 그 방이 한 번만 열린다.
+  if (ready === 'in the lobby') {
+    load();
+    await expect(page.locator('#canvas-host canvas')).toHaveCount(1);
+    await page.waitForTimeout(300);
+    await expect(page.locator('#lobby')).toBeVisible();
+    expect(sockets).toBe(0);
+  }
   await page.locator('#create').click();
   await expect(page.locator('#operation')).toBeVisible();
-  expect(me.state).toBeUndefined();
-  load();
+  if (ready === 'in the next room') { expect(me.state).toBeUndefined(); load(); }
   await expect.poll(() => me.player?.state).toBe('waiting');
   await expect(page.locator('#canvas-host canvas')).toHaveCount(1);
+  // 숨은 동안 준비했어도 캔버스가 화면을 채운다.
+  const box = (await page.locator('#canvas-host canvas').boundingBox())!, host = (await page.locator('#canvas-host').boundingBox())!;
+  expect(host.width).toBeGreaterThan(300);
+  expect([box.width, box.height]).toEqual([host.width, host.height]);
   await page.locator('#camp').click();
   await expect(page.locator('#deploy')).toBeEnabled();
   // 나온 방이 기다리던 것은 접속하지 않는다.
